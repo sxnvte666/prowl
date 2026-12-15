@@ -1,0 +1,153 @@
+# Prowl: Project Specification
+
+Prowl is a personal, native code editor with a GUI. It is written in Rust, uses GPU rendering, and is configured and extended in Lua. It is built for daily use by one person (no plans to publish; licensing is not a concern).
+
+Motto: **a fast, quiet core (Focus), smooth like Neovide, edited like Neovim, with the rich GUI of Emacs.**
+
+## 1. Goals
+
+| Source | What we take |
+|---|---|
+| Neovide | smoothness: animated cursor, smooth scrolling |
+| Neovim | modal editing, regexes, text objects, tree-sitter, `SPC` leader |
+| Emacs | a GUI with different buffer types (images without terminal protocols), deep customizability, a magit-style git UI |
+| Focus (focus-editor) | minimalism, low input latency, fast startup, no bloat |
+| VS Code / Zed | command palette |
+
+Non-goals: Elisp, "Emacs pinky" chord-heavy control as the main input model, a terminal host (this is a GUI), a heavy UI framework that limits control over the text view.
+
+## 2. Technology stack
+
+- **Core language:** Rust (latest stable edition).
+- **Window and input:** `winit`.
+- **Rendering:** `wgpu`. Text via `cosmic-text`, or `swash` + `rustybuzz`. Target: steady 60+ FPS and the lowest achievable key-to-screen latency.
+- **Text buffer:** rope (`ropey`), undo history as a tree.
+- **Syntax:** `tree-sitter` (Rust crate), grammars loaded dynamically, queries for highlight, fold and textobjects.
+- **LSP:** own client on `lsp-types`, asynchronous (`tokio` or a small executor).
+- **Configuration and extensions:** Lua via `mlua` (Lua 5.4 or LuaJIT, decide in M1).
+- **Platform:** Linux (Wayland, Hyprland) is the primary target. Do not tie code to one platform (winit + wgpu), so macOS can be added later.
+
+### 2.1 UI toolkit: decision delegated to the implementer
+
+A ready-made UI toolkit is acceptable **only if it does not limit us**. Claude Code decides, by evidence, in M0.
+
+There are two kinds of UI in this editor:
+
+1. **The text view** (code, cursor, selections, gutter, diagnostics). This is the heart of the editor and the place where a toolkit is most likely to constrain us (latency, animated cursor, custom text rendering). Default: **own code** on `wgpu`.
+2. **The rest of the chrome** (command palette, panels, file manager, git panels, settings, lists). Standard widgets are fine here, and a toolkit saves a lot of work.
+
+Candidates: **egui** (immediate mode on wgpu; free custom painting; full control of keyboard input; weak built-in text-editing widgets, which we do not need because the text view is ours), **iced** (retained, Elm-style, wgpu; less freedom for custom drawing), **Slint** (declarative, but a separate UI language, which conflicts with "everything in Rust and Lua"), and less stable options tied to their parent projects (Xilem/Masonry, Floem, GPUI).
+
+Suggested default: **hybrid, toolkit for the chrome, own text view**.
+
+**M0 spike (required before locking the choice).** Build a small prototype of the text view with an animated cursor and smooth scrolling, once inside the candidate toolkit (start with egui) and once with raw `wgpu`. Measure key-to-screen latency and frame time on the same machine. Check these concerns explicitly:
+- Can per-buffer-type keymap layers be implemented without fighting the toolkit's focus and key handling?
+- Can the toolkit's event loop be bypassed or fully controlled for the text view?
+- Can cursor and scroll animations run at the display refresh rate?
+
+Record the result and the decision in `docs/decisions/0001-ui-toolkit.md`. If the toolkit fails any of these, fall back to own rendering on `wgpu`.
+
+## 3. Architecture
+
+### 3.1 Core principle: palette-first
+Every action in the editor is a **named command** in a single registry (for example `buffer.save`, `window.split_right`, `lsp.rename`, `git.status`). Keybindings, the command palette, menus and Lua all invoke the same commands. Built-in commands written in Rust and commands registered from Lua use the same API. The command palette (fuzzy search over commands, files, buffers, symbols) is a foundation, not an add-on.
+
+### 3.2 Buffers of different types
+The editor is built from **buffers**, and a buffer has a type. Each type has its own renderer, its own keymap layer and its own set of commands:
+
+| Buffer type | Input model | Stage |
+|---|---|---|
+| Text/code | **modal** (Normal/Insert/Visual/Command, motions, operators, text objects, registers, macros, regex) | M2 |
+| Palette / minibuffer / search | ordinary shortcuts (Ctrl+P etc.), no modes | M2 |
+| Image | ordinary shortcuts, GPU render (no terminal protocols) | later |
+| File manager | ordinary shortcuts, yazi/dirvish style (columns + preview) | later |
+| Terminal | ordinary shortcuts, separate PTY process | later |
+| Git | hybrid of lazygit and magit (see 3.4) | later |
+| Markdown / preview | ordinary shortcuts | later |
+
+**Modality applies only to code and text buffers.** Every other type uses ordinary shortcuts. The keymap layer is a property of the buffer type, not a patch on top (in Emacs this had to be worked around with a `cfg-native-buffer-p` function).
+
+### 3.3 Modal editing
+Goal: Vim-compatible behavior where it makes sense.
+- Motions, operators, text objects (including tree-sitter based ones, like `evil-textobj-tree-sitter`), counts, `.`, registers, macros, `gc` as comment toggle.
+- Regex search and replace (`/`, `?`, `:s`), ideally with live preview.
+- Multiple cursors (like `evil-mc`): add a cursor at the next match, at all matches, in a selection.
+- Code folding based on tree-sitter (`za`, `zo`, `zc`, `zR`, `zM`).
+
+### 3.4 Git (later stage)
+A hybrid: lazygit-style panels (status, diff, commits, branches, stash) combined with magit-style (transient) key hint menus shown after a keypress, so shortcuts do not have to be memorized. In the code buffer itself: diff gutter, blame, stage/reset hunk. Implementation via `gix` or by shelling out to `git` (decide later).
+
+### 3.5 Theming and ricing (hard requirement)
+
+Ricing is a first-class feature. The owner cares about customizing how the editor looks and feels, so appearance must never be baked into code.
+
+- **No hardcoded colors, anywhere.** Not in the renderer, the UI chrome, the text view, overlays, the cursor, diagnostics or the status bar. Every color comes from a theme token resolved at runtime. A hex literal outside a theme file is a bug.
+- **Token-based themes.** A theme is a data file (TOML or Lua table, decide in M1) that defines named tokens in layers: a small base palette (`bg`, `surface`, `surface_alt`, `line`, `text`, `text_muted`, `accent`, plus semantic `error`, `warn`, `info`, `ok`), then UI roles (`tab.active`, `statusline.mode.normal`, `cursor`, `selection`, `popup.border`, `gutter.diff.add`, ...), then syntax roles (`syntax.keyword`, `syntax.function`, `syntax.type`, ...) that map tree-sitter captures. Roles fall back to the base palette, so a minimal theme can be ten colors.
+- **Other appearance values are configurable too, not only colors:** fonts and sizes (separate for code and UI), line height, padding and spacing, corner radius, border width, shadows and blur, cursor shape and its animation (duration, easing, trail length), scroll animation, layout density, which UI elements are shown (tab bar, status bar, gutter parts) and in what order.
+- **Live reload.** Changing a theme or any appearance value applies immediately without restarting the editor. Themes can be switched with a command (`theme.set`) from the palette.
+- **Lua API:** `prowl.theme.set(name)`, `prowl.theme.override({ accent = "#..." })`, `prowl.ui.set(...)`. Overrides layer on top of the active theme. Extensions and custom buffer types must read colors from tokens too, never hardcode them.
+- **Shipped defaults:** at least one dark and one light theme, themselves plain theme files that can be copied and edited. They are the reference for the token list.
+- **Optional, later:** follow a system or external theme source (for example a file or command that provides a palette), so the editor can sync with the rest of a rice.
+
+### 3.6 Extensions in Lua
+Lua is for configuration and light extensions. The Rust core does everything that must be fast or heavy (rendering, buffer, tree-sitter, LSP, git). Lua can: register commands, map keys, set options, define themes, hook events (file open, save), and add simple buffer types. Configuration reloads without restarting. Example own extensions to port: `playtime` (a Steam-style hours counter, per file and global) and the yazi integration.
+
+## 4. Features to port from the existing configurations
+
+Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
+
+**Options:** relative line numbers plus current-line highlight (cursorline), 4-space indentation, no backup or lock files, remember cursor position per file, recent files, auto-reload of changed files, autopairs, command history, smooth scrolling, font scaling (`Ctrl +/-`), Ctrl+S save, Ctrl+C/V clipboard.
+
+**Leader `SPC`** (same suffixes as the current configs):
+- `SPC f f` files, `SPC f g` grep (ripgrep), `SPC f h` help, `SPC f o` recent files, `SPC b l` buffers, `SPC k m` keymaps
+- `SPC e` diagnostics, `SPC .` file manager at the current file, `SPC c w` file manager in cwd
+- `SPC l g` git, `SPC g b` open in browser (browse at remote)
+- `SPC a *` Claude Code (toggle, focus, resume, continue, add buffer, send selection, accept/deny diff)
+- `SPC t` terminal, `SPC <arrows>` resize splits
+- `gr n/a/r/i/t` (rename, code action, references, implementation, type definition), `gd`, `gO` document symbols, `K` documentation, `[d` / `]d` diagnostics, `zR zM za zo zc` fold
+- Esc in a terminal returns to Normal mode
+
+**LSP (servers from the system, no mason-like manager):**
+- C/C++: `clangd --background-index --clang-tidy --header-insertion=iwyu --completion-style=detailed`, `fallbackFlags: -std=c++23`
+- Rust: `rust-analyzer` with `check.command = clippy`
+- Lua: `lua-language-server`; Bash: `bash-language-server`; Nix: `nil`; QML: `qmlls`
+- Diagnostics also shown as text at the end of the line; no inlay hints; format on save (no on-type formatting); semantic tokens without modifiers (token types only).
+
+**Other:** command palette with preview, code completion (blink.cmp / corfu style), snippets, debugger (DAP, like `dape`), offline docs (devdocs), highlighting of `TODO/FIX/NOTE/WARN/HACK/PERF` comments, color preview (`#rrggbb`), startup dashboard, status bar, buffer bar.
+
+**Font:** monospace Nerd Font (currently JetBrainsMono NFP and Iosevka Nerd Font Mono), ligatures via HarfBuzz.
+
+**Theme:** a custom default theme, **not** Pistachio Noir. Look to be decided (see the design mockup). All colors and appearance values come from the theme system in 3.5, never from code.
+
+## 5. Milestones
+
+Principle: a minimal, very fast core first. The editor should be usable as early as possible.
+
+- **M0, skeleton and toolkit spike:** Cargo workspace (`prowl-core`, `prowl-render`, `prowl-ui`, `prowl-lua`, `prowl`), `winit` + `wgpu` window, monospace text rendering, event loop, latency measurement, and the UI toolkit spike from 2.1 with a recorded decision.
+- **M1, basic editing:** theme system from 3.5 (token loading, base palette, live reload, one dark default theme), rope buffer, open and save files, cursor, selection, undo/redo, clipboard, multiple buffers and splits, scrolling. Animated cursor and smooth scroll. Choose the Lua version and set up `mlua`.
+- **M2, modality and palette:** Normal/Insert/Visual/Command modes, motions and operators, command registry, command palette, keymap layers per buffer type, key configuration in Lua.
+- **M3, tree-sitter:** highlighting, folding, text objects, indentation.
+- **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save.
+- **M5, search and files:** grep, fuzzy file finder, file manager with preview.
+- **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, Claude Code integration, dashboard.
+
+## 6. Rules for Claude Code
+
+- Work milestone by milestone (M0, M1, ...). Do not jump ahead until the current milestone works and is tested.
+- Performance is a product feature: measure key-to-screen latency, keep rendering off the editing critical path, do not allocate in the render loop.
+- Every feature is a command in the registry (3.1). Never bind an action directly to a key.
+- Keymaps are per buffer type (3.2). Do not add global modality.
+- Use existing crates for solved problems (tree-sitter, rope, lsp-types, cosmic-text). Write own code where it differentiates: the renderer, modal editing, the UI.
+- Tests: unit tests for the buffer, motions and operators (the easiest things to break), snapshot tests for text rendering where practical.
+- Record architectural decisions briefly in `docs/decisions/`.
+- Never hardcode a color or other appearance value (3.5). From M0 on, even throwaway spike code must read colors from a theme token or a single `Theme` struct; no hex literals outside theme files.
+- Make only the changes the current milestone needs. Do not add features, abstractions or dependencies beyond it.
+
+## 7. Open questions
+
+- Lua 5.4 or LuaJIT.
+- UI toolkit: decided by the M0 spike (2.1).
+- Layout: windows and splits only, or also tabs; bars and panels.
+- Exact look and default theme (see the design mockup); theme file format (TOML or Lua).
+- Configuration location and format (`~/.config/prowl/init.lua`).
+- Git via `gix` or via the CLI.

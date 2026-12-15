@@ -1,0 +1,34 @@
+# Prowl
+
+Prowl is a personal, native code editor with a GUI: Rust core, GPU rendering (wgpu), Lua for configuration and extensions. Built for one person's daily use on Linux (Wayland). Not for publication.
+
+## Source of truth
+
+`PROWL-SPEC.md` in the repository root. Read it before any task. If code and spec disagree, stop and ask, then update the spec if the decision changes.
+
+## Current focus
+
+Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a later milestone until the current one works and is tested.
+
+## Rules (full list in section 6 of the spec)
+
+- Every action is a named command in one registry. Never bind an action directly to a key.
+- Keymaps belong to buffer types. Modal editing applies only to code and text buffers.
+- Never hardcode a color or other appearance value. Everything comes from theme tokens (spec section 3.5). No hex literals outside theme files.
+- Performance is a feature: measure key-to-screen latency, keep rendering off the editing critical path, do not allocate in the render loop.
+- Use existing crates for solved problems; write own code for the renderer, modal editing and the UI.
+- Make only the changes the current milestone needs. No extra features, abstractions or dependencies.
+- Record architectural decisions briefly in `docs/decisions/`.
+
+## Commands
+
+- Build: `cargo build`
+- Test: `cargo test`
+- Run: `cargo run -p prowl` (own wgpu text view) or `cargo run -p prowl -- --egui` (egui spike view)
+- Latency bench (Hyprland, needs `cargo build --release`): `scripts/bench-spike.sh [--egui]`
+
+Keep this section up to date.
+
+## Handoff
+
+`/handoff` (in `.claude/commands/handoff.md`) prints a prompt for a fresh session and saves it to `.claude/handoffs/`. Sessions start with: read CLAUDE.md and AGENTS.md, then run `/ponytail full`.

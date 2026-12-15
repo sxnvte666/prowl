@@ -1,0 +1,45 @@
+Read CLAUDE.md and AGENTS.md if they exist, then run /ponytail full. If the /ponytail command is not available, stop and tell me instead of continuing.
+
+You are building Prowl, a personal native code editor, from the spec in ./PROWL-SPEC.md. Read the whole spec first; it is the source of truth.
+
+STARTING STATE
+- A new repository directory that contains only a loose bundle of files: PROMPT.txt (this prompt), PROWL-SPEC.md, CLAUDE.md, AGENTS.md and handoff.md. No code yet. If it is not a git repository, run git init.
+- Platform: Linux, Wayland (Hyprland). Rust stable toolchain is installed.
+- Design mockups (visual reference only: editor window, command palette, git buffer): https://claude.ai/artifact/1TCfDoCaRfYygbTw29d3tK . This is a private page, so you may not be able to open it; if you cannot, continue without it and say so in the final report. Treat it as a look and layout reference, not a spec: it hardcodes colors for the mockup, and you must still read every color from theme tokens.
+
+TARGET STATE FOR THIS SESSION: organize the bundle, then milestone M0
+1. Organize the bundle yourself:
+   - PROWL-SPEC.md, CLAUDE.md and AGENTS.md stay in the repository root.
+   - handoff.md moves to .claude/commands/handoff.md. It is a slash command copied from another project and must behave exactly like the original: do not edit, shorten or "improve" it, and do not run it in this session. After moving it, confirm the content was not changed.
+   - PROMPT.txt moves to docs/prompts/m0-bootstrap.txt.
+   - Add a .gitignore suitable for a Rust project that also ignores .claude/handoffs/.
+   - Check that CLAUDE.md and AGENTS.md are consistent with the spec and with the final file locations; fix only paths or wording that became wrong. Do not rewrite them otherwise.
+2. Cargo workspace with crates: prowl-core, prowl-render, prowl-ui, prowl-lua, prowl (binary).
+3. A winit + wgpu window that renders monospace text and runs an event loop.
+4. The UI toolkit spike from section 2.1 of the spec: build the same small text view (animated cursor + smooth scrolling) once inside egui and once with raw wgpu. Measure key-to-screen latency and frame time for both on this machine, and answer the three questions listed in 2.1.
+5. Write the result and your decision to docs/decisions/0001-ui-toolkit.md. Default to the hybrid (toolkit for chrome, own text view) unless the measurements say otherwise.
+6. A README with the build and run commands, and update the Commands section of CLAUDE.md to match the real workspace.
+
+ALLOWED
+- Create and edit files inside this repository only.
+- Move the five bundle files exactly as described in step 1.
+- Add dependencies that the spec names (winit, wgpu, cosmic-text or swash+rustybuzz, ropey, mlua, egui and its wgpu integration), and tooling needed to measure latency.
+
+FORBIDDEN
+- Do not start M1 or any later milestone. No modal editing, LSP, tree-sitter, git features, terminal or Lua scripting beyond a compiling placeholder crate.
+- Do not add features, abstractions or dependencies the spec does not call for.
+- Do not touch files outside the repository, install system packages, or change global configuration.
+- Do not bind actions directly to keys; if you need input handling for the spike, keep it throwaway and say so.
+- Do not hardcode any color or appearance value, even in throwaway spike code; read everything from a theme token or a single Theme struct (see section 3.5 of the spec).
+
+STOP AND ASK before: adding any dependency not named in the spec, deleting any file (moving the bundle files as described is fine), changing the workspace layout, or deviating from a rule in section 6 of the spec.
+
+STOP CONDITIONS
+- Stop when all six items in TARGET STATE are done, cargo build and cargo test pass, and the spike results are recorded.
+- If the same build or measurement error persists after 3 attempts, stop and report what you tried instead of continuing.
+
+PROGRESS
+- After each step output: ✅ what was completed.
+- Every claim about latency or frame time MUST cite an actual measurement you ran, with the command and the numbers. If you could not measure something, say so.
+
+FINAL REPORT (concise): the final file layout, what was built, the measurements, the toolkit decision with the reason, anything in the spec that needs changing, and the proposed first tasks for M1.
