@@ -2,3 +2,7 @@
 name = "prowl-lua"
 version = "0.0.0"
 edition.workspace = true
+
+[dependencies]
+prowl-core.workspace = true
+mlua.workspace = true

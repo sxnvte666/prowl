@@ -1,25 +1,43 @@
-//! Prowl entry point. M0: a winit + wgpu window showing a text view, in one of two spike
-//! variants (spec 2.1): own wgpu renderer (default) or egui (`--egui`).
+//! Prowl: `prowl [files...]`. Owns the winit event loop; the text view is drawn by prowl-render,
+//! the status line by egui (prowl-ui).
 //!
-//! Measurement (stderr on exit): key-to-present latency, CPU frame time (after swapchain acquire
-//! to present), frame interval while animating.
+//! Theme: themes/dark.lua is built in; ~/.config/prowl/theme.lua (or $PROWL_THEME) layers on top
+//! and is reloaded when it changes.
+//! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
 //! Env: PROWL_PRESENT=fifo|mailbox|immediate, PROWL_FRAME_LATENCY=<n>, PROWL_BENCH_KEYS=<n> (exit after n keys).
 
-use std::{future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker}, time::Instant};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    pin::pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+    time::{Duration, Instant, SystemTime},
+};
 
-use prowl_core::{latency::Samples, spike::{Move, SpikeView}, theme::Theme};
+use prowl_core::{
+    buffer::Buffer,
+    editor::{Clipboard, Editor, Registry},
+    keymap::{self, Keymap},
+    latency::Samples,
+    layout::Rect,
+    motion::line_col,
+    theme::{Theme, Tokens},
+};
 use prowl_render::TextRenderer;
-use prowl_ui::EguiView;
+use prowl_ui::{Status, StatusBar, winit};
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{Key, NamedKey},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    keyboard::{Key, ModifiersState},
     platform::wayland::WindowAttributesExtWayland,
+    raw_window_handle::HasDisplayHandle,
     window::{Window, WindowId},
 };
 
-const TEXT: &str = include_str!("../../../PROWL-SPEC.md");
+const DEFAULT_THEME: &str = include_str!("../../../themes/dark.lua");
+/// After idle, time since the last frame is not animation time: cap it so the first step stays one frame long.
 const MAX_DT: f32 = 1.0 / 30.0;
 
 /// wgpu's native futures resolve without a reactor; this avoids an executor dependency.
@@ -38,25 +56,95 @@ fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok()?.parse().ok()
 }
 
-enum View {
-    Raw(TextRenderer),
-    Egui(EguiView),
+fn user_theme_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("PROWL_THEME") {
+        return Some(p.into());
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    Some(config.join("prowl/theme.lua"))
 }
 
-struct Gpu {
-    window: Arc<Window>,
+/// Built-in theme with the user's file (if any) layered on top.
+fn load_theme(user: Option<&Path>) -> Result<Theme, String> {
+    let mut tokens = Tokens::new();
+    prowl_lua::load_theme(DEFAULT_THEME, "themes/dark.lua", &mut tokens)?;
+    if let Some(path) = user.filter(|p| p.exists()) {
+        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        prowl_lua::load_theme(&src, &path.display().to_string(), &mut tokens)?;
+    }
+    Theme::from_tokens(&tokens)
+}
+
+/// Polls the theme file's mtime and wakes the event loop when it changes. One stat every 300 ms.
+fn watch(path: PathBuf, proxy: EventLoopProxy<()>) {
+    std::thread::spawn(move || {
+        let mtime = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let mut last: Option<SystemTime> = mtime();
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let now = mtime();
+            if now != last {
+                last = now;
+                if proxy.send_event(()).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+struct SystemClipboard(prowl_ui::Clipboard);
+
+impl Clipboard for SystemClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.get()
+    }
+    fn set(&mut self, text: String) {
+        self.0.set_text(text);
+    }
+}
+
+/// Key string as used by keymaps (see prowl_core::keymap). Shift is spelled out only for named keys.
+fn key_string(key: &Key, mods: ModifiersState) -> Option<String> {
+    let name = match key {
+        Key::Named(n) => {
+            let n = format!("{n:?}").to_lowercase();
+            let n = n.strip_prefix("arrow").map(String::from).unwrap_or(n);
+            if mods.shift_key() { format!("S-{n}") } else { n }
+        }
+        Key::Character(c) => c.to_string(),
+        _ => return None,
+    };
+    let alt = if mods.alt_key() { "A-" } else { "" };
+    Some(format!("{}{alt}{name}", if mods.control_key() { "C-" } else { "" }))
+}
+
+struct State {
+    // Editor first: its clipboard must drop before the window.
+    editor: Editor,
+    renderer: TextRenderer,
+    status: StatusBar,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    view: View,
+    window: Arc<Window>,
 }
 
 struct App {
-    egui: bool,
+    files: Vec<PathBuf>,
     theme: Theme,
-    spike: SpikeView,
-    gpu: Option<Gpu>,
+    theme_path: Option<PathBuf>,
+    theme_error: Option<String>,
+    registry: Registry,
+    keymap: Keymap,
+    st: Option<State>,
+    proxy: EventLoopProxy<()>,
+    mods: ModifiersState,
+    pointer: (f32, f32),
+    dragging: bool,
+    panes: Vec<(usize, Rect)>,
+    position: String,
     last_frame: Instant,
     was_animating: bool,
     key_at: Option<Instant>,
@@ -68,52 +156,49 @@ struct App {
 
 impl App {
     fn report(&self) {
-        let mode = if self.egui { "egui" } else { "raw-wgpu" };
-        let present = self.gpu.as_ref().map(|g| format!("{:?}", g.config.present_mode)).unwrap_or_default();
-        eprintln!("[{mode} {present}] key->present {}", self.key_to_present.summary());
-        eprintln!("[{mode} {present}] frame cpu    {}", self.frame_cpu.summary());
-        eprintln!("[{mode} {present}] frame intvl  {}", self.frame_interval.summary());
+        let present = self.st.as_ref().map(|s| format!("{:?}", s.config.present_mode)).unwrap_or_default();
+        eprintln!("[{present}] key->present {}", self.key_to_present.summary());
+        eprintln!("[{present}] frame cpu    {}", self.frame_cpu.summary());
+        eprintln!("[{present}] frame intvl  {}", self.frame_interval.summary());
     }
-}
 
-/// Throwaway spike keys for the raw variant. Not commands (the registry arrives in M2).
-fn spike_move(key: &Key) -> Option<Move> {
-    Some(match key {
-        Key::Named(NamedKey::ArrowUp) => Move::Up,
-        Key::Named(NamedKey::ArrowDown) => Move::Down,
-        Key::Named(NamedKey::ArrowLeft) => Move::Left,
-        Key::Named(NamedKey::ArrowRight) => Move::Right,
-        Key::Named(NamedKey::PageUp) => Move::PageUp,
-        Key::Named(NamedKey::PageDown) => Move::PageDown,
-        Key::Character(c) => match c.as_str() {
-            "k" => Move::Up,
-            "j" => Move::Down,
-            "h" => Move::Left,
-            "l" => Move::Right,
-            _ => return None,
-        },
-        _ => return None,
-    })
+    fn reload_theme(&mut self) {
+        match load_theme(self.theme_path.as_deref()) {
+            Ok(t) => {
+                self.theme = t;
+                self.theme_error = None;
+                if let Some(st) = &mut self.st {
+                    st.renderer.set_theme(&self.theme, st.window.scale_factor() as f32);
+                    st.window.request_redraw();
+                }
+            }
+            Err(e) => {
+                self.theme_error = Some(format!("theme: {e}"));
+                if let Some(st) = &self.st {
+                    st.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
+        self.panes.iter().copied().find(|(_, r)| r.contains(x, y))
+    }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.gpu.is_some() {
+        if self.st.is_some() {
             return;
         }
         let window = Arc::new(el.create_window(Window::default_attributes().with_title("prowl").with_name("prowl", "prowl")).unwrap());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
         let surface = instance.create_surface(window.clone()).unwrap();
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .unwrap();
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).unwrap();
         let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap();
-        let caps = surface.get_capabilities(&adapter);
-        config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
+        config.format = surface.get_capabilities(&adapter).formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = match std::env::var("PROWL_PRESENT").as_deref() {
             Ok("mailbox") => wgpu::PresentMode::Mailbox,
             Ok("immediate") => wgpu::PresentMode::Immediate,
@@ -121,79 +206,127 @@ impl ApplicationHandler for App {
         };
         config.desired_maximum_frame_latency = env("PROWL_FRAME_LATENCY").unwrap_or(config.desired_maximum_frame_latency);
         surface.configure(&device, &config);
-        eprintln!("adapter: {:?} ({:?}), format {:?}, present {:?}", adapter.get_info().name, adapter.get_info().backend, config.format, config.present_mode);
 
-        let scale = window.scale_factor() as f32;
-        let view = if self.egui {
-            View::Egui(EguiView::new(&window, &device, config.format, TEXT))
-        } else {
-            let r = TextRenderer::new(&device, &queue, config.format, TEXT, &self.theme, scale);
-            self.spike.visible_rows = ((size.height as f32 - self.theme.padding * scale) / r.line_h).max(1.0) as usize;
-            View::Raw(r)
-        };
-        self.gpu = Some(Gpu { window, surface, device, queue, config, view });
+        // Safe: the display outlives the clipboard, which is dropped with the editor before the window.
+        let clipboard = unsafe { prowl_ui::Clipboard::new(window.display_handle().ok().map(|h| h.as_raw())) };
+        let mut errors = Vec::new();
+        let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
+        let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
+        editor.message = errors.join("; ");
+        let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
+        let status = StatusBar::new(&window, &device, config.format);
+        if let Some(p) = &self.theme_path {
+            watch(p.clone(), self.proxy.clone());
+        }
+        self.st = Some(State { editor, renderer, status, surface, device, queue, config, window });
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        self.reload_theme();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(gpu) = self.gpu.as_mut() else { return };
-        if let View::Egui(e) = &mut gpu.view {
-            let _ = e.state.on_window_event(&gpu.window, &event);
-        }
+        let Some(st) = self.st.as_mut() else { return };
+        st.status.on_window_event(&st.window, &event);
         match event {
             WindowEvent::CloseRequested => {
-                self.report();
-                el.exit();
+                st.editor.run(Editor::request_quit);
+                st.window.request_redraw();
             }
             WindowEvent::Resized(size) => {
-                gpu.config.width = size.width.max(1);
-                gpu.config.height = size.height.max(1);
-                gpu.surface.configure(&gpu.device, &gpu.config);
-                if let View::Raw(r) = &gpu.view {
-                    self.spike.visible_rows = ((size.height as f32 - self.theme.padding * gpu.window.scale_factor() as f32) / r.line_h).max(1.0) as usize;
-                }
-                gpu.window.request_redraw();
+                st.config.width = size.width.max(1);
+                st.config.height = size.height.max(1);
+                st.surface.configure(&st.device, &st.config);
+                st.window.request_redraw();
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                st.renderer.set_theme(&self.theme, scale_factor as f32);
+                st.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if event.logical_key == Key::Named(NamedKey::Escape) {
-                    self.report();
-                    el.exit();
-                    return;
-                }
                 self.key_at.get_or_insert_with(Instant::now);
-                if let (View::Raw(_), Some(m)) = (&gpu.view, spike_move(&event.logical_key)) {
-                    self.spike.apply(m);
+                let cmd = key_string(&event.logical_key, self.mods).and_then(|k| self.keymap.get(&k)).and_then(|n| self.registry.get(n));
+                if let Some(cmd) = cmd {
+                    st.editor.run(cmd);
+                } else if !self.mods.control_key() && !self.mods.alt_key() && !self.mods.super_key()
+                    && let Some(text) = event.text.as_deref().filter(|t| !t.chars().any(char::is_control))
+                {
+                    st.editor.type_text(text);
                 }
-                gpu.window.request_redraw();
+                if st.editor.reload_theme {
+                    st.editor.reload_theme = false;
+                    self.reload_theme();
+                }
+                let Some(st) = self.st.as_mut() else { return };
+                st.window.request_redraw();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = (position.x as f32, position.y as f32);
+                if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
+                    let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
+                    st.editor.click(vi, at, true);
+                    st.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.dragging = state == ElementState::Pressed;
+                if self.dragging && let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                    let st = self.st.as_mut().unwrap();
+                    let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
+                    st.editor.click(vi, at, self.mods.shift_key());
+                    st.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some((vi, _)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                    let st = self.st.as_mut().unwrap();
+                    let (dx, dy) = match delta {
+                        MouseScrollDelta::LineDelta(x, y) => (x * 3.0 * st.renderer.cell_w, y * 3.0),
+                        MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32 / st.renderer.line_h),
+                    };
+                    let v = &mut st.editor.views[vi];
+                    let max = st.editor.buffers[v.buf].rope.len_lines().saturating_sub(1) as f32;
+                    v.scroll_y.target = (v.scroll_y.target - dy).clamp(0.0, max);
+                    v.scroll_x.target = (v.scroll_x.target - dx).max(0.0);
+                    st.window.request_redraw();
+                }
             }
             WindowEvent::RedrawRequested => {
                 let start = Instant::now();
-                // After idle, time since the last frame is not animation time: cap it so the first step stays one frame long.
                 let dt = (start - self.last_frame).as_secs_f32().min(MAX_DT);
                 if self.was_animating {
                     self.frame_interval.0.push(dt * 1000.0);
                 }
                 self.last_frame = start;
-                let frame = match gpu.surface.get_current_texture() {
+                let frame = match st.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                     _ => {
-                        gpu.surface.configure(&gpu.device, &gpu.config);
-                        gpu.window.request_redraw();
+                        st.surface.configure(&st.device, &st.config);
+                        st.window.request_redraw();
                         return;
                     }
                 };
                 let work = Instant::now();
                 let target = frame.texture.create_view(&Default::default());
-                let size = [gpu.config.width, gpu.config.height];
-                let animating = match &mut gpu.view {
-                    View::Raw(r) => {
-                        let a = self.spike.tick(dt, &self.theme);
-                        r.render(&gpu.device, &gpu.queue, &target, size.map(|v| v as f32), &self.spike, &self.theme, gpu.window.scale_factor() as f32);
-                        a
-                    }
-                    View::Egui(e) => e.frame(&gpu.window, &gpu.device, &gpu.queue, &target, size, &mut self.spike, &self.theme, dt),
-                };
-                gpu.window.pre_present_notify();
-                gpu.queue.present(frame);
+                let scale = st.window.scale_factor() as f32;
+                let (w, h) = (st.config.width as f32, st.config.height as f32);
+                let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
+                self.panes.clear();
+                st.editor.layout.rects(area, (self.theme.border_width * scale).round(), &mut self.panes);
+                let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
+
+                let (line, col) = line_col(&st.editor.buf().rope, st.editor.view().sel.head);
+                self.position.clear();
+                use std::fmt::Write;
+                let _ = write!(self.position, "Ln {}, Col {}   {}/{}", line + 1, col + 1, st.editor.view().buf + 1, st.editor.buffers.len());
+                let name = st.editor.buf().name();
+                let message = self.theme_error.as_deref().unwrap_or(&st.editor.message);
+                let status = Status { name: &name, dirty: st.editor.buf().dirty(), message, position: &self.position };
+                st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status);
+
+                st.window.pre_present_notify();
+                st.queue.present(frame);
                 let now = Instant::now();
                 self.frame_cpu.0.push((now - work).as_secs_f32() * 1000.0);
                 if let Some(k) = self.key_at.take() {
@@ -201,9 +334,9 @@ impl ApplicationHandler for App {
                 }
                 self.was_animating = animating;
                 if animating {
-                    gpu.window.request_redraw();
+                    st.window.request_redraw();
                 }
-                if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) {
+                if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
                     self.report();
                     el.exit();
                 }
@@ -214,12 +347,27 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
+    let event_loop = EventLoop::<()>::with_user_event().build().unwrap();
+    let theme_path = user_theme_path();
+    let (theme, theme_error) = match load_theme(theme_path.as_deref()) {
+        Ok(t) => (t, None),
+        // The built-in theme always loads; only the user's file can fail.
+        Err(e) => (load_theme(None).expect("built-in theme"), Some(format!("theme: {e}"))),
+    };
     let mut app = App {
-        egui: std::env::args().any(|a| a == "--egui"),
-        theme: Theme::dark(),
-        spike: SpikeView::new(TEXT),
-        gpu: None,
+        files: std::env::args_os().skip(1).map(PathBuf::from).collect(),
+        theme,
+        theme_path,
+        theme_error,
+        registry: Registry::builtin(),
+        keymap: keymap::text(),
+        st: None,
+        proxy: event_loop.create_proxy(),
+        mods: ModifiersState::empty(),
+        pointer: (0.0, 0.0),
+        dragging: false,
+        panes: Vec::new(),
+        position: String::new(),
         last_frame: Instant::now(),
         was_animating: false,
         key_at: None,

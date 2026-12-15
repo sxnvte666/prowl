@@ -1,6 +1,10 @@
-//! Editor core. In M0: the theme struct, animation math and the spike's view state.
+//! Editor core: buffers, views, layout, commands, keymaps, theme. No GPU or windowing here.
 
 pub mod anim;
+pub mod buffer;
+pub mod editor;
+pub mod keymap;
 pub mod latency;
-pub mod spike;
+pub mod layout;
+pub mod motion;
 pub mod theme;

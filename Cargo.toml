@@ -13,8 +13,10 @@ prowl-lua = { path = "crates/prowl-lua" }
 winit = "0.30"
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", features = ["winit"] }
-egui-winit = { version = "0.38", default-features = false, features = ["wayland"] }
+egui-winit = { version = "0.38", default-features = false, features = ["wayland", "clipboard"] }
 cosmic-text = "0.19"
+ropey = "1"
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
 wgpu = "30"
 
 [profile.dev]

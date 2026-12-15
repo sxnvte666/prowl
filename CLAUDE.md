@@ -24,8 +24,8 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 
 - Build: `cargo build`
 - Test: `cargo test`
-- Run: `cargo run -p prowl` (own wgpu text view) or `cargo run -p prowl -- --egui` (egui spike view)
-- Latency bench (Hyprland, needs `cargo build --release`): `scripts/bench-spike.sh [--egui]`
+- Run: `cargo run -p prowl -- [files...]`
+- Latency bench (Hyprland, needs `cargo build --release`, window must stay visible): `scripts/bench.sh [files...]`
 
 Keep this section up to date.
 

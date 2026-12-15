@@ -10,6 +10,8 @@ library (`egui-winit` + `egui-wgpu`), not through eframe: Prowl owns the winit e
 
 ## Spike
 
+The spike code was removed in M1; it is in commit 76579ff.
+
 Same read-only text view built twice (PROWL-SPEC.md as content, block cursor with eased motion,
 smooth scroll, cursorline), sharing state from `prowl_core::spike`:
 

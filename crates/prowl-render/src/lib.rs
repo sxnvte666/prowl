@@ -1,11 +1,20 @@
-//! Own text renderer on wgpu: cosmic-text shaping, a glyph atlas, instanced quads.
+//! Own text renderer on wgpu: cosmic-text shaping per line, a glyph atlas, instanced quads.
 
 use std::collections::HashMap;
 
-use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
-use prowl_core::{spike::SpikeView, theme::{Theme, linear}};
+use cosmic_text::{Attrs, AttrsList, BufferLine, CacheKey, Ellipsize, Family, FontSystem, Hinting, LayoutGlyph, LineEnding, Shaping, SwashCache, SwashContent, Wrap};
+use prowl_core::{
+    editor::Editor,
+    layout::Rect,
+    motion::{line_col, line_len},
+    theme::{Rgb, Theme, linear},
+};
+use ropey::Rope;
 
 const ATLAS: u32 = 1024;
+const TAB_WIDTH: u16 = 4;
+/// shortcut: the shaped-line cache is dropped whole when it grows past this; use an LRU if that shows up in profiles.
+const MAX_CACHED_LINES: usize = 8192;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -15,7 +24,6 @@ struct Instance {
     color: [f32; 4],
 }
 
-/// Atlas position and placement of a rasterized glyph.
 #[derive(Clone, Copy)]
 struct Glyph {
     uv: [f32; 2],
@@ -25,6 +33,60 @@ struct Glyph {
     h: f32,
 }
 
+struct Shaped {
+    glyphs: Vec<LayoutGlyph>,
+    width: f32,
+    len: usize,
+}
+
+impl Shaped {
+    /// X of the char starting at byte `b`; inside a ligature, the ligature's start.
+    fn x_at(&self, b: usize) -> f32 {
+        self.glyphs.iter().find(|g| b < g.end).map_or(self.width, |g| g.x)
+    }
+
+    fn byte_at(&self, x: f32) -> usize {
+        self.glyphs.iter().find(|g| x < g.x + g.w / 2.0).map_or(self.len, |g| g.start)
+    }
+}
+
+struct Shaper {
+    fonts: FontSystem,
+    lines: HashMap<String, Shaped>,
+    family: String,
+    size: f32,
+}
+
+impl Shaper {
+    fn get(&mut self, text: &str) -> &Shaped {
+        if !self.lines.contains_key(text) {
+            if self.lines.len() >= MAX_CACHED_LINES {
+                self.lines.clear();
+            }
+            let mut line = BufferLine::new(text, LineEnding::None, AttrsList::new(&Attrs::new().family(Family::Name(&self.family))), Shaping::Advanced);
+            let layout = line.layout(&mut self.fonts, self.size, None, Wrap::None, Ellipsize::None, None, TAB_WIDTH, Hinting::default());
+            let shaped = Shaped {
+                glyphs: layout.first().map(|l| l.glyphs.clone()).unwrap_or_default(),
+                width: layout.first().map_or(0.0, |l| l.w),
+                len: text.len(),
+            };
+            self.lines.insert(text.to_string(), shaped);
+        }
+        &self.lines[text]
+    }
+}
+
+/// Line `l` without its line break, into a reused String.
+fn line_text(rope: &Rope, l: usize, out: &mut String) {
+    out.clear();
+    for c in rope.line(l).chunks() {
+        out.push_str(c);
+    }
+    while out.ends_with(['\n', '\r']) {
+        out.pop();
+    }
+}
+
 pub struct TextRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -32,14 +94,18 @@ pub struct TextRenderer {
     instance_buf: wgpu::Buffer,
     atlas: wgpu::Texture,
     shelf: (u32, u32, u32),
+    atlas_full: bool,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
     instances: Vec<Instance>,
-    fonts: FontSystem,
+    draws: Vec<([u32; 4], std::ops::Range<u32>)>,
+    shaper: Shaper,
     swash: SwashCache,
-    buffer: Buffer,
-    /// Cell size in physical pixels.
-    pub cell_w: f32,
+    scratch: String,
+    /// Physical pixels.
     pub line_h: f32,
+    pub cell_w: f32,
+    baseline: f32,
+    pad: f32,
 }
 
 fn bytes<T: Copy>(v: &[T]) -> &[u8] {
@@ -48,21 +114,7 @@ fn bytes<T: Copy>(v: &[T]) -> &[u8] {
 }
 
 impl TextRenderer {
-    /// `scale` is the window's scale factor; theme sizes are logical pixels.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, text: &str, theme: &Theme, scale: f32) -> Self {
-        let mut fonts = FontSystem::new();
-        let line_h = (theme.line_height * scale).round();
-        let mut buffer = Buffer::new(&mut fonts, Metrics::new(theme.font_size * scale, line_h));
-        buffer.set_size(None, None);
-        buffer.set_text(text, &Attrs::new().family(Family::Monospace), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut fonts, false);
-        let cell_w = buffer
-            .layout_runs()
-            .flat_map(|r| r.glyphs.iter())
-            .map(|g| g.w)
-            .find(|w| *w > 0.0)
-            .unwrap_or(theme.font_size * scale * 0.6);
-
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, theme: &Theme, scale: f32) -> Self {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyph atlas"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
@@ -147,59 +199,153 @@ impl TextRenderer {
             multiview_mask: None,
             cache: None,
         });
-        Self {
+        let mut r = Self {
             pipeline,
             bind_group,
             uniforms,
             instance_buf: instance_buffer(device, 4096),
             atlas,
             shelf: (1, 0, 1),
+            atlas_full: false,
             glyphs: HashMap::new(),
             instances: Vec::with_capacity(4096),
-            fonts,
+            draws: Vec::new(),
+            shaper: Shaper { fonts: FontSystem::new(), lines: HashMap::new(), family: String::new(), size: 0.0 },
             swash: SwashCache::new(),
-            buffer,
-            cell_w,
-            line_h,
-        }
+            scratch: String::new(),
+            line_h: 0.0,
+            cell_w: 0.0,
+            baseline: 0.0,
+            pad: 0.0,
+        };
+        r.set_theme(theme, scale);
+        r
     }
 
-    /// Draws the view into `target` (size in physical pixels) and submits.
-    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [f32; 2], view: &SpikeView, theme: &Theme, scale: f32) {
-        let pad = (theme.padding * scale).round();
-        let scroll_px = view.scroll.value * self.line_h;
-        self.instances.clear();
-        let cursor_y = pad + view.cursor_y.value * self.line_h - scroll_px;
-        let solid = |rect, c| Instance { rect, uv: [0.0; 4], color: linear(c) };
-        self.instances.push(solid([0.0, pad + view.row as f32 * self.line_h - scroll_px, size[0], self.line_h], theme.cursorline));
-        self.instances.push(solid([pad + view.cursor_x.value * self.cell_w, cursor_y, self.cell_w, self.line_h], theme.cursor));
+    /// Applies font and size changes from a (re)loaded theme or a new scale factor.
+    pub fn set_theme(&mut self, theme: &Theme, scale: f32) {
+        // Generic "monospace" shapes ~100x slower in cosmic-text (measured: ~100 ms vs ~1 ms per page), so resolve it once.
+        self.shaper.family = match theme.font_family.as_str() {
+            "monospace" => self.shaper.fonts.db().family_name(&cosmic_text::fontdb::Family::Monospace).to_string(),
+            f => f.to_string(),
+        };
+        self.shaper.size = theme.font_size * scale;
+        self.shaper.lines.clear();
+        self.glyphs.clear();
+        self.shelf = (1, 0, 1);
+        self.line_h = (theme.line_height * scale).round();
+        self.pad = (theme.padding * scale).round();
+        let mut probe = BufferLine::new("M", LineEnding::None, AttrsList::new(&Attrs::new().family(Family::Name(&self.shaper.family))), Shaping::Advanced);
+        let l = &probe.layout(&mut self.shaper.fonts, self.shaper.size, None, Wrap::None, Ellipsize::None, None, TAB_WIDTH, Hinting::default())[0];
+        self.cell_w = l.w;
+        self.baseline = ((self.line_h - (l.max_ascent + l.max_descent)) / 2.0 + l.max_ascent).round();
+    }
 
-        let text = linear(theme.text);
-        // shortcut: walks every layout run each frame; fine for the spike, M1 renders only visible rope lines.
-        for run in self.buffer.layout_runs() {
-            let y = pad + run.line_top - scroll_px;
-            if y + self.line_h < 0.0 || y > size[1] {
-                continue;
+    /// Char index under the physical point (x, y) in view `vi` drawn at `r`.
+    pub fn hit(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> usize {
+        let v = &editor.views[vi];
+        let rope = &editor.buffers[v.buf].rope;
+        let row = ((y - r.y - self.pad) / self.line_h + v.scroll_y.value).floor().max(0.0) as usize;
+        let line = row.min(rope.len_lines() - 1);
+        line_text(rope, line, &mut self.scratch);
+        let byte = self.shaper.get(&self.scratch).byte_at(x - r.x - self.pad + v.scroll_x.value);
+        rope.byte_to_char(rope.line_to_byte(line) + byte)
+    }
+
+    /// Draws the panes into `target` (size in physical pixels), advancing view animations by `dt`.
+    /// Returns true while an animation still runs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [f32; 2], editor: &mut Editor, panes: &[(usize, Rect)], theme: &Theme, dt: f32) -> bool {
+        if self.atlas_full {
+            self.glyphs.clear();
+            self.shelf = (1, 0, 1);
+            self.atlas_full = false;
+        }
+        self.instances.clear();
+        self.draws.clear();
+        let (lh, pad, cw) = (self.line_h, self.pad, self.cell_w);
+        let mut text = std::mem::take(&mut self.scratch);
+        let mut animating = false;
+        for &(vi, r) in panes {
+            let start = self.instances.len() as u32;
+            let focused = vi == editor.focus;
+            let v = &mut editor.views[vi];
+            let rope = &editor.buffers[v.buf].rope;
+            v.rows = ((r.h - pad) / lh).floor().max(1.0) as usize;
+
+            let (cl, _) = line_col(rope, v.sel.head);
+            line_text(rope, cl, &mut text);
+            let cx = self.shaper.get(&text).x_at(rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl));
+            v.cursor_x.target = cx;
+            v.cursor_y.target = cl as f32;
+            if v.follow {
+                let visible = (r.w - 2.0 * pad - cw).max(0.0);
+                if cx < v.scroll_x.target {
+                    v.scroll_x.target = (cx - 4.0 * cw).max(0.0);
+                } else if cx > v.scroll_x.target + visible {
+                    v.scroll_x.target = cx - visible + 4.0 * cw;
+                }
+                v.follow = false;
             }
-            for g in run.glyphs {
-                let p = g.physical((pad, pad + run.line_y - scroll_px), 1.0);
-                let glyph = match self.glyphs.get(&p.cache_key) {
-                    Some(g) => *g,
-                    None => {
-                        let g = rasterize(&mut self.swash, &mut self.fonts, queue, &self.atlas, &mut self.shelf, p.cache_key);
-                        self.glyphs.insert(p.cache_key, g);
-                        g
+            animating |= v.tick(dt, theme);
+
+            let ox = (r.x + pad - v.scroll_x.value).round();
+            let oy = (r.y + pad - v.scroll_y.value * lh).round();
+            let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
+            self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
+            self.instances.push(solid([r.x, oy + cl as f32 * lh, r.w, lh], theme.cursorline));
+
+            let sel = v.sel.range();
+            let first = v.scroll_y.value.floor() as usize;
+            let last = (first + v.rows + 2).min(rope.len_lines());
+            for pass in 0..2 {
+                // Pass 0: selection rects, then the cursor; pass 1: glyphs on top.
+                for l in first..last {
+                    line_text(rope, l, &mut text);
+                    self.shaper.get(&text);
+                    let shaped = &self.shaper.lines[text.as_str()]; // field borrow, so rasterize can use the fonts
+                    let y = oy + l as f32 * lh;
+                    let ls = rope.line_to_char(l);
+                    let le = ls + line_len(rope, l);
+                    if pass == 0 {
+                        if sel.start <= le && sel.end > ls && !sel.is_empty() {
+                            let b = |c: usize| rope.char_to_byte(c) - rope.line_to_byte(l);
+                            let xa = shaped.x_at(b(sel.start.max(ls)));
+                            let xb = shaped.x_at(b(sel.end.min(le)));
+                            let nl = if sel.end > le { cw } else { 0.0 };
+                            self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], theme.selection));
+                        }
+                        continue;
                     }
-                };
-                if let Some(gl) = glyph {
-                    self.instances.push(Instance {
-                        rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
-                        uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
-                        color: text,
-                    });
+                    for g in &shaped.glyphs {
+                        let p = g.physical((ox, y + self.baseline), 1.0);
+                        let glyph = match self.glyphs.get(&p.cache_key) {
+                            Some(g) => *g,
+                            None => {
+                                let g = rasterize(&mut self.swash, &mut self.shaper.fonts, queue, &self.atlas, &mut self.shelf, &mut self.atlas_full, p.cache_key);
+                                if !self.atlas_full {
+                                    self.glyphs.insert(p.cache_key, g);
+                                }
+                                g
+                            }
+                        };
+                        if let Some(gl) = glyph {
+                            self.instances.push(Instance {
+                                rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
+                                uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
+                                color: linear(theme.text),
+                            });
+                        }
+                    }
+                }
+                if pass == 0 && focused {
+                    self.instances.push(solid([ox + v.cursor_x.value, oy + v.cursor_y.value * lh, (theme.cursor_width * lh / theme.line_height).max(1.0), lh], theme.cursor));
                 }
             }
+            let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];
+            self.draws.push((clip, start..self.instances.len() as u32));
         }
+        self.scratch = text;
 
         if self.instance_buf.size() < std::mem::size_of_val(self.instances.as_slice()) as u64 {
             self.instance_buf = instance_buffer(device, self.instances.len().next_power_of_two());
@@ -209,7 +355,7 @@ impl TextRenderer {
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let bg = linear(theme.bg);
+            let bg = linear(theme.split_border); // shows in the gaps between panes
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("text view"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -229,9 +375,15 @@ impl TextRenderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buf.slice(..));
-            pass.draw(0..4, 0..self.instances.len() as u32);
+            for (clip, range) in &self.draws {
+                if clip[2] > 0 && clip[3] > 0 {
+                    pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
+                    pass.draw(0..4, range.clone());
+                }
+            }
         }
         queue.submit([encoder.finish()]);
+        animating
     }
 }
 
@@ -253,9 +405,10 @@ fn write_atlas(queue: &wgpu::Queue, atlas: &wgpu::Texture, x: u32, y: u32, w: u3
     );
 }
 
-/// Rasterizes into the atlas with a shelf packer. `shelf` is (x, y, row height).
-/// shortcut: mask glyphs only (no color emoji) and no eviction when the atlas is full; fine for M0.
-fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue, atlas: &wgpu::Texture, shelf: &mut (u32, u32, u32), key: CacheKey) -> Option<Glyph> {
+/// Rasterizes into the atlas with a shelf packer (`shelf` = x, y, row height). When full, sets
+/// `full` so the next frame starts a fresh atlas.
+/// shortcut: mask glyphs only, color emoji are skipped; add an RGBA atlas when emoji matter.
+fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue, atlas: &wgpu::Texture, shelf: &mut (u32, u32, u32), full: &mut bool, key: CacheKey) -> Option<Glyph> {
     let img = swash.get_image_uncached(fonts, key)?;
     let (w, h) = (img.placement.width, img.placement.height);
     if img.content != SwashContent::Mask || w == 0 || h == 0 {
@@ -265,6 +418,7 @@ fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue
         *shelf = (0, shelf.1 + shelf.2, 0);
     }
     if shelf.1 + h > ATLAS {
+        *full = true;
         return None;
     }
     let (x, y) = (shelf.0, shelf.1);
@@ -272,3 +426,4 @@ fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue
     *shelf = (x + w + 1, y, shelf.2.max(h + 1));
     Some(Glyph { uv: [x as f32, y as f32], left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
 }
+

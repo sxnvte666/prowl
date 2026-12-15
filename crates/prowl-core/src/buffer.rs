@@ -1,0 +1,218 @@
+//! A text buffer: rope, file path, undo history as a tree.
+
+use std::{fs, io, path::{Path, PathBuf}};
+
+use ropey::Rope;
+
+/// Selection as char indices; `head` is the cursor. Empty when anchor == head.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sel {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Sel {
+    pub fn at(i: usize) -> Self {
+        Self { anchor: i, head: i }
+    }
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+}
+
+/// Consecutive edits of the same kind merge into one undo step.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Group {
+    Typing,
+    Deleting,
+}
+
+#[derive(Debug)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+#[derive(Debug)]
+struct Node {
+    parent: usize,
+    /// Child that redo goes to: the most recently created or undone one.
+    redo: Option<usize>,
+    edits: Vec<Edit>,
+    before: Sel,
+    after: Sel,
+    open: Option<Group>,
+}
+
+pub struct Buffer {
+    pub rope: Rope,
+    pub path: Option<PathBuf>,
+    /// Cursor to restore when a view switches back to this buffer.
+    pub last_sel: Sel,
+    nodes: Vec<Node>,
+    current: usize,
+    saved: usize,
+}
+
+impl Buffer {
+    pub fn new(text: &str, path: Option<PathBuf>) -> Self {
+        let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), nodes: vec![root], current: 0, saved: 0 }
+    }
+
+    /// Opens a file; a missing file gives an empty buffer that saving will create.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8, refusing to open"))?;
+                Ok(Self::new(&text, Some(path.to_path_buf())))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::new("", Some(path.to_path_buf()))),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes to a temp file next to the target and renames it over, so a failed save never truncates the file.
+    pub fn save(&mut self) -> io::Result<()> {
+        let path = self.path.clone().ok_or_else(|| io::Error::other("buffer has no file"))?;
+        let target = fs::canonicalize(&path).unwrap_or(path); // write through symlinks, not over them
+        let name = target.file_name().ok_or_else(|| io::Error::other("bad path"))?.to_string_lossy();
+        let tmp = target.with_file_name(format!(".{name}.prowl-tmp"));
+        let mut file = fs::File::create(&tmp)?;
+        let res = (|| {
+            self.rope.write_to(io::BufWriter::new(&mut file))?;
+            file.sync_all()?;
+            if let Ok(meta) = fs::metadata(&target) {
+                fs::set_permissions(&tmp, meta.permissions())?;
+            }
+            fs::rename(&tmp, &target)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res?;
+        self.saved = self.current;
+        self.seal();
+        Ok(())
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.current != self.saved
+    }
+
+    pub fn name(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_name()).map_or("[scratch]".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// Replaces `range` (chars) with `text`, recording it for undo.
+    pub fn edit(&mut self, range: std::ops::Range<usize>, text: &str, before: Sel, after: Sel, group: Option<Group>) {
+        let removed: String = self.rope.slice(range.clone()).into();
+        self.rope.remove(range.clone());
+        self.rope.insert(range.start, text);
+        let edit = Edit { at: range.start, removed, inserted: text.into() };
+        let cur = &mut self.nodes[self.current];
+        if group.is_some() && cur.open == group && self.current != 0 && cur.redo.is_none() && self.current != self.saved {
+            cur.edits.push(edit);
+            cur.after = after;
+            return;
+        }
+        let id = self.nodes.len();
+        self.nodes[self.current].redo = Some(id);
+        self.nodes.push(Node { parent: self.current, redo: None, edits: vec![edit], before, after, open: group });
+        self.current = id;
+    }
+
+    /// Ends the current undo group, so the next edit starts a new step.
+    pub fn seal(&mut self) {
+        self.nodes[self.current].open = None;
+    }
+
+    pub fn undo(&mut self) -> Option<Sel> {
+        if self.current == 0 {
+            return None;
+        }
+        let node = &self.nodes[self.current];
+        for e in node.edits.iter().rev() {
+            self.rope.remove(e.at..e.at + e.inserted.chars().count());
+            self.rope.insert(e.at, &e.removed);
+        }
+        let (parent, before, id) = (node.parent, node.before, self.current);
+        self.nodes[id].open = None;
+        self.nodes[parent].redo = Some(id);
+        self.current = parent;
+        Some(before)
+    }
+
+    pub fn redo(&mut self) -> Option<Sel> {
+        let id = self.nodes[self.current].redo?;
+        for e in &self.nodes[id].edits {
+            self.rope.remove(e.at..e.at + e.removed.chars().count());
+            self.rope.insert(e.at, &e.inserted);
+        }
+        self.current = id;
+        Some(self.nodes[id].after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(b: &mut Buffer, at: usize, s: &str) {
+        b.edit(at..at, s, Sel::at(at), Sel::at(at + 1), Some(Group::Typing));
+    }
+
+    #[test]
+    fn typing_groups_and_undo_redo_roundtrip() {
+        let mut b = Buffer::new("x", None);
+        typed(&mut b, 1, "a");
+        typed(&mut b, 2, "b");
+        b.seal();
+        typed(&mut b, 3, "c");
+        assert_eq!(b.rope.to_string(), "xabc");
+        assert_eq!(b.undo(), Some(Sel::at(3)));
+        assert_eq!(b.rope.to_string(), "xab");
+        assert_eq!(b.undo(), Some(Sel::at(1)));
+        assert_eq!(b.rope.to_string(), "x");
+        assert!(!b.dirty());
+        assert_eq!(b.undo(), None);
+        b.redo();
+        b.redo();
+        assert_eq!(b.rope.to_string(), "xabc");
+        assert_eq!(b.redo(), None);
+    }
+
+    #[test]
+    fn undo_tree_keeps_branches_and_replacements() {
+        let mut b = Buffer::new("hello", None);
+        b.edit(0..5, "bye", Sel { anchor: 0, head: 5 }, Sel::at(3), None);
+        b.undo();
+        typed(&mut b, 5, "!");
+        assert_eq!(b.rope.to_string(), "hello!");
+        b.undo();
+        assert_eq!(b.rope.to_string(), "hello");
+        b.redo(); // most recent branch
+        assert_eq!(b.rope.to_string(), "hello!");
+        assert_eq!(b.nodes.len(), 3, "old branch kept in the tree");
+    }
+
+    #[test]
+    fn save_is_atomic_and_clears_dirty() {
+        let dir = std::env::temp_dir().join(format!("prowl-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        let mut b = Buffer::open(&path).unwrap();
+        typed(&mut b, 0, "hi\n");
+        assert!(b.dirty());
+        b.save().unwrap();
+        assert!(!b.dirty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hi\n");
+        typed(&mut b, 3, "x");
+        assert!(b.dirty(), "edit after save starts a new step");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(Buffer::open(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

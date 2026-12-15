@@ -1,0 +1,461 @@
+//! Editor state and the command registry (spec 3.1): every action is a named command.
+
+use std::collections::HashMap;
+
+use crate::{
+    anim::Smooth,
+    buffer::{Buffer, Group, Sel},
+    layout::Layout,
+    motion::{self, Motion},
+    theme::Theme,
+};
+
+pub trait Clipboard {
+    fn get(&mut self) -> Option<String>;
+    fn set(&mut self, text: String);
+}
+
+/// A window onto a buffer. Scroll is in rows (y) and pixels (x); the renderer fills the pixel parts.
+#[derive(Clone)]
+pub struct View {
+    pub buf: usize,
+    pub sel: Sel,
+    pub want_col: Option<usize>,
+    pub scroll_y: Smooth,
+    pub scroll_x: Smooth,
+    pub cursor_x: Smooth,
+    pub cursor_y: Smooth,
+    /// Set when the cursor moved; the renderer then scrolls horizontally to keep it visible.
+    pub follow: bool,
+    /// Fully visible rows, set by the renderer.
+    pub rows: usize,
+}
+
+impl View {
+    fn new(buf: usize) -> Self {
+        Self {
+            buf,
+            sel: Sel::default(),
+            want_col: None,
+            scroll_y: Smooth::default(),
+            scroll_x: Smooth::default(),
+            cursor_x: Smooth::default(),
+            cursor_y: Smooth::default(),
+            follow: true,
+            rows: 1,
+        }
+    }
+
+    /// Advances animations by `dt` seconds; true while anything still moves.
+    pub fn tick(&mut self, dt: f32, theme: &Theme) -> bool {
+        let a = self.cursor_x.step(dt, theme.cursor_anim_ms);
+        let b = self.cursor_y.step(dt, theme.cursor_anim_ms);
+        let c = self.scroll_y.step(dt, theme.scroll_anim_ms);
+        let d = self.scroll_x.step(dt, theme.scroll_anim_ms);
+        a | b | c | d
+    }
+}
+
+pub struct Editor {
+    pub buffers: Vec<Buffer>,
+    pub views: Vec<View>,
+    pub layout: Layout,
+    pub focus: usize,
+    pub clipboard: Box<dyn Clipboard>,
+    /// Shown in the status line until the next command.
+    pub message: String,
+    pub quit: bool,
+    pub reload_theme: bool,
+    /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
+    armed: Option<&'static str>,
+    was_armed: Option<&'static str>,
+}
+
+pub type Command = fn(&mut Editor);
+
+pub struct Registry(HashMap<&'static str, Command>);
+
+impl Registry {
+    pub fn get(&self, name: &str) -> Option<Command> {
+        self.0.get(name).copied()
+    }
+
+    pub fn builtin() -> Self {
+        use Motion::*;
+        let mut m: HashMap<&'static str, Command> = HashMap::new();
+        macro_rules! motions {
+            ($($name:literal => $motion:expr),* $(,)?) => {$(
+                m.insert(concat!("cursor.", $name), |e| e.motion($motion, false));
+                m.insert(concat!("select.", $name), |e| e.motion($motion, true));
+            )*};
+        }
+        motions! {
+            "left" => Left, "right" => Right, "up" => Up, "down" => Down,
+            "word_left" => WordLeft, "word_right" => WordRight,
+            "line_start" => LineStart, "line_end" => LineEnd,
+            "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
+            "page_up" => PageUp, "page_down" => PageDown,
+        }
+        let cmds: [(&'static str, Command); 22] = [
+            ("select.all", |e| {
+                let len = e.buf().rope.len_chars();
+                e.set_sel(Sel { anchor: 0, head: len });
+            }),
+            ("edit.backspace", |e| e.delete(false)),
+            ("edit.delete", |e| e.delete(true)),
+            ("edit.newline", Editor::newline),
+            ("edit.indent", Editor::indent),
+            ("edit.undo", |e| e.undo(false)),
+            ("edit.redo", |e| e.undo(true)),
+            ("edit.copy", |e| e.copy(false)),
+            ("edit.cut", |e| e.copy(true)),
+            ("edit.paste", |e| {
+                if let Some(t) = e.clipboard.get() {
+                    e.insert(&t, None);
+                }
+            }),
+            ("buffer.save", Editor::save),
+            ("buffer.next", |e| e.cycle_buffer(1)),
+            ("buffer.prev", |e| e.cycle_buffer(e.buffers.len() - 1)),
+            ("buffer.close", Editor::close_buffer),
+            ("window.split_right", |e| e.split(true)),
+            ("window.split_down", |e| e.split(false)),
+            ("window.close", Editor::close_window),
+            ("window.focus_next", |e| e.cycle_focus(1)),
+            ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
+            ("theme.reload", |e| e.reload_theme = true),
+            ("editor.quit", Editor::request_quit),
+            ("editor.noop", |_| {}),
+        ];
+        m.extend(cmds);
+        Self(m)
+    }
+}
+
+impl Editor {
+    /// Opens the given files, or a scratch buffer when there are none.
+    pub fn new(buffers: Vec<Buffer>, clipboard: Box<dyn Clipboard>) -> Self {
+        let buffers = if buffers.is_empty() { vec![Buffer::new("", None)] } else { buffers };
+        Self {
+            buffers,
+            views: vec![View::new(0)],
+            layout: Layout::View(0),
+            focus: 0,
+            clipboard,
+            message: String::new(),
+            quit: false,
+            reload_theme: false,
+            armed: None,
+            was_armed: None,
+        }
+    }
+
+    /// Runs a command. Clears the last message; a confirmation stays armed for one more command.
+    pub fn run(&mut self, cmd: Command) {
+        self.message.clear();
+        self.was_armed = self.armed.take();
+        cmd(self);
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        self.message.clear();
+        self.armed = None;
+        self.insert(text, Some(Group::Typing));
+    }
+
+    /// Asks once; returns true when `name` was the command armed by the previous run.
+    fn confirm(&mut self, name: &'static str, msg: String) -> bool {
+        if self.was_armed == Some(name) {
+            return true;
+        }
+        self.armed = Some(name);
+        self.message = msg;
+        false
+    }
+
+    pub fn view(&self) -> &View {
+        &self.views[self.focus]
+    }
+
+    pub fn buf(&self) -> &Buffer {
+        &self.buffers[self.views[self.focus].buf]
+    }
+
+    fn set_sel(&mut self, sel: Sel) {
+        let v = &mut self.views[self.focus];
+        v.sel = sel;
+        v.follow = true;
+        let (line, _) = motion::line_col(&self.buffers[v.buf].rope, sel.head);
+        let top = v.scroll_y.target as usize;
+        if line < top {
+            v.scroll_y.target = line as f32;
+        } else if line >= top + v.rows.max(1) {
+            v.scroll_y.target = (line + 1 - v.rows.max(1)) as f32;
+        }
+    }
+
+    fn motion(&mut self, m: Motion, extend: bool) {
+        let v = &self.views[self.focus];
+        let b = &mut self.buffers[v.buf];
+        b.seal();
+        let sel = v.sel;
+        let r = sel.range();
+        // Left/Right on a selection collapse it to its edge, as in other editors.
+        if !extend && !r.is_empty() && matches!(m, Motion::Left | Motion::Right) {
+            self.views[self.focus].want_col = None;
+            return self.set_sel(Sel::at(if m == Motion::Left { r.start } else { r.end }));
+        }
+        let (head, want) = motion::apply(&b.rope, sel.head, v.want_col, m, v.rows.max(1));
+        self.views[self.focus].want_col = want;
+        self.set_sel(Sel { anchor: if extend { sel.anchor } else { head }, head });
+    }
+
+    /// Replaces the selection with `text`.
+    fn insert(&mut self, text: &str, group: Option<Group>) {
+        let v = &self.views[self.focus];
+        let r = v.sel.range();
+        let after = Sel::at(r.start + text.chars().count());
+        let group = if r.is_empty() { group } else { None };
+        self.buffers[v.buf].edit(r, text, v.sel, after, group);
+        self.views[self.focus].want_col = None;
+        self.set_sel(after);
+        self.clamp_other_views();
+    }
+
+    fn delete(&mut self, forward: bool) {
+        let v = &self.views[self.focus];
+        let len = self.buffers[v.buf].rope.len_chars();
+        let mut r = v.sel.range();
+        if r.is_empty() {
+            r = if forward { r.start..(r.end + 1).min(len) } else { r.start.saturating_sub(1)..r.end };
+        }
+        if r.is_empty() {
+            return;
+        }
+        let after = Sel::at(r.start);
+        self.buffers[v.buf].edit(r, "", v.sel, after, Some(Group::Deleting));
+        self.views[self.focus].want_col = None;
+        self.set_sel(after);
+        self.clamp_other_views();
+    }
+
+    /// Newline that keeps the current line's indentation.
+    fn newline(&mut self) {
+        let rope = &self.buf().rope;
+        let (line, col) = motion::line_col(rope, self.view().sel.range().start);
+        let indent: String = rope.line(line).chars().take(col).take_while(|c| *c == ' ' || *c == '\t').collect();
+        self.insert(&format!("\n{indent}"), None);
+    }
+
+    /// Spaces to the next multiple of 4 (spec 4: 4-space indentation).
+    fn indent(&mut self) {
+        let (_, col) = motion::line_col(&self.buf().rope, self.view().sel.head);
+        self.insert(&" ".repeat(4 - col % 4), Some(Group::Typing));
+    }
+
+    fn undo(&mut self, redo: bool) {
+        let v = &self.views[self.focus];
+        let b = &mut self.buffers[v.buf];
+        match if redo { b.redo() } else { b.undo() } {
+            Some(sel) => {
+                self.set_sel(sel);
+                self.clamp_other_views();
+            }
+            None => self.message = format!("nothing to {}", if redo { "redo" } else { "undo" }),
+        }
+    }
+
+    /// With no selection, copies or cuts the whole line.
+    fn copy(&mut self, cut: bool) {
+        let rope = &self.buf().rope;
+        let mut r = self.view().sel.range();
+        if r.is_empty() {
+            let (line, _) = motion::line_col(rope, r.start);
+            r = rope.line_to_char(line)..rope.line_to_char((line + 1).min(rope.len_lines()));
+        }
+        let text: String = rope.slice(r.clone()).into();
+        self.clipboard.set(text);
+        if cut {
+            self.views[self.focus].sel = Sel { anchor: r.start, head: r.end };
+            self.delete(false);
+        }
+    }
+
+    fn save(&mut self) {
+        let b = &mut self.buffers[self.views[self.focus].buf];
+        self.message = match b.save() {
+            Ok(()) => format!("saved {}", b.name()),
+            Err(e) => format!("save failed: {e}"),
+        };
+    }
+
+    fn clamp_other_views(&mut self) {
+        let buf = self.views[self.focus].buf;
+        let len = self.buffers[buf].rope.len_chars();
+        // shortcut: other views on the same buffer are clamped, not shifted by the edit; shift them when it bothers.
+        for v in self.views.iter_mut().filter(|v| v.buf == buf) {
+            v.sel = Sel { anchor: v.sel.anchor.min(len), head: v.sel.head.min(len) };
+        }
+    }
+
+    fn show_buffer(&mut self, buf: usize) {
+        let v = &mut self.views[self.focus];
+        self.buffers[v.buf].last_sel = v.sel;
+        *v = View { rows: v.rows, ..View::new(buf) };
+        let len = self.buffers[buf].rope.len_chars();
+        let s = self.buffers[buf].last_sel;
+        self.set_sel(Sel { anchor: s.anchor.min(len), head: s.head.min(len) });
+        self.message = self.buffers[buf].name();
+    }
+
+    fn cycle_buffer(&mut self, step: usize) {
+        let n = self.buffers.len();
+        self.show_buffer((self.views[self.focus].buf + step) % n);
+    }
+
+    fn close_buffer(&mut self) {
+        let buf = self.views[self.focus].buf;
+        let name = self.buffers[buf].name();
+        if self.buffers[buf].dirty() && !self.confirm("buffer.close", format!("{name} has unsaved changes: buffer.close again to discard")) {
+            return;
+        }
+        if self.buffers.len() == 1 {
+            self.buffers[0] = Buffer::new("", None);
+        } else {
+            self.buffers.remove(buf);
+        }
+        let n = self.buffers.len();
+        for v in &mut self.views {
+            if v.buf == buf {
+                *v = View { rows: v.rows, ..View::new(buf.min(n - 1)) };
+            } else if v.buf > buf {
+                v.buf -= 1;
+            }
+        }
+        self.message = format!("closed {name}");
+    }
+
+    fn split(&mut self, vertical: bool) {
+        let new = self.views.len();
+        self.views.push(self.views[self.focus].clone());
+        self.layout.split(self.focus, new, vertical);
+        self.focus = new;
+    }
+
+    fn close_window(&mut self) {
+        if !self.layout.remove(self.focus) {
+            self.message = "last window".into();
+            return;
+        }
+        self.views.remove(self.focus);
+        self.focus = self.focus.min(self.views.len() - 1);
+    }
+
+    fn cycle_focus(&mut self, step: usize) {
+        let mut order = Vec::new();
+        self.layout.order(&mut order);
+        let i = order.iter().position(|v| *v == self.focus).unwrap_or(0);
+        self.focus = order[(i + step) % order.len()];
+    }
+
+    pub fn request_quit(&mut self) {
+        let dirty: Vec<String> = self.buffers.iter().filter(|b| b.dirty()).map(|b| b.name()).collect();
+        if dirty.is_empty() || self.confirm("editor.quit", format!("unsaved: {}. Quit again to discard", dirty.join(", "))) {
+            self.quit = true;
+        }
+    }
+
+    /// Focuses the view and places the cursor; `extend` keeps the anchor (mouse drag).
+    pub fn click(&mut self, view: usize, at: usize, extend: bool) {
+        self.focus = view;
+        self.buffers[self.views[view].buf].seal();
+        let anchor = if extend { self.views[view].sel.anchor } else { at };
+        self.views[view].want_col = None;
+        self.set_sel(Sel { anchor, head: at });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Mem(Option<String>);
+    impl Clipboard for Mem {
+        fn get(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+        fn set(&mut self, t: String) {
+            self.0 = Some(t);
+        }
+    }
+
+    fn ed(text: &str) -> (Editor, Registry) {
+        (Editor::new(vec![Buffer::new(text, None)], Box::new(Mem(None))), Registry::builtin())
+    }
+
+    fn run(e: &mut Editor, r: &Registry, name: &'static str) {
+        e.run(r.get(name).unwrap_or_else(|| panic!("no command {name}")));
+    }
+
+    #[test]
+    fn every_default_key_has_a_command() {
+        let r = Registry::builtin();
+        for cmd in crate::keymap::text().0.values() {
+            assert!(r.get(cmd).is_some(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn typing_editing_and_clipboard() {
+        let (mut e, r) = ed("    foo\nbar");
+        run(&mut e, &r, "cursor.line_end");
+        run(&mut e, &r, "edit.newline");
+        e.type_text("x");
+        assert_eq!(e.buf().rope.to_string(), "    foo\n    x\nbar");
+        run(&mut e, &r, "select.line_start");
+        run(&mut e, &r, "edit.cut");
+        assert_eq!(e.buf().rope.to_string(), "    foo\n    \nbar");
+        run(&mut e, &r, "cursor.buffer_end");
+        run(&mut e, &r, "edit.paste");
+        assert_eq!(e.buf().rope.to_string(), "    foo\n    \nbarx");
+        run(&mut e, &r, "edit.undo");
+        run(&mut e, &r, "edit.undo");
+        assert_eq!(e.buf().rope.to_string(), "    foo\n    x\nbar");
+        run(&mut e, &r, "select.all");
+        run(&mut e, &r, "edit.backspace");
+        assert_eq!(e.buf().rope.to_string(), "");
+    }
+
+    #[test]
+    fn quit_and_close_ask_when_dirty() {
+        let (mut e, r) = ed("a");
+        e.type_text("b");
+        run(&mut e, &r, "editor.quit");
+        assert!(!e.quit && e.message.contains("unsaved"));
+        run(&mut e, &r, "cursor.left"); // any other command disarms
+        run(&mut e, &r, "editor.quit");
+        assert!(!e.quit);
+        run(&mut e, &r, "editor.quit");
+        assert!(e.quit);
+    }
+
+    #[test]
+    fn splits_buffers_and_scroll_follow() {
+        let (mut e, r) = ed(&"line\n".repeat(50));
+        e.buffers.push(Buffer::new("other", None));
+        e.views[0].rows = 10;
+        run(&mut e, &r, "cursor.page_down");
+        run(&mut e, &r, "cursor.page_down");
+        assert_eq!(e.view().scroll_y.target, 11.0);
+        run(&mut e, &r, "window.split_right");
+        assert_eq!((e.focus, e.views.len()), (1, 2));
+        run(&mut e, &r, "buffer.next");
+        assert_eq!((e.views[1].buf, e.views[0].buf), (1, 0));
+        run(&mut e, &r, "buffer.close");
+        assert_eq!((e.buffers.len(), e.views[1].buf), (1, 0));
+        run(&mut e, &r, "window.close");
+        assert_eq!((e.focus, e.views.len()), (0, 1));
+        run(&mut e, &r, "window.close");
+        assert_eq!(e.message, "last window");
+    }
+}

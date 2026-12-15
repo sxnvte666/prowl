@@ -124,8 +124,8 @@ Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
 Principle: a minimal, very fast core first. The editor should be usable as early as possible.
 
 - **M0, skeleton and toolkit spike:** Cargo workspace (`prowl-core`, `prowl-render`, `prowl-ui`, `prowl-lua`, `prowl`), `winit` + `wgpu` window, monospace text rendering, event loop, latency measurement, and the UI toolkit spike from 2.1 with a recorded decision.
-- **M1, basic editing:** theme system from 3.5 (token loading, base palette, live reload, one dark default theme), rope buffer, open and save files, cursor, selection, undo/redo, clipboard, multiple buffers and splits, scrolling. Animated cursor and smooth scroll. Choose the Lua version and set up `mlua`.
-- **M2, modality and palette:** Normal/Insert/Visual/Command modes, motions and operators, command registry, command palette, keymap layers per buffer type, key configuration in Lua.
+- **M1, basic editing:** theme system from 3.5 (token loading, base palette, live reload, one dark default theme), rope buffer, open and save files, cursor, selection, undo/redo, clipboard, multiple buffers and splits, scrolling. Animated cursor and smooth scroll. Choose the Lua version and set up `mlua`. The command registry and a non-modal text-buffer keymap also start here, because rule 6 forbids binding keys directly (decision 0002).
+- **M2, modality and palette:** Normal/Insert/Visual/Command modes, motions and operators, command palette, keymap layers per buffer type, key configuration in Lua.
 - **M3, tree-sitter:** highlighting, folding, text objects, indentation.
 - **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save.
 - **M5, search and files:** grep, fuzzy file finder, file manager with preview.
@@ -145,9 +145,9 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 
 ## 7. Open questions
 
-- Lua 5.4 or LuaJIT.
-- UI toolkit: decided by the M0 spike (2.1).
+- ~~Lua 5.4 or LuaJIT.~~ Lua 5.4 (decision 0002).
+- ~~UI toolkit.~~ Hybrid: egui for the chrome, own text view (decision 0001).
 - Layout: windows and splits only, or also tabs; bars and panels.
-- Exact look and default theme (see the design mockup); theme file format (TOML or Lua).
-- Configuration location and format (`~/.config/prowl/init.lua`).
+- Exact look and default theme (see the design mockup). Theme file format: Lua tables (decision 0002).
+- Configuration location and format (`~/.config/prowl/init.lua`). The theme file is `~/.config/prowl/theme.lua` (decision 0002).
 - Git via `gix` or via the CLI.
