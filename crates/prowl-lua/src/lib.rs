@@ -1,4 +1,4 @@
-//! Lua 5.4 through mlua. In M1 only theme files; commands, keys and hooks come in M2.
+//! Lua 5.4 through mlua: theme files and the user's init.lua (key configuration and the theme).
 
 use mlua::{Lua, LuaOptions, StdLib, Table, Value};
 use prowl_core::theme::{Token, Tokens};
@@ -10,6 +10,43 @@ pub fn load_theme(src: &str, name: &str, into: &mut Tokens) -> Result<(), String
     let lua = Lua::new_with(StdLib::STRING | StdLib::TABLE | StdLib::MATH, LuaOptions::default()).map_err(|e| e.to_string())?;
     let table: Table = lua.load(src).set_name(name).eval().map_err(|e| e.to_string())?;
     flatten(&table, "", into)
+}
+
+/// What init.lua asked for. The app validates it against the registry and keymap layers.
+#[derive(Debug, Default, PartialEq)]
+pub struct Config {
+    /// (layer, keys, command); no command unbinds the keys.
+    pub binds: Vec<(String, String, Option<String>)>,
+    pub theme: Option<String>,
+}
+
+/// The API init.lua sees. It only records calls; Rust applies them after the file ran.
+const PRELUDE: &str = r#"
+prowl = { keymap = { _binds = {} }, theme = {} }
+function prowl.keymap.set(layer, keys, command)
+  assert(type(layer) == "string" and type(keys) == "string", "keymap.set(layer, keys, command)")
+  assert(command == nil or type(command) == "string", "keymap.set: command must be a string or nil")
+  table.insert(prowl.keymap._binds, { layer, keys, command })
+end
+function prowl.keymap.del(layer, keys) prowl.keymap.set(layer, keys, nil) end
+function prowl.theme.set(name) assert(type(name) == "string", "theme.set(name)"); prowl.theme._name = name end
+"#;
+
+/// Runs init.lua (the user's own file, so the full standard library is available).
+pub fn load_config(src: &str, name: &str) -> Result<Config, String> {
+    let lua = Lua::new();
+    let err = |e: mlua::Error| e.to_string();
+    lua.load(PRELUDE).exec().map_err(err)?;
+    lua.load(src).set_name(name).exec().map_err(err)?;
+    let prowl: Table = lua.globals().get("prowl").map_err(err)?;
+    let keymap: Table = prowl.get("keymap").map_err(err)?;
+    let theme: Table = prowl.get("theme").map_err(err)?;
+    let mut config = Config { theme: theme.get("_name").map_err(err)?, ..Default::default() };
+    for b in keymap.get::<Table>("_binds").map_err(err)?.sequence_values::<Table>() {
+        let b = b.map_err(err)?;
+        config.binds.push((b.get(1).map_err(err)?, b.get(2).map_err(err)?, b.get(3).map_err(err)?));
+    }
+    Ok(config)
 }
 
 fn flatten(t: &Table, prefix: &str, into: &mut Tokens) -> Result<(), String> {
@@ -48,6 +85,30 @@ mod tests {
         assert_eq!(user.cursor, 0x010203, "cursor role follows the overridden accent");
         assert_eq!(user.font_size, 20.5);
         assert_eq!(user.bg, dark.bg);
+    }
+
+    #[test]
+    fn light_theme_layers_on_dark() {
+        let mut t = Tokens::new();
+        load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+        let dark = Theme::from_tokens(&t).unwrap();
+        load_theme(include_str!("../../../themes/light.lua"), "light.lua", &mut t).unwrap();
+        let light = Theme::from_tokens(&t).unwrap();
+        assert_ne!(light.bg, dark.bg);
+        assert_eq!(light.font_size, dark.font_size);
+    }
+
+    #[test]
+    fn config_records_binds_and_theme() {
+        let c = load_config(r#"prowl.keymap.set("text.normal", "space f f", "buffer.open")
+            prowl.keymap.del("text.normal", "x")
+            prowl.theme.set("light")"#, "init.lua").unwrap();
+        assert_eq!(c.binds, vec![
+            ("text.normal".into(), "space f f".into(), Some("buffer.open".into())),
+            ("text.normal".into(), "x".into(), None),
+        ]);
+        assert_eq!(c.theme.as_deref(), Some("light"));
+        assert!(load_config("prowl.keymap.set(1)", "init.lua").unwrap_err().contains("init.lua"));
     }
 
     #[test]

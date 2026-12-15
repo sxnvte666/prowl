@@ -22,6 +22,7 @@ fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1)
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    let a = textureLoad(atlas, vec2<i32>(in.uv), 0).r;
-    return vec4<f32>(in.color.rgb, in.color.a * a);
+    // Mask glyphs are white texels tinted by the color; emoji texels carry their own color.
+    let t = textureLoad(atlas, vec2<i32>(in.uv), 0);
+    return vec4<f32>(in.color.rgb * t.rgb, in.color.a * t.a);
 }

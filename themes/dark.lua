@@ -1,5 +1,8 @@
--- Prowl default dark theme. Copy to ~/.config/prowl/theme.lua and edit: changes apply live.
--- Values: "#rrggbb", the name of another token, or a number. Missing roles fall back to the base palette.
+-- Prowl default dark theme. To make your own, copy it to ~/.config/prowl/themes/<name>.lua and
+-- pick it with `theme.set` (or `:theme <name>`); put small tweaks in ~/.config/prowl/theme.lua,
+-- which layers on top of whichever theme is active. Changes apply live.
+-- Values: "#rrggbb", the name of another token, or a number. Missing roles fall back to the base
+-- palette, and every theme layers on this one, so a theme can be just the base colors.
 return {
   -- base palette
   bg = "#15141A",
@@ -16,13 +19,22 @@ return {
 
   -- UI roles
   cursor = "accent",
+  cursor_text = "bg",
   cursorline = "#1E1D26",
   selection = "#34333F",
   split = { border = "line" },
-  statusline = { bg = "surface", text = "text_muted", accent = "accent" },
+  statusline = {
+    bg = "surface", text = "text_muted", accent = "accent",
+    mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
+  },
+  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent" },
 
   -- appearance (logical pixels, milliseconds)
   font = { family = "monospace", size = 15, line_height = 24 },
-  ui = { font_size = 13, padding = 12, statusline_height = 28, border_width = 1, cursor_width = 2 },
+  ui = {
+    font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
+    cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
+    popup_width = 640, popup_rows = 12, row_height = 26,
+  },
   anim = { cursor_ms = 80, scroll_ms = 120 },
 }

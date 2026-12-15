@@ -5,8 +5,11 @@ use std::collections::HashMap;
 use crate::{
     anim::Smooth,
     buffer::{Buffer, Group, Sel},
+    keymap::Keymaps,
     layout::Layout,
+    modal::{self, Mode, Vim},
     motion::{self, Motion},
+    palette::Palette,
     theme::Theme,
 };
 
@@ -66,6 +69,15 @@ pub struct Editor {
     pub message: String,
     pub quit: bool,
     pub reload_theme: bool,
+    /// Theme to switch to, by name (`theme.set`); the app loads it.
+    pub theme_request: Option<String>,
+    /// Theme names offered by `theme.set`, filled by the app.
+    pub themes: Vec<String>,
+    pub registry: Registry,
+    pub keymaps: Keymaps,
+    pub vim: Vim,
+    /// The open palette, which takes all keys while it is open.
+    pub palette: Option<Palette>,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -78,6 +90,10 @@ pub struct Registry(HashMap<&'static str, Command>);
 impl Registry {
     pub fn get(&self, name: &str) -> Option<Command> {
         self.0.get(name).copied()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.keys().copied()
     }
 
     pub fn builtin() -> Self {
@@ -128,6 +144,7 @@ impl Registry {
             ("editor.noop", |_| {}),
         ];
         m.extend(cmds);
+        modal::commands(&mut m);
         Self(m)
     }
 }
@@ -145,6 +162,12 @@ impl Editor {
             message: String::new(),
             quit: false,
             reload_theme: false,
+            theme_request: None,
+            themes: Vec::new(),
+            registry: Registry::builtin(),
+            keymaps: Keymaps::default(),
+            vim: Vim::default(),
+            palette: None,
             armed: None,
             was_armed: None,
         }
@@ -181,7 +204,7 @@ impl Editor {
         &self.buffers[self.views[self.focus].buf]
     }
 
-    fn set_sel(&mut self, sel: Sel) {
+    pub(crate) fn set_sel(&mut self, sel: Sel) {
         let v = &mut self.views[self.focus];
         v.sel = sel;
         v.follow = true;
@@ -210,19 +233,28 @@ impl Editor {
         self.set_sel(Sel { anchor: if extend { sel.anchor } else { head }, head });
     }
 
-    /// Replaces the selection with `text`.
-    fn insert(&mut self, text: &str, group: Option<Group>) {
+    /// Replaces `r` with `text` and puts the cursor at `cursor`. Insert mode edits form one undo step.
+    pub(crate) fn edit_at(&mut self, r: std::ops::Range<usize>, text: &str, cursor: usize, group: Option<Group>) {
+        let group = if self.vim.mode.is_typing() { Some(Group::Insert) } else { group };
         let v = &self.views[self.focus];
-        let r = v.sel.range();
-        let after = Sel::at(r.start + text.chars().count());
-        let group = if r.is_empty() { group } else { None };
+        let after = Sel::at(cursor);
         self.buffers[v.buf].edit(r, text, v.sel, after, group);
         self.views[self.focus].want_col = None;
         self.set_sel(after);
         self.clamp_other_views();
     }
 
+    /// Replaces the selection with `text`.
+    fn insert(&mut self, text: &str, group: Option<Group>) {
+        let r = self.view().sel.range();
+        let group = if r.is_empty() { group } else { None };
+        self.edit_at(r.clone(), text, r.start + text.chars().count(), group);
+    }
+
     fn delete(&mut self, forward: bool) {
+        if !forward && self.vim.mode == Mode::Replace && self.view().sel.range().is_empty() {
+            return self.replace_backspace();
+        }
         let v = &self.views[self.focus];
         let len = self.buffers[v.buf].rope.len_chars();
         let mut r = v.sel.range();
@@ -232,11 +264,7 @@ impl Editor {
         if r.is_empty() {
             return;
         }
-        let after = Sel::at(r.start);
-        self.buffers[v.buf].edit(r, "", v.sel, after, Some(Group::Deleting));
-        self.views[self.focus].want_col = None;
-        self.set_sel(after);
-        self.clamp_other_views();
+        self.edit_at(r.clone(), "", r.start, Some(Group::Deleting));
     }
 
     /// Newline that keeps the current line's indentation.
@@ -254,10 +282,13 @@ impl Editor {
     }
 
     fn undo(&mut self, redo: bool) {
+        self.vim.rec = None; // undo is not a change that `.` repeats
         let v = &self.views[self.focus];
         let b = &mut self.buffers[v.buf];
         match if redo { b.redo() } else { b.undo() } {
             Some(sel) => {
+                // Outside insert mode, undo leaves the cursor at the start of the change, not a selection.
+                let sel = if self.vim.mode.is_typing() { sel } else { Sel::at(sel.range().start) };
                 self.set_sel(sel);
                 self.clamp_other_views();
             }
@@ -281,7 +312,7 @@ impl Editor {
         }
     }
 
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         let b = &mut self.buffers[self.views[self.focus].buf];
         self.message = match b.save() {
             Ok(()) => format!("saved {}", b.name()),
@@ -298,7 +329,7 @@ impl Editor {
         }
     }
 
-    fn show_buffer(&mut self, buf: usize) {
+    pub(crate) fn show_buffer(&mut self, buf: usize) {
         let v = &mut self.views[self.focus];
         self.buffers[v.buf].last_sel = v.sel;
         *v = View { rows: v.rows, ..View::new(buf) };
@@ -342,7 +373,7 @@ impl Editor {
         self.focus = new;
     }
 
-    fn close_window(&mut self) {
+    pub(crate) fn close_window(&mut self) {
         if !self.layout.remove(self.focus) {
             self.message = "last window".into();
             return;
@@ -358,8 +389,12 @@ impl Editor {
         self.focus = order[(i + step) % order.len()];
     }
 
+    pub(crate) fn dirty_names(&self) -> Vec<String> {
+        self.buffers.iter().filter(|b| b.dirty()).map(|b| b.name()).collect()
+    }
+
     pub fn request_quit(&mut self) {
-        let dirty: Vec<String> = self.buffers.iter().filter(|b| b.dirty()).map(|b| b.name()).collect();
+        let dirty = self.dirty_names();
         if dirty.is_empty() || self.confirm("editor.quit", format!("unsaved: {}. Quit again to discard", dirty.join(", "))) {
             self.quit = true;
         }
@@ -372,6 +407,11 @@ impl Editor {
         let anchor = if extend { self.views[view].sel.anchor } else { at };
         self.views[view].want_col = None;
         self.set_sel(Sel { anchor, head: at });
+        if !self.vim.mode.is_typing() {
+            // A drag selects in Visual mode; a plain click returns to Normal.
+            self.vim.mode = if anchor != at { Mode::Visual } else { Mode::Normal };
+            self.clamp_cursor();
+        }
     }
 }
 
@@ -400,7 +440,7 @@ mod tests {
     #[test]
     fn every_default_key_has_a_command() {
         let r = Registry::builtin();
-        for cmd in crate::keymap::text().0.values() {
+        for cmd in Keymaps::default().commands() {
             assert!(r.get(cmd).is_some(), "{cmd}");
         }
     }

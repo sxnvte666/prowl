@@ -1,5 +1,6 @@
 //! Cursor motions over a rope, in char indices. Columns count chars.
-//! shortcut: a "\r\n" counts as two chars and the cursor can sit between them; handle CRLF properly when it matters.
+//! CRLF files are edited as LF (see `Buffer::open`); only files with mixed line endings keep "\r".
+//! shortcut: in those, a "\r\n" counts as two chars and the cursor can sit between them; fine while mixed files are rare.
 
 use ropey::Rope;
 
@@ -93,6 +94,235 @@ pub fn apply(rope: &Rope, head: usize, want_col: Option<usize>, m: Motion, page:
     }
 }
 
+/// Vim word class: blank, keyword, punctuation. A WORD (`big`) is any run of non-blanks.
+fn vclass(c: char, big: bool) -> u8 {
+    if c.is_whitespace() { 0 } else if big { 1 } else { class(c) }
+}
+
+/// Last line a Vim motion may land on: the empty "line" after a final newline is not a line.
+pub fn last_line(rope: &Rope) -> usize {
+    let n = rope.len_lines() - 1;
+    if n > 0 && line_len(rope, n) == 0 && rope.line(n).len_chars() == 0 { n - 1 } else { n }
+}
+
+pub fn first_non_blank(rope: &Rope, line: usize) -> usize {
+    let start = rope.line_to_char(line);
+    start + rope.line(line).chars().take(line_len(rope, line)).take_while(|c| *c == ' ' || *c == '\t').count()
+}
+
+/// `w`: start of the next word; an empty line counts as a word.
+pub fn word_next(rope: &Rope, mut i: usize, big: bool) -> usize {
+    let len = rope.len_chars();
+    if i >= len {
+        return len;
+    }
+    let k = vclass(rope.char(i), big);
+    if k != 0 {
+        while i < len && vclass(rope.char(i), big) == k {
+            i += 1;
+        }
+    }
+    while i < len && vclass(rope.char(i), big) == 0 {
+        i += 1;
+        if rope.char(i - 1) == '\n' && i < len && rope.char(i) == '\n' {
+            break;
+        }
+    }
+    i
+}
+
+/// `e`: end of the current or next word (inclusive position).
+pub fn word_end(rope: &Rope, i: usize, big: bool) -> usize {
+    let len = rope.len_chars();
+    let mut i = i + 1;
+    while i < len && vclass(rope.char(i), big) == 0 {
+        i += 1;
+    }
+    if i >= len {
+        return len.saturating_sub(1);
+    }
+    let k = vclass(rope.char(i), big);
+    while i + 1 < len && vclass(rope.char(i + 1), big) == k {
+        i += 1;
+    }
+    i
+}
+
+/// `b`: start of the current or previous word; an empty line counts as a word.
+pub fn word_prev(rope: &Rope, i: usize, big: bool) -> usize {
+    if i == 0 {
+        return 0;
+    }
+    let mut i = i - 1;
+    while i > 0 && vclass(rope.char(i), big) == 0 {
+        if rope.char(i) == '\n' && rope.char(i - 1) == '\n' {
+            return i;
+        }
+        i -= 1;
+    }
+    let k = vclass(rope.char(i), big);
+    while i > 0 && vclass(rope.char(i - 1), big) == k {
+        i -= 1;
+    }
+    i
+}
+
+/// `}` / `{`: the next or previous blank line after the current block.
+pub fn paragraph(rope: &Rope, i: usize, forward: bool) -> usize {
+    let blank = |l: usize| rope.line(l).chars().take(line_len(rope, l)).all(char::is_whitespace);
+    let (last, mut l) = (last_line(rope), rope.char_to_line(i));
+    if forward {
+        while l < last && blank(l) {
+            l += 1;
+        }
+        while l < last && !blank(l) {
+            l += 1;
+        }
+        if l == last && !blank(l) { rope.len_chars() } else { rope.line_to_char(l) }
+    } else {
+        while l > 0 && blank(l) {
+            l -= 1;
+        }
+        while l > 0 && !blank(l) {
+            l -= 1;
+        }
+        rope.line_to_char(l)
+    }
+}
+
+/// `f`/`t` (forward) and `F`/`T`: the `n`th `c` on the current line; `till` stops one short.
+pub fn find(rope: &Rope, i: usize, c: char, forward: bool, till: bool, n: usize) -> Option<usize> {
+    let (line, _) = line_col(rope, i);
+    let (start, end) = (rope.line_to_char(line), rope.line_to_char(line) + line_len(rope, line));
+    let mut hits = 0;
+    if forward {
+        for j in (i + 1).min(end)..end {
+            if rope.char(j) == c {
+                hits += 1;
+                if hits == n {
+                    return Some(if till { j - 1 } else { j });
+                }
+            }
+        }
+    } else {
+        for j in (start..i.max(start)).rev() {
+            if rope.char(j) == c {
+                hits += 1;
+                if hits == n {
+                    return Some(if till { j + 1 } else { j });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `%`: from the first bracket at or after `i` on its line, the bracket that matches it.
+pub fn match_pair(rope: &Rope, i: usize) -> Option<usize> {
+    const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let (line, _) = line_col(rope, i);
+    let end = rope.line_to_char(line) + line_len(rope, line);
+    let at = (i..end).find(|&j| PAIRS.iter().any(|&(o, c)| rope.char(j) == o || rope.char(j) == c))?;
+    let ch = rope.char(at);
+    let &(open, close) = PAIRS.iter().find(|&&(o, c)| ch == o || ch == c)?;
+    let r = pair_object(rope, if ch == open { at + 1 } else { at }, open, close, true)?;
+    Some(if ch == open { r.end - 1 } else { r.start })
+}
+
+/// `iw` / `aw`: the run of same-class chars at `i`; `around` adds trailing (else leading) blanks.
+pub fn word_object(rope: &Rope, i: usize, around: bool, big: bool) -> Option<std::ops::Range<usize>> {
+    let (line, _) = line_col(rope, i);
+    let (start, end) = (rope.line_to_char(line), rope.line_to_char(line) + line_len(rope, line));
+    if i >= end {
+        return None;
+    }
+    let k = vclass(rope.char(i), big);
+    let (mut a, mut b) = (i, i + 1);
+    while a > start && vclass(rope.char(a - 1), big) == k {
+        a -= 1;
+    }
+    while b < end && vclass(rope.char(b), big) == k {
+        b += 1;
+    }
+    if around && k != 0 {
+        let b0 = b;
+        while b < end && vclass(rope.char(b), big) == 0 {
+            b += 1;
+        }
+        if b == b0 {
+            while a > start && vclass(rope.char(a - 1), big) == 0 {
+                a -= 1;
+            }
+        }
+    }
+    Some(a..b)
+}
+
+/// `i(` / `a(` and friends: the innermost `open`..`close` pair around `i`, across lines. When `i`
+/// is not inside one, the next pair that opens later on the cursor's line (as `i"` does).
+pub fn pair_object(rope: &Rope, i: usize, open: char, close: char, around: bool) -> Option<std::ops::Range<usize>> {
+    enclosing_pair(rope, i, open, close, around).or_else(|| {
+        let (line, _) = line_col(rope, i);
+        let end = rope.line_to_char(line) + line_len(rope, line);
+        let next = (i..end).find(|&j| rope.char(j) == open)?;
+        enclosing_pair(rope, next, open, close, around)
+    })
+}
+
+fn enclosing_pair(rope: &Rope, i: usize, open: char, close: char, around: bool) -> Option<std::ops::Range<usize>> {
+    let len = rope.len_chars();
+    let mut depth = 0;
+    let mut a = None;
+    // On a closing char, the pair is the one it closes.
+    let mut j = if i < len && rope.char(i) == close { i } else { i + 1 };
+    while j > 0 {
+        j -= 1;
+        let c = rope.char(j);
+        if c == close && j != i {
+            depth += 1;
+        } else if c == open {
+            if depth == 0 {
+                a = Some(j);
+                break;
+            }
+            depth -= 1;
+        }
+    }
+    let a = a?;
+    depth = 0;
+    let mut b = None;
+    for j in a + 1..len {
+        let c = rope.char(j);
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                b = Some(j);
+                break;
+            }
+            depth -= 1;
+        }
+    }
+    let b = b?;
+    Some(if around { a..b + 1 } else { a + 1..b })
+}
+
+/// `i"` / `a"`: the quoted string on the current line that contains `i`, or the next one.
+pub fn quote_object(rope: &Rope, i: usize, q: char, around: bool) -> Option<std::ops::Range<usize>> {
+    let (line, col) = line_col(rope, i);
+    let start = rope.line_to_char(line);
+    let mut quotes = Vec::new();
+    let mut escaped = false;
+    for (j, c) in rope.line(line).chars().take(line_len(rope, line)).enumerate() {
+        if c == q && !escaped {
+            quotes.push(j);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    let (a, b) = quotes.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).find(|&(a, b)| col <= b || a > col)?;
+    Some(if around { start + a..start + b + 1 } else { start + a + 1..start + b })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +352,64 @@ mod tests {
         assert_eq!(apply(&r, 0, None, LineEnd, 1).0, 20);
         assert_eq!(apply(&r, 20, None, Right, 1).0, 21);
         assert_eq!(apply(&r, 21, None, Right, 1).0, 21);
+    }
+
+    #[test]
+    fn vim_words() {
+        let r = Rope::from_str("foo.bar baz\n\n  qux");
+        assert_eq!(word_next(&r, 0, false), 3);
+        assert_eq!(word_next(&r, 0, true), 8);
+        assert_eq!(word_next(&r, 8, false), 12, "stops at the empty line");
+        assert_eq!(word_next(&r, 12, false), 15);
+        assert_eq!(word_end(&r, 0, false), 2);
+        assert_eq!(word_end(&r, 2, false), 3);
+        assert_eq!(word_end(&r, 8, false), 10);
+        assert_eq!(word_end(&r, 10, false), 17, "skips blank lines");
+        assert_eq!(word_prev(&r, 15, false), 12);
+        assert_eq!(word_prev(&r, 12, false), 8);
+        assert_eq!(word_prev(&r, 8, true), 0);
+        assert_eq!(last_line(&Rope::from_str("a\nb\n")), 1);
+        assert_eq!(first_non_blank(&r, 2), 15);
+    }
+
+    #[test]
+    fn paragraphs_and_find() {
+        let r = Rope::from_str("a\nb\n\nc\n");
+        assert_eq!(paragraph(&r, 0, true), 4);
+        assert_eq!(paragraph(&r, 4, true), 7);
+        assert_eq!(paragraph(&r, 5, false), 4);
+        let r = Rope::from_str("a,b,c");
+        assert_eq!(find(&r, 0, ',', true, false, 2), Some(3));
+        assert_eq!(find(&r, 0, ',', true, true, 1), Some(0));
+        assert_eq!(find(&r, 0, ',', true, true, 2), Some(2));
+        assert_eq!(find(&r, 4, 'a', false, false, 1), Some(0));
+        assert_eq!(find(&r, 4, 'x', true, false, 1), None);
+    }
+
+    #[test]
+    fn matching_brackets() {
+        let r = Rope::from_str("x = f(a[1], {b});");
+        assert_eq!(match_pair(&r, 0), Some(15), "first bracket on the line, then its match");
+        assert_eq!(match_pair(&r, 15), Some(5));
+        assert_eq!(match_pair(&r, 7), Some(9));
+        assert_eq!(match_pair(&r, 16), None);
+    }
+
+    #[test]
+    fn text_objects() {
+        let r = Rope::from_str("f(a, (b)) \"x \\\" y\" z");
+        let s = |o: Option<std::ops::Range<usize>>| o.map(|o| r.slice(o).to_string());
+        assert_eq!(s(word_object(&r, 0, false, false)), Some("f".into()));
+        assert_eq!(s(pair_object(&r, 2, '(', ')', false)), Some("a, (b)".into()));
+        assert_eq!(s(pair_object(&r, 6, '(', ')', true)), Some("(b)".into()));
+        assert_eq!(s(pair_object(&r, 8, '(', ')', false)), Some("a, (b)".into()), "on the closing paren");
+        assert_eq!(s(pair_object(&r, 0, '(', ')', false)), Some("a, (b)".into()), "before the pair: the next one on the line");
+        let r2 = Rope::from_str("x = [1]\n[2]");
+        assert_eq!(pair_object(&r2, 7, '[', ']', false), None, "not past the line end");
+        assert_eq!(s(quote_object(&r, 0, '"', false)), Some("x \\\" y".into()), "next string, escapes skipped");
+        assert_eq!(s(quote_object(&r, 12, '"', true)), Some("\"x \\\" y\"".into()));
+        let r = Rope::from_str("foo  bar");
+        assert_eq!(word_object(&r, 0, true, false), Some(0..5));
+        assert_eq!(word_object(&r, 6, true, false), Some(3..8), "no trailing blank: take leading");
     }
 }

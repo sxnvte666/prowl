@@ -1,10 +1,12 @@
 //! Prowl: `prowl [files...]`. Owns the winit event loop; the text view is drawn by prowl-render,
 //! the status line by egui (prowl-ui).
 //!
-//! Theme: themes/dark.lua is built in; ~/.config/prowl/theme.lua (or $PROWL_THEME) layers on top
-//! and is reloaded when it changes.
+//! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme.
+//! Theme: themes/dark.lua, then the active theme by name (built-in light, or themes/<name>.lua in the
+//! config dir), then theme.lua (or $PROWL_THEME) as overrides. All of them reload when they change.
 //! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
-//! Env: PROWL_PRESENT=fifo|mailbox|immediate, PROWL_FRAME_LATENCY=<n>, PROWL_BENCH_KEYS=<n> (exit after n keys).
+//! Env: PROWL_PRESENT=fifo|mailbox|immediate, PROWL_FRAME_LATENCY=<n>, PROWL_BENCH_KEYS=<n> (exit after n keys),
+//! PROWL_KEYLOG=1 (print every key event and what the editor made of it, for keyboard bugs).
 
 use std::{
     future::Future,
@@ -18,7 +20,7 @@ use std::{
 use prowl_core::{
     buffer::Buffer,
     editor::{Clipboard, Editor, Registry},
-    keymap::{self, Keymap},
+    keymap::Keymaps,
     latency::Samples,
     layout::Rect,
     motion::line_col,
@@ -37,6 +39,7 @@ use winit::{
 };
 
 const DEFAULT_THEME: &str = include_str!("../../../themes/dark.lua");
+const BUILTIN_THEMES: [(&str, &str); 2] = [("dark", DEFAULT_THEME), ("light", include_str!("../../../themes/light.lua"))];
 /// After idle, time since the last frame is not animation time: cap it so the first step stays one frame long.
 const MAX_DT: f32 = 1.0 / 30.0;
 
@@ -56,33 +59,85 @@ fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok()?.parse().ok()
 }
 
-fn user_theme_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PROWL_THEME") {
-        return Some(p.into());
-    }
+fn config_dir() -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-    Some(config.join("prowl/theme.lua"))
+    Some(config.join("prowl"))
 }
 
-/// Built-in theme with the user's file (if any) layered on top.
-fn load_theme(user: Option<&Path>) -> Result<Theme, String> {
+fn user_theme_path() -> Option<PathBuf> {
+    std::env::var_os("PROWL_THEME").map(PathBuf::from).or_else(|| Some(config_dir()?.join("theme.lua")))
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The dark theme (which defines every token), the named theme over it, the user's overrides on top.
+fn load_theme(name: &str, user: Option<&Path>) -> Result<Theme, String> {
     let mut tokens = Tokens::new();
     prowl_lua::load_theme(DEFAULT_THEME, "themes/dark.lua", &mut tokens)?;
+    match BUILTIN_THEMES.iter().find(|(n, _)| *n == name) {
+        Some(("dark", _)) => {}
+        Some((_, src)) => prowl_lua::load_theme(src, &format!("themes/{name}.lua"), &mut tokens)?,
+        None => {
+            let path = config_dir().map(|d| d.join("themes").join(format!("{name}.lua"))).filter(|p| p.exists()).ok_or(format!("no theme named {name:?}"))?;
+            prowl_lua::load_theme(&read(&path)?, &path.display().to_string(), &mut tokens)?;
+        }
+    }
     if let Some(path) = user.filter(|p| p.exists()) {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        prowl_lua::load_theme(&src, &path.display().to_string(), &mut tokens)?;
+        prowl_lua::load_theme(&read(path)?, &path.display().to_string(), &mut tokens)?;
     }
     Theme::from_tokens(&tokens)
 }
 
-/// Polls the theme file's mtime and wakes the event loop when it changes. One stat every 300 ms.
-fn watch(path: PathBuf, proxy: EventLoopProxy<()>) {
+/// Built-in theme names, then the user's themes/*.lua.
+fn theme_names() -> Vec<String> {
+    let mut names: Vec<String> = BUILTIN_THEMES.iter().map(|(n, _)| n.to_string()).collect();
+    if let Some(Ok(dir)) = config_dir().map(|d| std::fs::read_dir(d.join("themes"))) {
+        let mut user: Vec<String> = dir.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".lua").map(String::from)).filter(|n| !names.contains(n)).collect();
+        user.sort();
+        names.extend(user);
+    }
+    names
+}
+
+fn read_config(path: Option<&Path>) -> Result<prowl_lua::Config, String> {
+    match path.filter(|p| p.exists()) {
+        Some(p) => prowl_lua::load_config(&read(p)?, &p.display().to_string()),
+        None => Ok(Default::default()),
+    }
+}
+
+/// Default keymaps with init.lua's bindings applied; bad bindings are skipped and reported.
+fn keymaps(config: &prowl_lua::Config, registry: &Registry) -> (Keymaps, Option<String>) {
+    let mut keymaps = Keymaps::default();
+    let mut errors = Vec::new();
+    for (layer, keys, cmd) in &config.binds {
+        if let Some(c) = cmd.as_deref().filter(|c| registry.get(c).is_none()) {
+            errors.push(format!("{keys:?}: unknown command {c:?}"));
+        } else if let Err(e) = keymaps.set(layer, keys, cmd.as_deref()) {
+            errors.push(e);
+        }
+    }
+    (keymaps, (!errors.is_empty()).then(|| format!("init.lua: {}", errors.join("; "))))
+}
+
+/// Polls the config files' mtimes and wakes the event loop when any changes: one stat per file
+/// every 300 ms. The themes directory is listed each time, so new theme files count too.
+fn watch(files: Vec<PathBuf>, themes: Option<PathBuf>, proxy: EventLoopProxy<()>) {
     std::thread::spawn(move || {
-        let mtime = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut last: Option<SystemTime> = mtime();
+        let stamp = || {
+            let mut paths = files.clone();
+            if let Some(Ok(dir)) = themes.as_ref().map(std::fs::read_dir) {
+                paths.extend(dir.flatten().map(|e| e.path()));
+            }
+            paths.sort();
+            paths.into_iter().map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p)).collect::<Vec<(Option<SystemTime>, PathBuf)>>()
+        };
+        let mut last = stamp();
         loop {
             std::thread::sleep(Duration::from_millis(300));
-            let now = mtime();
+            let now = stamp();
             if now != last {
                 last = now;
                 if proxy.send_event(()).is_err() {
@@ -106,7 +161,10 @@ impl Clipboard for SystemClipboard {
 
 /// Key string as used by keymaps (see prowl_core::keymap). Shift is spelled out only for named keys.
 fn key_string(key: &Key, mods: ModifiersState) -> Option<String> {
+    use winit::keyboard::NamedKey::*;
     let name = match key {
+        // A modifier alone is not a key press: it would cancel a pending `di`, `f` or `"a`.
+        Key::Named(Shift | Control | Alt | AltGraph | Super | Meta | Hyper | CapsLock | NumLock | Fn | FnLock) => return None,
         Key::Named(n) => {
             let n = format!("{n:?}").to_lowercase();
             let n = n.strip_prefix("arrow").map(String::from).unwrap_or(n);
@@ -134,10 +192,14 @@ struct State {
 struct App {
     files: Vec<PathBuf>,
     theme: Theme,
+    theme_name: String,
     theme_path: Option<PathBuf>,
     theme_error: Option<String>,
-    registry: Registry,
-    keymap: Keymap,
+    init_path: Option<PathBuf>,
+    /// The theme init.lua asked for when it last loaded; a palette choice stands until it changes.
+    init_theme: Option<String>,
+    config: prowl_lua::Config,
+    config_error: Option<String>,
     st: Option<State>,
     proxy: EventLoopProxy<()>,
     mods: ModifiersState,
@@ -152,6 +214,7 @@ struct App {
     frame_cpu: Samples,
     frame_interval: Samples,
     bench_keys: Option<usize>,
+    keylog: bool,
 }
 
 impl App {
@@ -163,7 +226,7 @@ impl App {
     }
 
     fn reload_theme(&mut self) {
-        match load_theme(self.theme_path.as_deref()) {
+        match load_theme(&self.theme_name, self.theme_path.as_deref()) {
             Ok(t) => {
                 self.theme = t;
                 self.theme_error = None;
@@ -178,6 +241,42 @@ impl App {
                     st.window.request_redraw();
                 }
             }
+        }
+    }
+
+    /// `theme.set`: a theme that fails to load leaves the current one active.
+    fn set_theme(&mut self, name: String) {
+        match load_theme(&name, self.theme_path.as_deref()) {
+            Ok(_) => {
+                self.theme_name = name;
+                self.reload_theme();
+            }
+            Err(e) => {
+                if let Some(st) = &mut self.st {
+                    st.editor.message = format!("theme: {e}");
+                }
+            }
+        }
+    }
+
+    /// Re-reads init.lua. A file that fails to run keeps the previous keys.
+    fn reload_config(&mut self) {
+        match read_config(self.init_path.as_deref()) {
+            Ok(c) => {
+                if c.theme != self.init_theme {
+                    self.init_theme.clone_from(&c.theme);
+                    if let Some(t) = &c.theme {
+                        self.theme_name.clone_from(t);
+                    }
+                }
+                self.config = c;
+                self.config_error = None;
+                if let Some(st) = &mut self.st {
+                    (st.editor.keymaps, self.config_error) = keymaps(&self.config, &st.editor.registry);
+                    st.editor.themes = theme_names();
+                }
+            }
+            Err(e) => self.config_error = Some(e),
         }
     }
 
@@ -213,21 +312,26 @@ impl ApplicationHandler for App {
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.message = errors.join("; ");
+        editor.themes = theme_names();
+        (editor.keymaps, self.config_error) = keymaps(&self.config, &editor.registry);
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
-        if let Some(p) = &self.theme_path {
-            watch(p.clone(), self.proxy.clone());
-        }
+        let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
+        watch(files, config_dir().map(|d| d.join("themes")), self.proxy.clone());
         self.st = Some(State { editor, renderer, status, surface, device, queue, config, window });
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        self.reload_config();
         self.reload_theme();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(st) = self.st.as_mut() else { return };
         st.status.on_window_event(&st.window, &event);
+        if self.keylog && let WindowEvent::KeyboardInput { event: k, .. } = &event {
+            eprintln!("{:?} {:?} repeat={} text={:?} mods={:?}", k.state, k.logical_key, k.repeat, k.text, self.mods);
+        }
         match event {
             WindowEvent::CloseRequested => {
                 st.editor.run(Editor::request_quit);
@@ -245,18 +349,25 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let key = key_string(&event.logical_key, self.mods);
+                let typed = !self.mods.control_key() && !self.mods.alt_key() && !self.mods.super_key();
+                let text = event.text.as_deref().filter(|t| typed && !t.chars().any(char::is_control));
+                if key.is_none() && text.is_none() {
+                    return;
+                }
                 self.key_at.get_or_insert_with(Instant::now);
-                let cmd = key_string(&event.logical_key, self.mods).and_then(|k| self.keymap.get(&k)).and_then(|n| self.registry.get(n));
-                if let Some(cmd) = cmd {
-                    st.editor.run(cmd);
-                } else if !self.mods.control_key() && !self.mods.alt_key() && !self.mods.super_key()
-                    && let Some(text) = event.text.as_deref().filter(|t| !t.chars().any(char::is_control))
-                {
-                    st.editor.type_text(text);
+                st.editor.key(key.as_deref().unwrap_or_default(), text);
+                if self.keylog {
+                    eprintln!("  -> key={key:?} text={text:?} mode={} pending={:?}", st.editor.mode_name(), st.editor.vim.pending);
                 }
                 if st.editor.reload_theme {
                     st.editor.reload_theme = false;
+                    self.reload_config();
                     self.reload_theme();
+                }
+                let st = self.st.as_mut().unwrap();
+                if let Some(name) = st.editor.theme_request.take() {
+                    self.set_theme(name);
                 }
                 let Some(st) = self.st.as_mut() else { return };
                 st.window.request_redraw();
@@ -321,9 +432,17 @@ impl ApplicationHandler for App {
                 use std::fmt::Write;
                 let _ = write!(self.position, "Ln {}, Col {}   {}/{}", line + 1, col + 1, st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
-                let message = self.theme_error.as_deref().unwrap_or(&st.editor.message);
-                let status = Status { name: &name, dirty: st.editor.buf().dirty(), message, position: &self.position };
-                st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status);
+                let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
+                let mode = st.editor.mode_name();
+                let mode_color = match mode {
+                    "INSERT" => self.theme.mode_insert,
+                    "VISUAL" | "V-LINE" => self.theme.mode_visual,
+                    "COMMAND" => self.theme.mode_command,
+                    "REPLACE" => self.theme.mode_replace,
+                    _ => self.theme.mode_normal,
+                };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, position: &self.position };
+                st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, st.editor.palette.as_ref());
 
                 st.window.pre_present_notify();
                 st.queue.present(frame);
@@ -349,18 +468,27 @@ impl ApplicationHandler for App {
 fn main() {
     let event_loop = EventLoop::<()>::with_user_event().build().unwrap();
     let theme_path = user_theme_path();
-    let (theme, theme_error) = match load_theme(theme_path.as_deref()) {
+    let init_path = config_dir().map(|d| d.join("init.lua"));
+    let (config, config_error) = match read_config(init_path.as_deref()) {
+        Ok(c) => (c, None),
+        Err(e) => (Default::default(), Some(e)),
+    };
+    let theme_name = config.theme.clone().unwrap_or_else(|| "dark".into());
+    let (theme, theme_error) = match load_theme(&theme_name, theme_path.as_deref()) {
         Ok(t) => (t, None),
-        // The built-in theme always loads; only the user's file can fail.
-        Err(e) => (load_theme(None).expect("built-in theme"), Some(format!("theme: {e}"))),
+        // The built-in theme always loads; only the user's files can fail.
+        Err(e) => (load_theme("dark", None).expect("built-in theme"), Some(format!("theme: {e}"))),
     };
     let mut app = App {
         files: std::env::args_os().skip(1).map(PathBuf::from).collect(),
         theme,
+        theme_name,
         theme_path,
         theme_error,
-        registry: Registry::builtin(),
-        keymap: keymap::text(),
+        init_path,
+        init_theme: config.theme.clone(),
+        config,
+        config_error,
         st: None,
         proxy: event_loop.create_proxy(),
         mods: ModifiersState::empty(),
@@ -375,6 +503,7 @@ fn main() {
         frame_cpu: Samples::default(),
         frame_interval: Samples::default(),
         bench_keys: env("PROWL_BENCH_KEYS"),
+        keylog: std::env::var_os("PROWL_KEYLOG").is_some(),
     };
     event_loop.run_app(&mut app).unwrap();
 }

@@ -6,5 +6,7 @@ pub mod editor;
 pub mod keymap;
 pub mod latency;
 pub mod layout;
+pub mod modal;
 pub mod motion;
+pub mod palette;
 pub mod theme;

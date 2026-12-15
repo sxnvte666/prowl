@@ -1,3 +1,4 @@
 /target
 /.claude/handoffs/
 /.claude/settings.local.json
+/manual-tests/

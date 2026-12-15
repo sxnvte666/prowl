@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M1 (basic editing). Not modal yet: that is M2.
+Status: M2 (modal editing, palette, Lua keys).
 
 ## Build and run
 
@@ -13,33 +13,59 @@ cargo test
 ./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
 ```
 
-A missing file opens empty and is created on save. With no files you get a scratch buffer,
-which cannot be saved (no file-open prompt until the palette in M2).
+A missing file opens empty and is created on save. With no files you get a scratch buffer.
+Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
 
-## Keys (text buffer, M1)
+## Keys (text buffer)
 
-| Keys | Command |
+Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P) lists them all.
+
+| Mode | Keys |
 |---|---|
-| arrows, Home, End, PageUp/PageDown, Ctrl+arrows, Ctrl+Home/End | cursor.* (Home toggles first non-blank / column 0) |
-| the same with Shift, Ctrl+A | select.* |
-| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | edit.undo, edit.redo (undo tree, redo follows the newest branch) |
-| Ctrl+X / Ctrl+C / Ctrl+V | cut / copy / paste (no selection: whole line) |
-| Enter, Tab, Backspace, Delete | newline with indent, indent to 4, delete |
-| Ctrl+S | buffer.save |
-| Ctrl+PageDown / Ctrl+PageUp, Ctrl+W | next / previous buffer, close buffer |
-| Alt+V, Alt+S, Alt+Q | split right, split down, close window |
-| Ctrl+Tab, Ctrl+Shift+Tab | focus next / previous window |
-| F5 | theme.reload |
-| Ctrl+Q or closing the window | quit (asks again if anything is unsaved) |
+| Normal motions (with counts) | `h j k l`, arrows, `w b e W B E`, `0 ^ $`, Home/End, `gg G` (`5G` = line 5), `f t F T ; ,`, `{ }`, `%` (matching bracket), Ctrl+D/U (half page), Ctrl+F/B, PageUp/PageDown |
+| Operators | `d c y` + motion or text object (`dw`, `c3e`, `yi(`), `dd cc yy`, `x X D C Y s S`, `r<char>`, `J`, `~` (toggle case), `p P` |
+| Text objects | `iw aw iW aW`, `i" a" i' a' i` a``, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<` |
+| Registers | `"a`-`"z` (`"A` appends), `"0` last yank, `"1`-`"9` line deletes, `"-` small deletes, `"+` system clipboard, `"_` discard |
+| Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `:` command line |
+| Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
+| Insert | typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
+| Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp buffers, Ctrl+W close buffer, Alt+V/Alt+S split, Alt+Q close window, Ctrl+Tab focus, F5 reload config and theme, Ctrl+Q quit |
 
-Mouse: click to place the cursor and focus a window, drag or Shift+click to select, wheel to scroll.
+Command line: `:w`, `:q`, `:q!`, `:wq`/`:x`, `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
+command name (`:window.split_right`).
+
+Palette: type to fuzzy-filter, Up/Down or Tab/Ctrl+N/Ctrl+P to move, Enter to run, Esc to close.
+In the file picker, Enter on a directory goes into it; with no match, Enter opens the typed path.
+
+The status line shows the keys of an unfinished command (`"a2d`) left of the position.
+
+Keyboard trouble: `PROWL_KEYLOG=1 prowl ... 2> keys.txt` logs every key event and what the editor made of it.
+
+Mouse: click to place the cursor and focus a window, drag to select (Visual mode), wheel to scroll.
+
+## Configuration: `~/.config/prowl/init.lua`
+
+Reloaded when it changes. Key strings: `"C-s"`, `"A-v"`, `"S-tab"`, `"space"`, `"escape"`, or the
+typed character (`"x"`, `"$"`); a sequence is keys separated by spaces.
+
+```lua
+prowl.keymap.set("text.normal", "space f f", "buffer.open")
+prowl.keymap.set("text.insert", "C-s", "buffer.save")
+prowl.keymap.del("text.normal", "s")            -- unbind
+prowl.theme.set("light")                          -- startup theme
+```
+
+Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
+(after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`, `palette`.
+Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
 
 ## Theme
 
-Built in: [themes/dark.lua](themes/dark.lua). Copy it to `~/.config/prowl/theme.lua` (or point
-`PROWL_THEME` at a file) and edit it: changes apply while Prowl runs. A file with only a few keys
-works too; it layers on the built-in theme. Set `font.family` to your font, for example
-`"JetBrainsMono Nerd Font"`.
+Built in: [themes/dark.lua](themes/dark.lua) and [themes/light.lua](themes/light.lua). Switch with
+`theme.set` in the palette or `:theme light`. Your own themes go in `~/.config/prowl/themes/<name>.lua`
+(copy a built-in one; any token you leave out comes from the dark theme). Small tweaks go in
+`~/.config/prowl/theme.lua` (or `PROWL_THEME`), which layers on whichever theme is active. All of
+these apply while Prowl runs. Set `font.family` to your font, for example `"JetBrainsMono Nerd Font"`.
 
 ## Measuring latency (Hyprland)
 
@@ -48,14 +74,14 @@ cargo build --release
 scripts/bench.sh [files...]
 ```
 
-Env: `KEYS`, `GAP`, `KEY=page`, `PROWL_PRESENT=fifo|mailbox|immediate`, `PROWL_FRAME_LATENCY`.
+Env: `KEYS`, `GAP`, `KEY=page` (the bench types `i` first), `PROWL_PRESENT=fifo|mailbox|immediate`, `PROWL_FRAME_LATENCY`.
 Prowl also prints its timings to stderr when it quits.
 
 ## Layout
 
-- `crates/prowl-core`: buffer (rope, undo tree), motions, editor and command registry, keymaps, layout, theme
+- `crates/prowl-core`: buffer (rope, undo tree), motions and text objects, editor and command registry, modal editing, palette, keymaps, layout, theme
 - `crates/prowl-render`: own wgpu text renderer
-- `crates/prowl-ui`: egui chrome (status line)
-- `crates/prowl-lua`: Lua 5.4; loads theme files
+- `crates/prowl-ui`: egui chrome (status line, palette)
+- `crates/prowl-lua`: Lua 5.4; loads theme files and init.lua
 - `crates/prowl`: binary, winit event loop
 - `themes/`: shipped themes

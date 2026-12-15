@@ -7,7 +7,8 @@ use prowl_core::{
     editor::Editor,
     layout::Rect,
     motion::{line_col, line_len},
-    theme::{Rgb, Theme, linear},
+    modal::Mode,
+    theme::{CursorShape, Rgb, Theme, linear},
 };
 use ropey::Rope;
 
@@ -27,6 +28,8 @@ struct Instance {
 #[derive(Clone, Copy)]
 struct Glyph {
     uv: [f32; 2],
+    /// Color emoji: drawn as is, not tinted with the text color.
+    color: bool,
     left: f32,
     top: f32,
     w: f32,
@@ -121,12 +124,13 @@ impl TextRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            // RGBA for color emoji; sRGB so the shader reads linear color.
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         // Texel (0, 0) is opaque: solid rects sample it.
-        write_atlas(queue, &atlas, 0, 0, 1, 1, &[255]);
+        write_atlas(queue, &atlas, 0, 0, 1, 1, &[255; 4]);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("text uniforms"),
             size: 16,
@@ -269,13 +273,21 @@ impl TextRenderer {
         for &(vi, r) in panes {
             let start = self.instances.len() as u32;
             let focused = vi == editor.focus;
+            let sel = editor.sel_range(vi);
+            let shape = match editor.vim.mode {
+                Mode::Insert => theme.cursor_insert,
+                Mode::Replace => theme.cursor_replace,
+                _ => theme.cursor_normal,
+            };
+            let block = focused && shape == CursorShape::Block;
             let v = &mut editor.views[vi];
             let rope = &editor.buffers[v.buf].rope;
             v.rows = ((r.h - pad) / lh).floor().max(1.0) as usize;
 
             let (cl, _) = line_col(rope, v.sel.head);
             line_text(rope, cl, &mut text);
-            let cx = self.shaper.get(&text).x_at(rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl));
+            let cursor_byte = rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl);
+            let cx = self.shaper.get(&text).x_at(cursor_byte);
             v.cursor_x.target = cx;
             v.cursor_y.target = cl as f32;
             if v.follow {
@@ -295,7 +307,6 @@ impl TextRenderer {
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
             self.instances.push(solid([r.x, oy + cl as f32 * lh, r.w, lh], theme.cursorline));
 
-            let sel = v.sel.range();
             let first = v.scroll_y.value.floor() as usize;
             let last = (first + v.rows + 2).min(rope.len_lines());
             for pass in 0..2 {
@@ -333,13 +344,20 @@ impl TextRenderer {
                             self.instances.push(Instance {
                                 rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
                                 uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
-                                color: linear(theme.text),
+                                color: if gl.color { [1.0; 4] } else { linear(if block && l == cl && g.start == cursor_byte { theme.cursor_text } else { theme.text }) },
                             });
                         }
                     }
                 }
                 if pass == 0 && focused {
-                    self.instances.push(solid([ox + v.cursor_x.value, oy + v.cursor_y.value * lh, (theme.cursor_width * lh / theme.line_height).max(1.0), lh], theme.cursor));
+                    let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
+                    let (x, y) = (ox + v.cursor_x.value, oy + v.cursor_y.value * lh);
+                    let rect = match (focused, shape) {
+                        (true, CursorShape::Block) => [x, y, cw, lh],
+                        (true, CursorShape::Underline) => [x, y + lh - thin, cw, thin],
+                        _ => [x, y, thin, lh],
+                    };
+                    self.instances.push(solid(rect, theme.cursor));
                 }
             }
             let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];
@@ -400,18 +418,22 @@ fn write_atlas(queue: &wgpu::Queue, atlas: &wgpu::Texture, x: u32, y: u32, w: u3
     queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture: atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
         data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: None },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
 }
 
 /// Rasterizes into the atlas with a shelf packer (`shelf` = x, y, row height). When full, sets
 /// `full` so the next frame starts a fresh atlas.
-/// shortcut: mask glyphs only, color emoji are skipped; add an RGBA atlas when emoji matter.
 fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue, atlas: &wgpu::Texture, shelf: &mut (u32, u32, u32), full: &mut bool, key: CacheKey) -> Option<Glyph> {
     let img = swash.get_image_uncached(fonts, key)?;
     let (w, h) = (img.placement.width, img.placement.height);
-    if img.content != SwashContent::Mask || w == 0 || h == 0 {
+    let color = match img.content {
+        SwashContent::Mask => false,
+        SwashContent::Color => true,
+        SwashContent::SubpixelMask => return None,
+    };
+    if w == 0 || h == 0 {
         return None;
     }
     if shelf.0 + w > ATLAS {
@@ -422,8 +444,14 @@ fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue
         return None;
     }
     let (x, y) = (shelf.0, shelf.1);
-    write_atlas(queue, atlas, x, y, w, h, &img.data);
+    if color {
+        write_atlas(queue, atlas, x, y, w, h, &img.data);
+    } else {
+        // Coverage as white with alpha, so masks and emoji share one RGBA atlas.
+        let rgba: Vec<u8> = img.data.iter().flat_map(|a| [255, 255, 255, *a]).collect();
+        write_atlas(queue, atlas, x, y, w, h, &rgba);
+    }
     *shelf = (x + w + 1, y, shelf.2.max(h + 1));
-    Some(Glyph { uv: [x as f32, y as f32], left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
+    Some(Glyph { uv: [x as f32, y as f32], color, left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
 }
 

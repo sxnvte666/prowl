@@ -23,7 +23,26 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("statusline.bg", "surface"),
     ("statusline.text", "text_muted"),
     ("statusline.accent", "accent"),
+    ("statusline.mode.normal", "accent"),
+    ("statusline.mode.insert", "ok"),
+    ("statusline.mode.visual", "info"),
+    ("statusline.mode.command", "warn"),
+    ("statusline.mode.replace", "error"),
+    ("cursor_text", "bg"),
+    ("popup.bg", "surface"),
+    ("popup.border", "line"),
+    ("popup.text", "text"),
+    ("popup.muted", "text_muted"),
+    ("popup.selected", "selection"),
+    ("popup.match", "accent"),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CursorShape {
+    Block,
+    Bar,
+    Underline,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -36,6 +55,22 @@ pub struct Theme {
     pub statusline_bg: Rgb,
     pub statusline_text: Rgb,
     pub statusline_accent: Rgb,
+    pub mode_normal: Rgb,
+    pub mode_insert: Rgb,
+    pub mode_visual: Rgb,
+    pub mode_command: Rgb,
+    pub mode_replace: Rgb,
+    /// The char under a block cursor.
+    pub cursor_text: Rgb,
+    pub popup_bg: Rgb,
+    pub popup_border: Rgb,
+    pub popup_text: Rgb,
+    pub popup_muted: Rgb,
+    pub popup_selected: Rgb,
+    pub popup_match: Rgb,
+    pub cursor_normal: CursorShape,
+    pub cursor_insert: CursorShape,
+    pub cursor_replace: CursorShape,
     pub font_family: String,
     /// Logical pixels.
     pub font_size: f32,
@@ -45,6 +80,10 @@ pub struct Theme {
     pub statusline_height: f32,
     pub border_width: f32,
     pub cursor_width: f32,
+    pub popup_width: f32,
+    pub popup_rows: f32,
+    pub row_height: f32,
+    pub radius: f32,
     pub cursor_anim_ms: f32,
     pub scroll_anim_ms: f32,
 }
@@ -73,6 +112,15 @@ fn color(t: &Tokens, name: &str) -> Result<Rgb, String> {
     Err(format!("{name}: reference loop"))
 }
 
+fn shape(t: &Tokens, name: &str) -> Result<CursorShape, String> {
+    match t.get(name) {
+        Some(Token::Str(s)) if s == "block" => Ok(CursorShape::Block),
+        Some(Token::Str(s)) if s == "bar" => Ok(CursorShape::Bar),
+        Some(Token::Str(s)) if s == "underline" => Ok(CursorShape::Underline),
+        _ => Err(format!("{name}: expected \"block\", \"bar\" or \"underline\"")),
+    }
+}
+
 fn num(t: &Tokens, name: &str) -> Result<f32, String> {
     match t.get(name) {
         Some(Token::Num(n)) => Ok(*n as f32),
@@ -92,6 +140,21 @@ impl Theme {
             statusline_bg: color(t, "statusline.bg")?,
             statusline_text: color(t, "statusline.text")?,
             statusline_accent: color(t, "statusline.accent")?,
+            mode_normal: color(t, "statusline.mode.normal")?,
+            mode_insert: color(t, "statusline.mode.insert")?,
+            mode_visual: color(t, "statusline.mode.visual")?,
+            mode_command: color(t, "statusline.mode.command")?,
+            mode_replace: color(t, "statusline.mode.replace")?,
+            cursor_text: color(t, "cursor_text")?,
+            popup_bg: color(t, "popup.bg")?,
+            popup_border: color(t, "popup.border")?,
+            popup_text: color(t, "popup.text")?,
+            popup_muted: color(t, "popup.muted")?,
+            popup_selected: color(t, "popup.selected")?,
+            popup_match: color(t, "popup.match")?,
+            cursor_normal: shape(t, "ui.cursor_normal")?,
+            cursor_insert: shape(t, "ui.cursor_insert")?,
+            cursor_replace: shape(t, "ui.cursor_replace")?,
             font_family: match t.get("font.family") {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("font.family: expected a string".into()),
@@ -103,6 +166,10 @@ impl Theme {
             statusline_height: num(t, "ui.statusline_height")?,
             border_width: num(t, "ui.border_width")?,
             cursor_width: num(t, "ui.cursor_width")?,
+            popup_width: num(t, "ui.popup_width")?,
+            popup_rows: num(t, "ui.popup_rows")?,
+            row_height: num(t, "ui.row_height")?,
+            radius: num(t, "ui.radius")?,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,
         })

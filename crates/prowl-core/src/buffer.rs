@@ -1,6 +1,6 @@
 //! A text buffer: rope, file path, undo history as a tree.
 
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{fs, io::{self, Write}, path::{Path, PathBuf}};
 
 use ropey::Rope;
 
@@ -25,6 +25,8 @@ impl Sel {
 pub enum Group {
     Typing,
     Deleting,
+    /// Everything typed in one Insert mode session.
+    Insert,
 }
 
 #[derive(Debug)]
@@ -50,6 +52,10 @@ pub struct Buffer {
     pub path: Option<PathBuf>,
     /// Cursor to restore when a view switches back to this buffer.
     pub last_sel: Sel,
+    /// Bumped by every change to the text, undo and redo included.
+    pub version: u64,
+    /// Every line break in the file was "\r\n": edited as "\n", written back as "\r\n".
+    pub crlf: bool,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -58,7 +64,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -66,7 +72,11 @@ impl Buffer {
         match fs::read(path) {
             Ok(bytes) => {
                 let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8, refusing to open"))?;
-                Ok(Self::new(&text, Some(path.to_path_buf())))
+                // Mixed line endings stay as they are, so saving never rewrites them.
+                let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
+                let mut b = Self::new(&if crlf { text.replace("\r\n", "\n") } else { text }, Some(path.to_path_buf()));
+                b.crlf = crlf;
+                Ok(b)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::new("", Some(path.to_path_buf()))),
             Err(e) => Err(e),
@@ -81,7 +91,16 @@ impl Buffer {
         let tmp = target.with_file_name(format!(".{name}.prowl-tmp"));
         let mut file = fs::File::create(&tmp)?;
         let res = (|| {
-            self.rope.write_to(io::BufWriter::new(&mut file))?;
+            let mut w = io::BufWriter::new(&mut file);
+            if self.crlf {
+                for chunk in self.rope.chunks() {
+                    w.write_all(chunk.replace('\n', "\r\n").as_bytes())?;
+                }
+            } else {
+                self.rope.write_to(&mut w)?;
+            }
+            w.flush()?;
+            drop(w);
             file.sync_all()?;
             if let Ok(meta) = fs::metadata(&target) {
                 fs::set_permissions(&tmp, meta.permissions())?;
@@ -107,6 +126,7 @@ impl Buffer {
 
     /// Replaces `range` (chars) with `text`, recording it for undo.
     pub fn edit(&mut self, range: std::ops::Range<usize>, text: &str, before: Sel, after: Sel, group: Option<Group>) {
+        self.version += 1;
         let removed: String = self.rope.slice(range.clone()).into();
         self.rope.remove(range.clone());
         self.rope.insert(range.start, text);
@@ -132,6 +152,7 @@ impl Buffer {
         if self.current == 0 {
             return None;
         }
+        self.version += 1;
         let node = &self.nodes[self.current];
         for e in node.edits.iter().rev() {
             self.rope.remove(e.at..e.at + e.inserted.chars().count());
@@ -146,6 +167,7 @@ impl Buffer {
 
     pub fn redo(&mut self) -> Option<Sel> {
         let id = self.nodes[self.current].redo?;
+        self.version += 1;
         for e in &self.nodes[id].edits {
             self.rope.remove(e.at..e.at + e.removed.chars().count());
             self.rope.insert(e.at, &e.inserted);
@@ -211,6 +233,14 @@ mod tests {
         typed(&mut b, 3, "x");
         assert!(b.dirty(), "edit after save starts a new step");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        fs::write(&path, "a\r\nb\r\n").unwrap();
+        let mut b = Buffer::open(&path).unwrap();
+        assert_eq!(b.rope.to_string(), "a\nb\n", "CRLF file edits as LF");
+        typed(&mut b, 2, "x\n");
+        b.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\r\nx\r\nb\r\n", "and saves as CRLF");
+        fs::write(&path, "a\r\nb\n").unwrap();
+        assert!(!Buffer::open(&path).unwrap().crlf, "mixed endings stay raw");
         fs::write(&path, [0xff, 0xfe]).unwrap();
         assert!(Buffer::open(&path).is_err());
         fs::remove_dir_all(dir).unwrap();
