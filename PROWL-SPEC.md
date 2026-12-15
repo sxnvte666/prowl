@@ -129,7 +129,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 - **M3, tree-sitter:** highlighting, folding, text objects, indentation.
 - **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save.
 - **M5, search and files:** grep, fuzzy file finder, file manager with preview.
-- **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, Claude Code integration, dashboard.
+- **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, macros, Claude Code integration, dashboard.
 
 ## 6. Rules for Claude Code
 
