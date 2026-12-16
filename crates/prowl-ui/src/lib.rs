@@ -43,6 +43,8 @@ pub struct StatusBar {
     /// one places the selection at once).
     fm: Glide,
     fm_dir: Option<std::path::PathBuf>,
+    /// The file manager's image preview: which decoded picture (its address), its texture, its fade in.
+    fm_image: Option<(usize, egui::TextureHandle, Smooth)>,
     /// Where the open palette and file manager were drawn, for the mouse (none while closing).
     pal_hits: Hits,
     fm_hits: Hits,
@@ -51,7 +53,7 @@ pub struct StatusBar {
     menu_hits: Hits,
     /// Each pane's tab underline, gliding: x and width (points). Where each tab was drawn, with
     /// its view and buffer.
-    tab_glide: Vec<[Smooth; 2]>,
+    tab_glide: Vec<[Smooth; 3]>,
     tab_hits: Vec<(Rect, usize, usize)>,
 }
 
@@ -62,6 +64,8 @@ pub struct Tabs<'a> {
     pub names: &'a [(String, bool)],
     /// Each pane: its view, the buffer it shows, and its strip (physical pixels: x, y, w, h).
     pub panes: &'a [(usize, usize, [f32; 4])],
+    /// The focused view: the other panes' underlines are `tabbar.unfocused`.
+    pub focus: usize,
 }
 
 /// An overlay's card and rows for the mouse: the card, then the rows' area with the row height
@@ -164,7 +168,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -329,7 +333,7 @@ impl StatusBar {
                 let mut fp = p.clone();
                 fp.multiply_opacity(self.fm.fade.value);
                 let room = room.translate(Vec2::new(0.0, (1.0 - self.fm.fade.value) * theme.padding / 2.0));
-                animating |= draw_files(&fp, room, theme, &font, fm, &mut self.fm, &mut self.fm_hits, dt);
+                animating |= draw_files(&fp, room, theme, &font, fm, &mut self.fm, &mut self.fm_hits, &mut self.fm_image, dt);
                 if files.is_none() {
                     self.fm_hits = Hits::default();
                 }
@@ -372,7 +376,7 @@ impl StatusBar {
                     }
                     None => self.fade.target = 0.0,
                 }
-                animating = self.fade.step(dt, theme.popup_anim_ms);
+                animating |= self.fade.step(dt, theme.popup_anim_ms); // not `=`: that dropped the tab bar's glide
                 let open = self.fade.target == 1.0;
                 let hover = self.shown.as_ref().map(|(h, line)| {
                     let mut fp = p.clone();
@@ -847,7 +851,7 @@ fn hints_row(p: &egui::Painter, xs: egui::Rangef, y: f32, hints: &[prowl_core::k
 /// The file manager (yazi-style): a card over the editor with the path, then three columns
 /// (parent, current, preview), then key hints. The current column's selection and scroll glide.
 #[allow(clippy::too_many_arguments)]
-fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &FileManager, g: &mut Glide, hits: &mut Hits, dt: f32) -> bool {
+fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &FileManager, g: &mut Glide, hits: &mut Hits, image: &mut Option<(usize, egui::TextureHandle, Smooth)>, dt: f32) -> bool {
     hits.buttons.clear();
     let (pad, rh, bw) = (theme.padding, theme.row_height, theme.border_width);
     let mono = FontId::monospace(theme.ui_font_size);
@@ -933,7 +937,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     }
 
     // Current, the selection and scroll gliding.
-    let moving = g.to(0.0, first(fm.selected, fm.entries.len()), fm.selected, dt, theme);
+    let mut moving = g.to(0.0, first(fm.selected, fm.entries.len()), fm.selected, dt, theme);
     let cc = &p.with_clip_rect(cols[1].intersect(p.clip_rect()));
     let row_y = |i: f32| top + rh * (i - g.scroll.value);
     (hits.card, hits.rows, hits.cols) = (Some(r), Some((cols[1], rh, row_y(0.0))), Some([cols[0], cols[1], cols[2]]));
@@ -973,11 +977,40 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
         Preview::Note(n) => {
             vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, n, font.clone(), color(theme.popup_muted));
         }
+        Preview::Image(cell) => match cell.get() {
+            None => {
+                vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, "loading…", font.clone(), color(theme.popup_muted));
+            }
+            Some(Err(e)) => {
+                vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, e, font.clone(), color(theme.popup_muted));
+            }
+            Some(Ok(img)) => {
+                // Uploaded once per picture, then it fades in.
+                let key = std::sync::Arc::as_ptr(cell) as usize;
+                if image.as_ref().is_none_or(|i| i.0 != key) {
+                    let size = [img.width() as usize, img.height() as usize];
+                    let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+                    *image = Some((key, vc.ctx().load_texture("files preview", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), opts), Smooth::default()));
+                }
+                if let Some((_, tex, fade)) = image {
+                    fade.target = 1.0;
+                    moving |= fade.step(dt, theme.popup_anim_ms);
+                    // Fitted to the column, never past its own pixels.
+                    let area = Rect::from_min_max(Pos2::new(cols[2].left() + pad, top + pad / 2.0), Pos2::new(cols[2].right() - pad, body.bottom() - pad / 2.0));
+                    let size = Vec2::new(img.width() as f32, img.height() as f32) / vc.ctx().pixels_per_point();
+                    let s = (area.width() / size.x).min(area.height() / size.y).clamp(0.0, 1.0);
+                    let rect = Rect::from_min_size(Pos2::new(area.center().x - size.x * s / 2.0, area.top()), size * s);
+                    vc.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(fade.value));
+                }
+            }
+        },
     }
     moving
-}/// Each pane's tab bar (design: Main), the shown buffer's tab scrolled into view, its
+}
+
+/// Each pane's tab bar (design: Main), the shown buffer's tab scrolled into view, its
 /// underline gliding to it. True while an underline moves.
-fn draw_tabs(glides: &mut Vec<[Smooth; 2]>, hits: &mut Vec<(Rect, usize, usize)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
+fn draw_tabs(glides: &mut Vec<[Smooth; 3]>, hits: &mut Vec<(Rect, usize, usize)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
     hits.clear();
     glides.resize(tabs.panes.len(), Default::default());
     let font = FontId::proportional(theme.ui_font_size);
@@ -1004,12 +1037,15 @@ fn draw_tabs(glides: &mut Vec<[Smooth; 2]>, hits: &mut Vec<(Rect, usize, usize)>
             hits.push((tab.intersect(strip), vi, i));
             x = tab.right();
         }
+        // glide[2]: 1 in the focused pane, 0 elsewhere; the underline's color fades between them.
+        glide[2].target = if vi == tabs.focus { 1.0 } else { 0.0 };
         if glide[1].value == 0.0 {
-            [glide[0].value, glide[1].value] = [glide[0].target, glide[1].target];
+            [glide[0].value, glide[1].value, glide[2].value] = [glide[0].target, glide[1].target, glide[2].target];
         }
-        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms);
+        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms) | glide[2].step(dt, theme.popup_anim_ms);
+        let accent = color(theme.tabbar_unfocused).lerp_to_gamma(color(theme.tabbar_accent), glide[2].value);
         let line = 2.0 * theme.border_width;
-        p.rect_filled(Rect::from_min_size(Pos2::new(glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, color(theme.tabbar_accent));
+        p.rect_filled(Rect::from_min_size(Pos2::new(glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, accent);
     }
     moving
 }

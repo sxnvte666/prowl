@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 use crate::{editor::Editor, syntax::Highlighted};
@@ -68,7 +69,14 @@ pub enum Preview {
     Text(Vec<String>),
     /// Binary, unreadable or empty: a one-line note.
     Note(String),
+    /// A picture, filled in by a thread decoding it (then the UI is woken), or why it could not be.
+    Image(Arc<OnceLock<Result<image::RgbaImage, String>>>),
 }
+
+/// Longest side of an image preview, in pixels.
+const THUMBNAIL: u32 = 1024;
+
+type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
 
 #[derive(Clone)]
 pub struct FileManager {
@@ -94,6 +102,8 @@ pub struct FileManager {
     pub typing: bool,
     /// The entry last selected in each directory left, to come back to it.
     remembered: HashMap<PathBuf, String>,
+    /// Wakes the UI when an image preview is decoded.
+    wake: Wake,
 }
 
 /// Where `filter` is in `name` (byte range): smart case, like the pickers. Empty matches all.
@@ -141,7 +151,19 @@ fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
     Ok(v)
 }
 
-fn preview(path: &Path, dir: bool, hidden: bool) -> Preview {
+fn preview(path: &Path, dir: bool, hidden: bool, wake: &Wake) -> Preview {
+    if !dir && crate::picture::is_image(path) {
+        // shortcut: a thread per selected picture, also for ones scrolled past; cancel stale ones if fast scrolling through photos loads the CPU.
+        let cell = Arc::new(OnceLock::new());
+        let (out, path, wake) = (cell.clone(), path.to_path_buf(), wake.clone());
+        std::thread::spawn(move || {
+            let _ = out.set(crate::picture::thumbnail(&path, THUMBNAIL));
+            if let Some(w) = wake {
+                w();
+            }
+        });
+        return Preview::Image(cell);
+    }
     if dir {
         return match list(path, hidden) {
             Ok(v) if v.is_empty() => Preview::Note("empty".into()),
@@ -172,8 +194,8 @@ fn preview(path: &Path, dir: bool, hidden: bool) -> Preview {
 
 impl FileManager {
     /// Opens at `dir` with the entry named `select` selected (when there is one).
-    pub fn new(dir: PathBuf, select: Option<&str>) -> std::io::Result<Self> {
-        let mut fm = Self { dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, hints: Vec::new(), hidden: false, marked: Vec::new(), filter: String::new(), typing: false, remembered: HashMap::new() };
+    pub fn new(dir: PathBuf, select: Option<&str>, wake: Wake) -> std::io::Result<Self> {
+        let mut fm = Self { wake, dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, hints: Vec::new(), hidden: false, marked: Vec::new(), filter: String::new(), typing: false, remembered: HashMap::new() };
         fm.load(select)?;
         Ok(fm)
     }
@@ -195,7 +217,7 @@ impl FileManager {
         (self.preview_hl, self.hl_stale) = (None, true);
         self.preview = match self.entries.get(self.selected) {
             // shortcut: read on the UI thread at each move; move to a thread if huge directories or slow disks make keys wait.
-            Some(e) => preview(&self.dir.join(&e.name), e.dir, self.hidden),
+            Some(e) => preview(&self.dir.join(&e.name), e.dir, self.hidden, &self.wake),
             None => Preview::Note("empty".into()),
         };
     }
@@ -236,7 +258,7 @@ impl Editor {
             Some(f) => (f.parent().map_or(cwd, Path::to_path_buf), f.file_name().map(|n| n.to_string_lossy().into_owned())),
             None => (cwd, None),
         };
-        match FileManager::new(dir, name.as_deref()) {
+        match FileManager::new(dir, name.as_deref(), self.lsp.wake.clone()) {
             Ok(fm) => self.files = Some(fm),
             Err(e) => self.message = e.to_string(),
         }
@@ -735,6 +757,25 @@ mod tests {
     }
 
     #[test]
+    fn image_preview_decodes_on_a_thread_and_wakes() {
+        let root = std::env::temp_dir().join(format!("prowl-fmimage-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbaImage::from_pixel(2000, 100, image::Rgba([1, 2, 3, 255])).save(root.join("wide.png")).unwrap();
+        let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = woke.clone();
+        let fm = FileManager::new(root.clone(), Some("wide.png"), Some(Arc::new(move || w.store(true, std::sync::atomic::Ordering::SeqCst)))).unwrap();
+        let Preview::Image(cell) = &fm.preview else { panic!("not an image preview: {:?}", fm.preview) };
+        let t = std::time::Instant::now();
+        while !woke.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let img = cell.get().unwrap().as_ref().unwrap();
+        assert_eq!(img.dimensions(), (THUMBNAIL, 51), "shrunk to the thumbnail size");
+        assert!(woke.load(std::sync::atomic::Ordering::SeqCst));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn lists_navigates_and_previews() {
         let root = std::env::temp_dir().join(format!("prowl-fm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -742,7 +783,7 @@ mod tests {
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(root.join(".hidden"), "").unwrap();
         std::fs::write(root.join("bin"), [1u8, 0, 2]).unwrap();
-        let mut fm = FileManager::new(root.clone(), Some("a.txt")).unwrap();
+        let mut fm = FileManager::new(root.clone(), Some("a.txt"), None).unwrap();
         let names: Vec<_> = fm.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["b_dir", "a.txt", "bin"], "directories first, no dotfiles");
         assert_eq!(fm.preview, Preview::Text(vec!["one".into(), "two".into()]));

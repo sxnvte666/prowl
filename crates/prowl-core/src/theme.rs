@@ -48,6 +48,7 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("tabbar.active", "bg"),
     ("tabbar.active_text", "text"),
     ("tabbar.accent", "accent"),
+    ("tabbar.unfocused", "text_muted"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
     ("fold", "surface_alt"),
@@ -125,6 +126,8 @@ pub struct Theme {
     pub tabbar_active: Rgb,
     pub tabbar_active_text: Rgb,
     pub tabbar_accent: Rgb,
+    /// The underline in panes without focus.
+    pub tabbar_unfocused: Rgb,
     /// Background of search matches, and of the one under the cursor.
     pub search_match: Rgb,
     pub search_current: Rgb,
@@ -256,6 +259,7 @@ impl Theme {
             tabbar_active: color(t, "tabbar.active")?,
             tabbar_active_text: color(t, "tabbar.active_text")?,
             tabbar_accent: color(t, "tabbar.accent")?,
+            tabbar_unfocused: color(t, "tabbar.unfocused")?,
             search_match: color(t, "search.match")?,
             search_current: color(t, "search.current")?,
             fold: color(t, "fold")?,

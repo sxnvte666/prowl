@@ -351,7 +351,9 @@ impl Editor {
             }
         }
         let seq = if self.vim.seq.is_empty() { key.to_string() } else { format!("{} {key}", self.vim.seq) };
-        match self.find_command(self.chain(), &seq) {
+        // The leader works on images too: `SPC` sequences come from Normal mode's bindings.
+        let chain = if self.buf().picture.is_some() && seq.starts_with("space") { &["text.normal"] } else { self.chain() };
+        match self.find_command(chain, &seq) {
             Found::Run(cmd, every) => {
                 self.vim.mc_local |= !every;
                 self.vim.seq.clear();

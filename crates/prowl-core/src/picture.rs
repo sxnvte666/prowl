@@ -148,6 +148,14 @@ fn render_svg(path: &Path) -> Result<(RgbaImage, u32, u32), String> {
     Ok((img, size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32))
 }
 
+/// A picture (any supported format) scaled down to at most `max` on its longest side: the file
+/// manager's preview.
+pub fn thumbnail(path: &Path, max: u32) -> Result<RgbaImage, String> {
+    let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let (img, ..) = if svg { render_svg(path)? } else { decode(path)? };
+    Ok(shrink(img, max))
+}
+
 /// Scales a picture down so its longest side is at most `max`.
 fn shrink(img: RgbaImage, max: u32) -> RgbaImage {
     let (w, h) = img.dimensions();
@@ -189,6 +197,30 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leader_keys_work_on_an_image() {
+        let dir = std::env::temp_dir().join(format!("prowl-picture-leader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])).save(&png).unwrap();
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(vec![crate::buffer::Buffer::open(&png).unwrap()], Box::new(NoClip));
+        for k in ["space", "."] {
+            e.key(k, None);
+        }
+        assert!(e.files.is_some(), "SPC . opened the file manager");
+        e.files = None;
+        e.key("1", Some("1"));
+        assert!(e.buf().picture.as_ref().is_some_and(|p| !p.fit), "1 is a key here, not a count");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn opens_png_and_svg_zooms_and_is_never_saved() {

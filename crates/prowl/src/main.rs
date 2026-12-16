@@ -814,7 +814,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes }, errors, warnings };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, focus: st.editor.focus }, errors, warnings };
                 let e = &st.editor;
                 let overlays = Overlays { palette: e.palette.as_ref(), closing: e.closing.as_ref(), files: e.files.as_ref(), files_closing: e.files_closing.as_ref(), menu: e.menu.as_ref(), menu_closing: e.menu_closing.as_ref() };
                 let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, dt);
