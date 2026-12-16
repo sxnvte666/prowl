@@ -194,6 +194,9 @@ enum Found {
 
 impl Editor {
     fn chain(&self) -> &'static [&'static str] {
+        if self.buf().picture.is_some() {
+            return &["image", "text"]; // ordinary shortcuts, no modes (spec 3.2)
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
@@ -334,7 +337,8 @@ impl Editor {
             return;
         }
         let modal = !self.vim.mode.is_typing();
-        if modal && self.vim.seq.is_empty() {
+        // An image buffer takes digits and `"` as keys: no counts or registers there.
+        if modal && self.vim.seq.is_empty() && self.buf().picture.is_none() {
             if let Some(d) = key_char(key).and_then(|c| c.to_digit(10)).filter(|d| *d != 0 || self.vim.count.is_some()) {
                 self.vim.count = Some(self.vim.count.unwrap_or(0).saturating_mul(10).saturating_add(d as usize));
                 self.record(Input::Key(key.into()));
@@ -1115,6 +1119,9 @@ impl Editor {
         }
         if self.files.is_some() {
             return "FILES";
+        }
+        if self.buf().picture.is_some() {
+            return "IMAGE";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

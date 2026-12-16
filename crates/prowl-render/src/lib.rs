@@ -9,6 +9,7 @@ use prowl_core::{
     layout::Rect,
     motion::{line_col, line_len},
     modal::Mode,
+    picture::Picture,
     theme::{CursorShape, LineNumbers, Rgb, Theme, linear},
 };
 use ropey::Rope;
@@ -126,7 +127,13 @@ pub struct TextRenderer {
     atlas_full: bool,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
     instances: Vec<Instance>,
-    draws: Vec<([u32; 4], std::ops::Range<u32>)>,
+    /// Scissor rect, instances, and the picture they show (drawn by the image pipeline).
+    draws: Vec<([u32; 4], std::ops::Range<u32>, Option<u64>)>,
+    image_pipeline: wgpu::RenderPipeline,
+    image_layout: wgpu::BindGroupLayout,
+    image_sampler: wgpu::Sampler,
+    /// Uploaded pictures by `Picture::id`: texture, bind group, size in texels.
+    pictures: HashMap<u64, (wgpu::Texture, wgpu::BindGroup, [f32; 2])>,
     shaper: Shaper,
     swash: SwashCache,
     scratch: String,
@@ -247,7 +254,62 @@ impl TextRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let image_shader = device.create_shader_module(wgpu::include_wgsl!("image.wgsl"));
+        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("image"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&image_layout)], immediate_size: 0 })),
+            vertex: wgpu::VertexState {
+                module: &image_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &image_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let mut r = Self {
+            image_pipeline,
+            image_layout,
+            image_sampler,
+            pictures: HashMap::new(),
             pipeline,
             bind_group,
             uniforms,
@@ -381,7 +443,15 @@ impl TextRenderer {
         let (lh, pad, cw) = (self.line_h, self.pad, self.cell_w);
         let mut text = std::mem::take(&mut self.scratch);
         let mut animating = false;
+        // Textures of pictures whose buffers closed go.
+        self.pictures.retain(|id, _| editor.buffers.iter().any(|b| b.picture.as_ref().is_some_and(|p| p.id == *id)));
         for &(vi, r) in panes {
+            let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];
+            let bi = editor.views[vi].buf;
+            if let Some(p) = editor.buffers[bi].picture.as_deref_mut() {
+                animating |= self.draw_picture(device, queue, p, r, clip, theme, dt);
+                continue;
+            }
             let start = self.instances.len() as u32;
             let focused = vi == editor.focus;
             let sel = editor.sel_range(vi);
@@ -614,8 +684,7 @@ impl TextRenderer {
                     atlas.push(&shaped.glyphs, (r.x + gw - width, oy + row as f32 * lh + self.baseline), &mut self.instances, |_| color);
                 }
             }
-            let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];
-            self.draws.push((clip, start..self.instances.len() as u32));
+            self.draws.push((clip, start..self.instances.len() as u32, None));
         }
         self.scratch = text;
 
@@ -644,14 +713,24 @@ impl TextRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buf.slice(..));
-            for (clip, range) in &self.draws {
-                if clip[2] > 0 && clip[3] > 0 {
-                    pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
-                    pass.draw(0..4, range.clone());
+            for (clip, range, picture) in &self.draws {
+                let picture = picture.and_then(|id| self.pictures.get(&id));
+                if clip[2] == 0 || clip[3] == 0 || picture.is_none() && range.is_empty() {
+                    continue;
                 }
+                match picture {
+                    Some((_, group, _)) => {
+                        pass.set_pipeline(&self.image_pipeline);
+                        pass.set_bind_group(0, group, &[]);
+                    }
+                    None => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                    }
+                }
+                pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
+                pass.draw(0..4, range.clone());
             }
         }
         queue.submit([encoder.finish()]);
@@ -667,6 +746,66 @@ struct Extra {
     row: Smooth,
     shown: bool,
     was: bool,
+}
+
+impl TextRenderer {
+    /// An image pane: its background, then the picture (uploaded on its first frame) at its zoom
+    /// and center, easing toward them. True while it moves.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_picture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, p: &mut Picture, r: Rect, clip: [u32; 4], theme: &Theme, dt: f32) -> bool {
+        let start = self.instances.len() as u32;
+        self.instances.push(Instance { rect: [r.x, r.y, r.w, r.h], uv: [0.0; 4], color: linear(theme.image_bg) });
+        self.draws.push((clip, start..start + 1, None));
+        if !p.levels.is_empty() {
+            let levels = std::mem::take(&mut p.levels);
+            let (w, h) = levels[0].dimensions();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("picture"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            for (i, l) in levels.iter().enumerate() {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: i as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    l.as_raw(),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(l.width() * 4), rows_per_image: None },
+                    wgpu::Extent3d { width: l.width(), height: l.height(), depth_or_array_layers: 1 },
+                );
+            }
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("picture"),
+                layout: &self.image_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.image_sampler) },
+                ],
+            });
+            self.pictures.insert(p.id, (texture, group, [w as f32, h as f32]));
+        }
+        let Some(&(_, _, [w, h])) = self.pictures.get(&p.id) else { return false };
+        if p.fit {
+            // The whole picture with a padding around it, never past the file's own size.
+            let fit = ((r.w - 2.0 * self.pad) / w).min((r.h - 2.0 * self.pad) / h).min(1.0 / p.levels_scale()).max(0.01);
+            (p.zoom.target, p.center[0].target, p.center[1].target) = (fit, w / 2.0, h / 2.0);
+        }
+        if p.zoom.value == 0.0 {
+            (p.zoom.value, p.center[0].value, p.center[1].value) = (p.zoom.target, p.center[0].target, p.center[1].target);
+        }
+        let ms = theme.scroll_anim_ms;
+        let moving = p.zoom.step(dt, ms) | p.center[0].step(dt, ms) | p.center[1].step(dt, ms);
+        let s = p.zoom.value;
+        let (x, y) = (r.x + r.w / 2.0 - p.center[0].value * s, r.y + r.h / 2.0 - p.center[1].value * s);
+        let i = self.instances.len() as u32;
+        self.instances.push(Instance { rect: [x.round(), y.round(), w * s, h * s], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4] });
+        self.draws.push((clip, i..i + 1, Some(p.id)));
+        moving
+    }
 }
 
 /// A cursor of `shape` with its top left at (x, y).

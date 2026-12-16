@@ -177,6 +177,7 @@ impl Registry {
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
+        crate::picture::commands(&mut m);
         Self(m)
     }
 }
@@ -493,6 +494,10 @@ impl Editor {
         }
         let bi = self.views[self.focus].buf;
         let b = &self.buffers[bi];
+        if b.picture.is_some() {
+            self.message = "an image is not saved".into();
+            return false;
+        }
         if b.path.is_some() {
             let text = if b.crlf { b.rope.to_string().replace('\n', "\r\n") } else { b.rope.to_string() };
             self.message = match std::fs::write(&path, text) {

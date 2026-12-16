@@ -84,6 +84,8 @@ pub struct Buffer {
     /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
     /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
     pub cursors: Vec<Cursor>,
+    /// An image buffer's picture (picture.rs); its text stays empty and it is never saved.
+    pub picture: Option<Box<crate::picture::Picture>>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -92,11 +94,15 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
     pub fn open(path: &Path) -> io::Result<Self> {
+        if crate::picture::is_image(path) {
+            let picture = crate::picture::Picture::open(path).map_err(io::Error::other)?;
+            return Ok(Self { picture: Some(Box::new(picture)), ..Self::new("", Some(path.to_path_buf())) });
+        }
         match fs::read(path) {
             Ok(bytes) => {
                 let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8, refusing to open"))?;
@@ -113,6 +119,9 @@ impl Buffer {
 
     /// Writes to a temp file next to the target and renames it over, so a failed save never truncates the file.
     pub fn save(&mut self) -> io::Result<()> {
+        if self.picture.is_some() {
+            return Err(io::Error::other("an image is not saved")); // its text is empty: it would wipe the file
+        }
         let path = self.path.clone().ok_or_else(|| io::Error::other("buffer has no file"))?;
         let target = fs::canonicalize(&path).unwrap_or(path); // write through symlinks, not over them
         let name = target.file_name().ok_or_else(|| io::Error::other("bad path"))?.to_string_lossy();

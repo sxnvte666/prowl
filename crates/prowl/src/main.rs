@@ -559,6 +559,7 @@ impl ApplicationHandler<Wake> for App {
                 st.window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let last = self.pointer;
                 self.pointer = (position.x as f32, position.y as f32);
                 // The menu item under the pointer is the selected one.
                 if let Some(m) = &mut st.editor.menu
@@ -569,7 +570,12 @@ impl ApplicationHandler<Wake> for App {
                     m.selected = i;
                     st.window.request_redraw();
                 }
-                if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
+                // Dragging an image pans it.
+                let bi = st.editor.view().buf;
+                if self.dragging && let Some(p) = st.editor.buffers[bi].picture.as_deref_mut() {
+                    p.pan([self.pointer.0 - last.0, self.pointer.1 - last.1]);
+                    st.window.request_redraw();
+                } else if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
                     let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
                     st.editor.click(vi, at, true);
                     st.window.request_redraw();
@@ -665,6 +671,11 @@ impl ApplicationHandler<Wake> for App {
                 self.dragging = pressed;
                 if pressed && let Some((vi, r)) = self.pane_at(x, y) {
                     let st = self.st.as_mut().unwrap();
+                    if st.editor.buffers[st.editor.views[vi].buf].picture.is_some() {
+                        st.editor.focus = vi; // and the drag pans it
+                        st.window.request_redraw();
+                        return;
+                    }
                     let at = st.renderer.hit(&st.editor, vi, r, x, y);
                     if self.mods.alt_key() {
                         st.editor.mc_click(vi, at);
@@ -719,8 +730,19 @@ impl ApplicationHandler<Wake> for App {
                     }
                     return;
                 }
-                if let Some((vi, _)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                if let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
                     let st = self.st.as_mut().unwrap();
+                    // The wheel over an image zooms it around the pointer.
+                    let bi = st.editor.views[vi].buf;
+                    if let Some(p) = st.editor.buffers[bi].picture.as_deref_mut() {
+                        let steps = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y,
+                            MouseScrollDelta::PixelDelta(d) => d.y as f32 / 100.0,
+                        };
+                        p.zoom_at(1.25f32.powf(steps), [self.pointer.0 - (r.x + r.w / 2.0), self.pointer.1 - (r.y + r.h / 2.0)]);
+                        st.window.request_redraw();
+                        return;
+                    }
                     st.editor.lsp.hover = None; // it would float over other text
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => (x * 3.0 * st.renderer.cell_w, y * 3.0),
@@ -773,7 +795,13 @@ impl ApplicationHandler<Wake> for App {
                 let (line, col) = line_col(&st.editor.buf().rope, st.editor.view().sel.head);
                 self.position.clear();
                 use std::fmt::Write;
-                let _ = write!(self.position, "Ln {}, Col {}   {}/{}", line + 1, col + 1, st.editor.view().buf + 1, st.editor.buffers.len());
+                match &st.editor.buf().picture {
+                    Some(p) => p.describe(&mut self.position),
+                    None => {
+                        let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
+                    }
+                }
+                let _ = write!(self.position, "   {}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
                 let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
                 let mode = st.editor.mode_name();

@@ -42,6 +42,7 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("popup.strip", "surface_alt"),
     ("popup.key", "line"),
     ("files.dir", "info"),
+    ("image.bg", "bg"),
     ("tabbar.bg", "surface"),
     ("tabbar.text", "text_muted"),
     ("tabbar.active", "bg"),
@@ -116,6 +117,8 @@ pub struct Theme {
     pub popup_key: Rgb,
     /// Directory names in the file manager.
     pub files_dir: Rgb,
+    /// Behind a picture in an image buffer.
+    pub image_bg: Rgb,
     /// Tab bar: its background and tab names, the shown buffer's tab and name, its underline.
     pub tabbar_bg: Rgb,
     pub tabbar_text: Rgb,
@@ -247,6 +250,7 @@ impl Theme {
             popup_strip: color(t, "popup.strip")?,
             popup_key: color(t, "popup.key")?,
             files_dir: color(t, "files.dir")?,
+            image_bg: color(t, "image.bg")?,
             tabbar_bg: color(t, "tabbar.bg")?,
             tabbar_text: color(t, "tabbar.text")?,
             tabbar_active: color(t, "tabbar.active")?,

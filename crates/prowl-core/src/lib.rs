@@ -14,6 +14,7 @@ pub mod mc;
 pub mod modal;
 pub mod motion;
 pub mod palette;
+pub mod picture;
 pub mod search;
 pub mod syntax;
 pub mod theme;

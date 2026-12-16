@@ -26,6 +26,9 @@ lsp-types = "0.97"
 serde_json = "1"
 mlua = { version = "0.11", features = ["lua54", "vendored"] }
 wgpu = "30"
+# Image buffers: `image` is already built for the clipboard; resvg renders SVG (decision 0008).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 
 [profile.dev]
 opt-level = 1

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 /// while the completion menu is open), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
 /// `files.search` while its search is typed) and context menus.
-pub const LAYERS: [&str; 13] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 14] = ["image", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -121,6 +121,23 @@ impl Default for Keymaps {
             ("C-o", "buffer.open"),
             ("f5", "theme.reload"),
             ("C-q", "editor.quit"),
+        ]);
+        bind("image", &[
+            ("+", "image.zoom_in"),
+            ("=", "image.zoom_in"),
+            ("-", "image.zoom_out"),
+            ("0", "image.fit"),
+            ("1", "image.actual_size"),
+            ("h", "image.pan_left"),
+            ("left", "image.pan_left"),
+            ("l", "image.pan_right"),
+            ("right", "image.pan_right"),
+            ("k", "image.pan_up"),
+            ("up", "image.pan_up"),
+            ("j", "image.pan_down"),
+            ("down", "image.pan_down"),
+            (":", "command.line"),
+            ("q", "buffer.close"),
         ]);
         bind("text.insert", &[
             ("escape", "mode.normal"),
