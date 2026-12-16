@@ -600,6 +600,10 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         let galley = p.layout_job(job);
         let pos = Pos2::new(top.x + theme.padding, row_top + (rh - galley.size().y) / 2.0);
         p.galley(pos, galley, color(theme.popup_text));
+        // The command's own name, for keymaps and Lua.
+        if let Some(id) = pal.ids.get(*item) {
+            p.text(Pos2::new(top.x + w - theme.padding, row_top + rh / 2.0), Align2::RIGHT_CENTER, id, font.clone(), color(theme.popup_muted));
+        }
     }
     moving
 }

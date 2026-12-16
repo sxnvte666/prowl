@@ -29,7 +29,9 @@ Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
 
 ## Keys (text buffer)
 
-Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P) lists them all.
+Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P) lists them all, titled for people
+("Save File", "Split Window Right") with the command's own name dimmed on the right; typing
+either finds it.
 
 | Mode | Keys |
 |---|---|

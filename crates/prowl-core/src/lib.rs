@@ -18,4 +18,5 @@ pub mod picture;
 pub mod search;
 pub mod syntax;
 pub mod theme;
+pub mod titles;
 pub mod vimregex;

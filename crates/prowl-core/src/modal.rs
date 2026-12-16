@@ -916,12 +916,11 @@ impl Editor {
     }
 
     pub(crate) fn open_palette(&mut self, kind: PaletteKind) {
+        if kind == PaletteKind::Commands {
+            self.palette = Some(Palette::commands(self.registry.names()));
+            return;
+        }
         let items = match kind {
-            PaletteKind::Commands => {
-                let mut names: Vec<String> = self.registry.names().map(String::from).collect();
-                names.sort();
-                names
-            }
             PaletteKind::Themes => self.themes.clone(),
             _ => Vec::new(),
         };
@@ -966,7 +965,7 @@ impl Editor {
         let item = p.selected_item().map(String::from);
         match p.kind {
             PaletteKind::Commands => {
-                if let Some(cmd) = item.and_then(|n| self.registry.get(&n)) {
+                if let Some(cmd) = p.selected_id().and_then(|n| self.registry.get(n)) {
                     cmd(self);
                     self.settle();
                 }

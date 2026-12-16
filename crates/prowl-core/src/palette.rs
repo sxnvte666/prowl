@@ -86,6 +86,9 @@ pub struct Palette {
     pub kind: Kind,
     pub input: String,
     items: Vec<String>,
+    /// Kind::Commands: each item's command name (items are titles, titles.rs); typing matches
+    /// either, the name is what runs, and rows show it dimmed.
+    pub ids: Vec<&'static str>,
     /// Item index and matched char positions, best match first.
     pub matches: Vec<(usize, Vec<u32>)>,
     pub selected: usize,
@@ -127,6 +130,7 @@ impl Palette {
             kind,
             input,
             items,
+            ids: Vec::new(),
             matches: Vec::new(),
             selected: 0,
             matcher: Matcher::new(config),
@@ -216,6 +220,23 @@ impl Palette {
         &self.items[i]
     }
 
+    /// The command palette, items titled (titles.rs) and sorted by title.
+    pub fn commands(names: impl Iterator<Item = &'static str>) -> Self {
+        let mut rows: Vec<_> = names.map(|n| (crate::titles::title(n).into_owned(), n)).collect();
+        rows.sort();
+        let (items, ids) = rows.into_iter().unzip();
+        let mut p = Self::new(Kind::Commands, items, String::new());
+        p.ids = ids;
+        p.refresh();
+        p
+    }
+
+    /// The selected command's name (Kind::Commands), else the selected item.
+    pub fn selected_id(&self) -> Option<&str> {
+        let i = self.matches.get(self.selected)?.0;
+        Some(self.ids.get(i).copied().unwrap_or(&self.items[i]))
+    }
+
     pub fn selected_item(&self) -> Option<&str> {
         self.matches.get(self.selected).map(|(i, _)| self.items[*i].as_str())
     }
@@ -263,6 +284,8 @@ impl Palette {
                 idx.sort_unstable();
                 idx.dedup();
                 scored.push((score, i, idx));
+            } else if let Some(score) = self.ids.get(i).and_then(|id| pattern.score(Utf32Str::new(id, &mut buf), &mut self.matcher)) {
+                scored.push((score, i, Vec::new())); // matched the command name: nothing in the title to light
             }
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -286,6 +309,18 @@ mod tests {
         p.input = "zzz".into();
         p.refresh();
         assert_eq!(p.selected_item(), None);
+    }
+
+    #[test]
+    fn commands_show_titles_and_match_names_too() {
+        let mut p = Palette::commands(["buffer.save", "window.split_right", "files.open_here"].into_iter());
+        assert_eq!((0..3).map(|i| p.item(p.matches[i].0)).collect::<Vec<_>>(), ["Open File Manager Here", "Save File", "Split Window Right"]);
+        p.input = "save file".into();
+        p.refresh();
+        assert_eq!(p.selected_id(), Some("buffer.save"));
+        p.input = "buffer.save".into();
+        p.refresh();
+        assert_eq!((p.selected_id(), p.matches[0].1.is_empty()), (Some("buffer.save"), true), "the old name still finds it");
     }
 
     #[test]
