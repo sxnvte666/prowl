@@ -1,6 +1,6 @@
 //! Own text renderer on wgpu: cosmic-text shaping per line, a glyph atlas, instanced quads.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::Write};
 
 use cosmic_text::{Attrs, AttrsList, BufferLine, CacheKey, Ellipsize, Family, FontSystem, Hinting, LayoutGlyph, LineEnding, Shaping, SwashCache, SwashContent, Wrap};
 use prowl_core::{
@@ -8,7 +8,7 @@ use prowl_core::{
     layout::Rect,
     motion::{line_col, line_len},
     modal::Mode,
-    theme::{CursorShape, Rgb, Theme, linear},
+    theme::{CursorShape, LineNumbers, Rgb, Theme, linear},
 };
 use ropey::Rope;
 use tree_sitter::{Node, QueryCursor, StreamingIterator};
@@ -143,6 +143,7 @@ pub struct TextRenderer {
     query_cursor: QueryCursor,
     /// The focused cursor's top left in physical pixels, for popups anchored to it.
     pub cursor: [f32; 2],
+    numbers: LineNumbers,
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -264,6 +265,7 @@ impl TextRenderer {
             capture_colors: HashMap::new(),
             query_cursor: QueryCursor::new(),
             cursor: [0.0; 2],
+            numbers: LineNumbers::Off,
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -288,6 +290,7 @@ impl TextRenderer {
         self.shelf = (1, 0, 1);
         self.line_h = (theme.line_height * scale).round();
         self.pad = (theme.padding * scale).round();
+        self.numbers = theme.line_numbers;
         let mut probe = BufferLine::new("M", LineEnding::None, AttrsList::new(&Attrs::new().family(Family::Name(&self.shaper.family))), Shaping::Advanced);
         let l = &probe.layout(&mut self.shaper.fonts, self.shaper.size, None, Wrap::None, Ellipsize::None, None, TAB_WIDTH, Hinting::default())[0];
         self.cell_w = l.w;
@@ -333,6 +336,16 @@ impl TextRenderer {
         inside.then_some(c)
     }
 
+    /// Width of the line numbers before the text's padding: the digits of the last line (at
+    /// least two) and a padding before them.
+    fn gutter(&self, rope: &Rope) -> f32 {
+        if self.numbers == LineNumbers::Off {
+            return 0.0;
+        }
+        let digits = rope.len_lines().max(10).ilog10() + 1;
+        self.pad + digits as f32 * self.cell_w
+    }
+
     fn locate(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> (usize, bool) {
         let v = &editor.views[vi];
         let rope = &editor.buffers[v.buf].rope;
@@ -341,7 +354,7 @@ impl TextRenderer {
         let raw_line = editor.buffers[v.buf].line_of(row);
         let line = raw_line.min(rope.len_lines() - 1);
         line_text(rope, line, &mut self.scratch);
-        let rel_x = x - r.x - self.pad + v.scroll_x.value;
+        let rel_x = x - r.x - self.gutter(rope) - self.pad + v.scroll_x.value;
         let shaped = self.shaper.get(&self.scratch);
         let inside = rel_y >= 0.0 && raw_line == line && (0.0..shaped.width).contains(&rel_x);
         // Nearest char boundary for the cursor; the glyph under the point for hovering.
@@ -385,12 +398,13 @@ impl TextRenderer {
             line_text(rope, cl, &mut text);
             let cursor_byte = rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl);
             let cx = self.shaper.get(&text).x_at(cursor_byte);
+            let gw = self.gutter(rope);
             v.cursor_x.target = cx;
             // Vertical positions are screen rows: a closed fold takes one.
             let cl_row = b.row_of(cl);
             v.cursor_y.target = cl_row as f32;
             if v.follow {
-                let visible = (r.w - 2.0 * pad - cw).max(0.0);
+                let visible = (r.w - gw - 2.0 * pad - cw).max(0.0);
                 if cx < v.scroll_x.target {
                     v.scroll_x.target = (cx - 4.0 * cw).max(0.0);
                 } else if cx > v.scroll_x.target + visible {
@@ -400,7 +414,7 @@ impl TextRenderer {
             }
             animating |= v.tick(dt, theme);
 
-            let ox = (r.x + pad - v.scroll_x.value).round();
+            let ox = (r.x + gw + pad - v.scroll_x.value).round();
             let oy = (r.y + pad - v.scroll_y.value * lh).round();
             let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
             let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
@@ -533,6 +547,23 @@ impl TextRenderer {
                         _ => [x, y, thin, lh],
                     };
                     self.instances.push(solid(rect, theme.cursor));
+                }
+            }
+            if self.numbers != LineNumbers::Off {
+                // Over the text, so a line scrolled sideways slides under the numbers.
+                let cy = oy + cl_row as f32 * lh;
+                self.instances.push(solid([r.x, r.y, gw + pad, r.h], theme.bg));
+                self.instances.push(solid([r.x, cy, gw + pad, lh], theme.cursorline));
+                for (row, l) in (first_row..).zip(b.shown_lines(first)).take(v.rows + 2) {
+                    let current = row == cl_row;
+                    let n = if current || self.numbers == LineNumbers::Absolute { l + 1 } else { row.abs_diff(cl_row) };
+                    text.clear();
+                    let _ = write!(text, "{n}");
+                    let width = self.shaper.get(&text).width;
+                    let shaped = &self.shaper.lines[text.as_str()];
+                    let color = if current { theme.gutter_number_current } else { theme.gutter_number };
+                    let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                    atlas.push(&shaped.glyphs, (r.x + gw - width, oy + row as f32 * lh + self.baseline), &mut self.instances, |_| color);
                 }
             }
             let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];

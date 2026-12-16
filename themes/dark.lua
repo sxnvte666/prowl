@@ -65,6 +65,7 @@ return {
     popup_width = 640, popup_rows = 12, row_height = 26, preview_rows = 5,
     files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
+    line_numbers = "relative", -- "off", "absolute", or "relative" (the cursor line's number, distances elsewhere)
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
   },
   anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140 },

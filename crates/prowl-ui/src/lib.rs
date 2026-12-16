@@ -108,6 +108,8 @@ pub struct Status<'a> {
     pub message: &'a str,
     /// Keys of an unfinished command.
     pub pending: &'a str,
+    /// "recording @a" while a macro records.
+    pub recording: &'a str,
     pub position: &'a str,
     /// Diagnostics in every file.
     pub errors: usize,
@@ -276,7 +278,11 @@ impl StatusBar {
             p.rect_filled(bar, 0.0, color(theme.statusline_bg));
             let y = bar.center().y;
             let mode = p.text(Pos2::new(bar.left() + theme.padding, y), Align2::LEFT_CENTER, s.mode, font.clone(), color(s.mode_color));
-            let left = p.text(Pos2::new(mode.right() + theme.padding, y), Align2::LEFT_CENTER, s.name, font.clone(), color(theme.statusline_text));
+            let mut x = mode.right() + theme.padding;
+            if !s.recording.is_empty() {
+                x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, s.recording, font.clone(), color(theme.statusline_accent)).right() + theme.padding;
+            }
+            let left = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, s.name, font.clone(), color(theme.statusline_text));
             let mut x = left.right() + theme.padding;
             if s.dirty {
                 x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "[+]", font.clone(), color(theme.statusline_accent)).right() + theme.padding;

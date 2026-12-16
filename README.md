@@ -37,6 +37,7 @@ Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P
 | Operators | `d c y` + motion or text object (`dw`, `c3e`, `yi(`), `dd cc yy`, `x X D C Y s S`, `r<char>`, `J`, `~` (toggle case), `p P` |
 | Text objects | `iw aw iW aW`, `i" a" i' a' i` a``, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<`; tree-sitter: `af if` function, `ac ic` class/struct/impl, `aa ia` argument (at or after the cursor; one covering whole lines acts on lines) |
 | Registers | `"a`-`"z` (`"A` appends), `"0` last yank, `"1`-`"9` line deletes, `"-` small deletes, `"+` system clipboard, `"_` discard |
+| Macros | `qa` records into `a` (`a`-`z`, `0`-`9`; `qA` appends), `q` stops (the status line shows `recording @a`), `@a` plays (`3@a`), `@@` the last one; every key is recorded, palettes and `/` included; `.` afterwards repeats the macro's last change |
 | Folds (tree-sitter) | `za` toggle, `zo` open, `zc` close (again: the enclosing one), `zO`/`zC` open/close recursively, `zR` open all, `zM` close all; `j k` step over a closed fold |
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `:` command line |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
@@ -58,7 +59,7 @@ Substitute: `:[range]s/pat/rep/[gniI]` with any delimiter (`:s#a#b#`), ranges `%
 `y` replace, `n` skip, `a` replace the rest, `l` replace and stop, `q`/Esc stop (layer `confirm`).
 `:&` / `:s` repeat without flags, `:&&` with them, `&` in Normal mode. One `:s` is one undo step.
 
-Command line: `:w`, `:q`, `:q!`, `:wq`/`:x`, `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
+Command line: `:w`, `:q`, `:q!`, `:wq`/`:x`, `:wq!`/`:x!` (quit even with other buffers unsaved), `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
 command name (`:window.split_right`).
 
 Palette: type to fuzzy-filter, Up/Down or Tab/Ctrl+N/Ctrl+P to move, Enter to run, Esc to close.
@@ -106,6 +107,8 @@ these apply while Prowl runs. Syntax colors are `syntax.<capture>` tokens (`synt
 `syntax["function.method"]`); a capture without its own token uses its parent's (`function`).
 To change a language's highlight or fold query, put your own in `~/.config/prowl/queries/<lang>/`
 (`highlights.scm`, `folds.scm`; start from [queries/](queries/)). Set `font.family` to your font, for example `"JetBrainsMono Nerd Font"`.
+Line numbers: `ui.line_numbers = "relative"` (the default: the cursor line's number, distances
+elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`.
 
 ## Measuring latency (Hyprland)
 

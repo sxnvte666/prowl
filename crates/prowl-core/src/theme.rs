@@ -46,6 +46,8 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("fold", "surface_alt"),
     ("fold_text", "text_muted"),
     ("link", "accent"),
+    ("gutter.number", "text_muted"),
+    ("gutter.number_current", "accent"),
     ("diagnostic.error", "error"),
     ("diagnostic.warn", "warn"),
     ("diagnostic.info", "info"),
@@ -61,6 +63,15 @@ pub enum CursorShape {
     Block,
     Bar,
     Underline,
+}
+
+/// `ui.line_numbers`: relative shows the cursor's line number and every other line's distance
+/// from it in screen rows (a closed fold counts as one, as `j` moves).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineNumbers {
+    Off,
+    Absolute,
+    Relative,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +118,10 @@ pub struct Theme {
     pub diagnostic: [Rgb; 4],
     /// Text that Ctrl+click goes to the definition of, while Ctrl is held.
     pub link: Rgb,
+    /// Line numbers in the gutter, and the cursor line's.
+    pub gutter_number: Rgb,
+    pub gutter_number_current: Rgb,
+    pub line_numbers: LineNumbers,
     pub diagnostic_bg: [Rgb; 4],
     /// Drawn after a closed fold's first line, before its last line when that is short (`{…}`).
     pub fold_ellipsis: String,
@@ -220,6 +235,14 @@ impl Theme {
             fold: color(t, "fold")?,
             fold_text: color(t, "fold_text")?,
             link: color(t, "link")?,
+            gutter_number: color(t, "gutter.number")?,
+            gutter_number_current: color(t, "gutter.number_current")?,
+            line_numbers: match t.get("ui.line_numbers") {
+                Some(Token::Str(s)) if s == "off" => LineNumbers::Off,
+                Some(Token::Str(s)) if s == "absolute" => LineNumbers::Absolute,
+                Some(Token::Str(s)) if s == "relative" => LineNumbers::Relative,
+                _ => return Err("ui.line_numbers: expected \"off\", \"absolute\" or \"relative\"".into()),
+            },
             diagnostic: [color(t, "diagnostic.error")?, color(t, "diagnostic.warn")?, color(t, "diagnostic.info")?, color(t, "diagnostic.hint")?],
             diagnostic_bg: [color(t, "diagnostic.error_bg")?, color(t, "diagnostic.warn_bg")?, color(t, "diagnostic.info_bg")?, color(t, "diagnostic.hint_bg")?],
             fold_ellipsis: match t.get("ui.fold_ellipsis") {

@@ -58,6 +58,9 @@ pub(crate) enum Input {
     Text(String),
 }
 
+/// Key presses as `Editor::key` gets them: the key and the text it types.
+type Keys = Vec<(String, Option<String>)>;
+
 #[derive(Default)]
 pub struct Vim {
     pub mode: Mode,
@@ -85,6 +88,14 @@ pub struct Vim {
     replaced: Vec<(usize, Option<char>)>,
     /// First and last line of the last Visual selection: the `'<` and `'>` marks.
     pub(crate) last_visual: Option<(usize, usize)>,
+    /// `q`: the register being recorded and the key presses so far, as `key` got them.
+    macro_rec: Option<(char, Keys)>,
+    /// shortcut: macros live apart from the yank registers, so `"ap` does not paste one; share them if that is missed.
+    macros: HashMap<char, Keys>,
+    last_macro: Option<char>,
+    macro_depth: usize,
+    /// "recording @a" while recording, for the status line.
+    pub recording: String,
 }
 
 /// New head, the column to keep for vertical moves, and how an operator uses the range.
@@ -195,6 +206,13 @@ impl Editor {
     /// One key press. `text` is what the key types; insert mode and the palette use it.
     pub fn key(&mut self, key: &str, text: Option<&str>) {
         self.lsp.hover = None;
+        // Only typed keys: not those a macro or `.` replays.
+        if self.vim.macro_depth == 0
+            && !self.vim.replaying
+            && let Some((_, keys)) = &mut self.vim.macro_rec
+        {
+            keys.push((key.into(), text.map(Into::into)));
+        }
         if self.search.confirm.is_some() {
             if let Found::Run(cmd) = self.find_command(&["confirm"], key) {
                 self.run(cmd);
@@ -380,6 +398,39 @@ impl Editor {
             }
         }
         self.vim.replaying = false;
+    }
+
+    /// `q` then a register: a-z or 0-9; A-Z appends to a-z.
+    fn start_macro(&mut self, c: char) {
+        if !c.is_ascii_alphanumeric() {
+            return self.message = format!("not a macro register: {c}");
+        }
+        let r = c.to_ascii_lowercase();
+        let keys = if c.is_ascii_uppercase() { self.vim.macros.get(&r).cloned().unwrap_or_default() } else { Vec::new() };
+        self.vim.macro_rec = Some((r, keys));
+        self.vim.recording = format!("recording @{r}");
+    }
+
+    /// `@` then a register (`@` for the last one played), count times.
+    fn play_macro(&mut self, c: char) {
+        let r = if c == '@' { self.vim.last_macro } else { Some(c.to_ascii_lowercase()) };
+        let Some(keys) = r.and_then(|r| self.vim.macros.get(&r)).cloned() else {
+            return self.message = format!("no macro in @{c}");
+        };
+        // A macro that plays itself would never end: nothing here fails the way Vim's motions do.
+        if self.vim.macro_depth >= 100 {
+            return self.message = "macros nested over 100 deep: stopped".into();
+        }
+        let n = self.vim.count.take().unwrap_or(1);
+        self.vim.last_macro = r;
+        self.vim.rec = None; // `.` repeats the macro's last change, not the macro
+        self.vim.macro_depth += 1;
+        for _ in 0..n {
+            for (k, t) in &keys {
+                self.key(k, t.as_deref());
+            }
+        }
+        self.vim.macro_depth -= 1;
     }
 
     /// Count for a motion: its own times the operator's. `explicit` when either was typed.
@@ -965,10 +1016,12 @@ impl Editor {
             "q" if self.views.len() > 1 => self.close_window(),
             "q" | "qa" => quit(self),
             "q!" | "qa!" => self.quit = true,
-            "wq" | "x" => {
+            "w!" => self.save(),
+            "wq" | "x" | "wq!" | "x!" => {
                 self.save();
                 if !self.buf().dirty() {
-                    if self.views.len() > 1 { self.close_window() } else { quit(self) }
+                    // `!`: quit even when other buffers have unsaved changes.
+                    if self.views.len() > 1 { self.close_window() } else if cmd.ends_with('!') { self.quit = true } else { quit(self) }
                 }
             }
             "e" if arg.is_empty() => self.open_palette(PaletteKind::Open),
@@ -1081,6 +1134,15 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             e.operator(Op::Change);
         }),
         ("edit.replace_char", |e| e.vim.want_char = Some(Editor::replace_char)),
+        ("macro.record", |e| match e.vim.macro_rec.take() {
+            Some((r, mut keys)) => {
+                keys.pop(); // the key that stopped it
+                e.vim.macros.insert(r, keys);
+                e.vim.recording.clear();
+            }
+            None => e.vim.want_char = Some(Editor::start_macro),
+        }),
+        ("macro.play", |e| e.vim.want_char = Some(Editor::play_macro)),
         ("edit.join_lines", Editor::join),
         ("edit.toggle_case", Editor::toggle_case),
         ("edit.paste_after", |e| e.paste(false)),
@@ -1404,6 +1466,41 @@ mod tests {
         assert_eq!(text(&e), "  a yZx\nb\n");
         keys(&mut e, "Iq<esc>");
         assert_eq!(text(&e), "  qa yZx\nb\n");
+    }
+
+    #[test]
+    fn macros_record_and_play() {
+        let mut e = ed("a1\na2\na3\na4\na5\n");
+        keys(&mut e, "qaA!<esc>jq");
+        assert_eq!(e.vim.recording, "");
+        assert_eq!(text(&e), "a1!\na2\na3\na4\na5\n");
+        keys(&mut e, "2@a");
+        assert_eq!(text(&e), "a1!\na2!\na3!\na4\na5\n", "a count plays it that many times");
+        keys(&mut e, "@@");
+        assert_eq!(text(&e), "a1!\na2!\na3!\na4!\na5\n");
+        keys(&mut e, ".");
+        assert_eq!(text(&e), "a1!\na2!\na3!\na4!\na5!\n", "`.` repeats the macro's last change");
+        keys(&mut e, "qAxq");
+        assert_eq!(e.vim.macros[&'a'].len(), 5, "A appends");
+        keys(&mut e, "qbq@b");
+        keys(&mut e, "qb@bq@b");
+        assert!(e.message.contains("100"), "a macro playing itself stops");
+    }
+
+    #[test]
+    fn write_quit_bang_ignores_other_buffers() {
+        let dir = std::env::temp_dir().join(format!("prowl-wq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.txt");
+        std::fs::write(&file, "ab\n").unwrap();
+        let mut e = ed("s\n");
+        keys(&mut e, "x"); // the scratch buffer stays unsaved
+        keys(&mut e, &format!(":e {}<cr>x:wq<cr>", file.display()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n");
+        assert!(!e.quit && e.message.contains("unsaved"));
+        keys(&mut e, ":wq!<cr>");
+        assert!(e.quit);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -250,6 +250,8 @@ impl Default for Keymaps {
             ("u", "edit.undo"),
             ("C-r", "edit.redo"),
             (".", "edit.repeat"),
+            ("q", "macro.record"),
+            ("@", "macro.play"),
             ("&", "edit.substitute_repeat"),
             ("z a", "fold.toggle"),
             ("] d", "diagnostic.next"),
@@ -428,7 +430,7 @@ mod tests {
         assert!(matches!(k.lookup(&normal, "g"), Lookup::Prefix));
         assert!(matches!(k.lookup(&normal, "g g"), Lookup::Command("motion.first_line")));
         assert!(matches!(k.lookup(&normal, "C-s"), Lookup::Command("buffer.save")), "falls through to the shared layer");
-        assert!(matches!(k.lookup(&normal, "q"), Lookup::None));
+        assert!(matches!(k.lookup(&normal, "Q"), Lookup::None));
         k.set("text.normal", "  space   f ", Some("buffer.open")).unwrap();
         assert!(matches!(k.lookup(&normal, "space"), Lookup::Prefix));
         assert!(matches!(k.lookup(&normal, "space f"), Lookup::Command("buffer.open")));
