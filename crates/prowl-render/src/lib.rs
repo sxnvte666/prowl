@@ -309,6 +309,18 @@ impl TextRenderer {
         db.with_face_data(id, |data, index| (data.to_vec(), index))
     }
 
+    /// The regular face of the first installed family whose name contains `part` (case ignored),
+    /// for the file icons (`ui.icon_font`, "Nerd Font" by default).
+    pub fn font_file_like(&self, part: &str) -> Option<(Vec<u8>, u32)> {
+        let db = self.shaper.fonts.db();
+        let part = part.to_lowercase();
+        let mut names: Vec<&str> = db.faces().flat_map(|f| f.families.iter().map(|(n, _)| n.as_str())).filter(|n| n.to_lowercase().contains(&part)).collect();
+        names.sort_unstable();
+        // Proportional "Propo" variants have narrow icons; prefer the others.
+        let name = names.iter().find(|n| !n.contains("Propo")).or(names.first())?;
+        self.font_file(name)
+    }
+
     /// Char index under the physical point (x, y) in view `vi` drawn at `r`: the nearest one.
     pub fn hit(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> usize {
         self.locate(editor, vi, r, x, y).0

@@ -7,8 +7,13 @@
 use std::collections::HashMap;
 
 /// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
-/// while the completion menu is open), then the palette buffer type and the `:s///c` confirm prompt.
-pub const LAYERS: [&str; 9] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "confirm"];
+/// while the completion menu is open), then the palette buffer type (`picker` first for pickers
+/// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
+/// `files.search` while its search is typed) and context menus.
+pub const LAYERS: [&str; 13] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+
+/// A key hint: the keys as shown, what they do, and the command a click on it runs.
+pub type Hint = (String, &'static str, &'static str);
 
 pub struct Keymaps(pub(crate) HashMap<&'static str, HashMap<String, String>>);
 
@@ -47,6 +52,45 @@ impl Keymaps {
             None => map.remove(&keys),
         };
         Ok(())
+    }
+
+    /// The key that runs `cmd` in the first of `chain`'s layers that binds it, as a key hint shows
+    /// it (`j`, `↓`, `Esc`, `Ctrl+D`): a single key before a sequence, a typed char before a named key.
+    pub fn hint_for(&self, chain: &[&str], cmd: &str) -> Option<String> {
+        let map = chain.iter().filter_map(|l| self.0.get(*l)).find(|m| m.values().any(|c| c == cmd))?;
+        let class = |k: &str| match k {
+            _ if k.chars().count() == 1 => 0,
+            "up" | "down" | "left" | "right" => 1,
+            _ if k.len() > 2 && k.as_bytes()[1] == b'-' && k[2..].chars().count() == 1 => 2,
+            _ => 3,
+        };
+        let rank = |k: &str| (k.contains(' '), class(k), k.to_string());
+        let key = map.iter().filter(|(_, c)| *c == cmd).map(|(k, _)| k.as_str()).min_by_key(|k| rank(k))?;
+        Some(
+            key.split(' ')
+                .map(|k| {
+                    let (mods, name) = [("C-", "Ctrl+"), ("A-", "Alt+"), ("S-", "Shift+")].iter().fold((String::new(), k), |(m, k), (p, w)| match k.strip_prefix(p) {
+                        Some(rest) => (m + w, rest),
+                        None => (m, k),
+                    });
+                    let name = match name {
+                        "escape" => "Esc".into(),
+                        "enter" => "Enter".into(),
+                        "tab" => "Tab".into(),
+                        "space" => "Space".into(),
+                        "backspace" => "⌫".into(),
+                        "down" => "↓".into(),
+                        "up" => "↑".into(),
+                        "left" => "←".into(),
+                        "right" => "→".into(),
+                        n if !mods.is_empty() && n.chars().count() == 1 => n.to_uppercase(),
+                        n => n.to_string(),
+                    };
+                    mods + &name
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 
     pub fn commands(&self) -> impl Iterator<Item = &str> {
@@ -216,6 +260,14 @@ impl Default for Keymaps {
             ("g r n", "lsp.rename"),
             ("g r a", "lsp.code_action"),
             ("K", "lsp.hover"),
+            ("g r r", "lsp.references"),
+            ("space e", "diagnostic.list"),
+            ("space f f", "find.files"),
+            ("space f g", "find.grep"),
+            ("space f o", "find.recent"),
+            ("space b l", "buffer.list"),
+            ("space .", "files.open_here"),
+            ("space c w", "files.open_cwd"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),
             ("z R", "fold.open_all"),
@@ -296,6 +348,63 @@ impl Default for Keymaps {
             ("backspace", "palette.backspace"),
             ("S-backspace", "palette.backspace"),
         ]);
+        bind("picker", &[
+            ("j", "palette.next"),
+            ("k", "palette.prev"),
+            ("e", "picker.only_errors"),
+            ("w", "picker.only_warnings"),
+            ("i", "picker.only_info"),
+            ("h", "picker.only_hints"),
+            ("tab", "picker.scope"),
+            ("a", "picker.quick_fix"),
+        ]);
+        bind("files", &[
+            ("j", "files.down"),
+            ("down", "files.down"),
+            ("k", "files.up"),
+            ("up", "files.up"),
+            ("h", "files.parent"),
+            ("left", "files.parent"),
+            ("backspace", "files.parent"),
+            ("l", "files.enter"),
+            ("right", "files.enter"),
+            ("enter", "files.enter"),
+            ("C-d", "files.page_down"),
+            ("pagedown", "files.page_down"),
+            ("C-u", "files.page_up"),
+            ("pageup", "files.page_up"),
+            ("g", "files.top"),
+            ("G", "files.bottom"),
+            (".", "files.toggle_hidden"),
+            ("space", "files.mark"),
+            ("/", "files.search"),
+            ("a", "files.new"),
+            ("r", "files.rename"),
+            ("d", "files.trash"),
+            ("D", "files.delete"),
+            ("y", "files.copy"),
+            ("x", "files.cut"),
+            ("p", "files.paste"),
+            ("escape", "files.close"),
+            ("q", "files.close"),
+            ("C-p", "palette.open"),
+            ("C-q", "editor.quit"),
+        ]);
+        bind("files.search", &[
+            ("escape", "files.search_cancel"),
+            ("enter", "files.search_done"),
+            ("backspace", "files.search_backspace"),
+            ("down", "files.down"),
+            ("up", "files.up"),
+        ]);
+        bind("menu", &[
+            ("j", "menu.next"),
+            ("down", "menu.next"),
+            ("k", "menu.prev"),
+            ("up", "menu.prev"),
+            ("enter", "menu.accept"),
+            ("escape", "menu.close"),
+        ]);
         bind("confirm", &[
             ("y", "substitute.yes"),
             ("n", "substitute.no"),
@@ -323,6 +432,10 @@ mod tests {
         k.set("text.normal", "  space   f ", Some("buffer.open")).unwrap();
         assert!(matches!(k.lookup(&normal, "space"), Lookup::Prefix));
         assert!(matches!(k.lookup(&normal, "space f"), Lookup::Command("buffer.open")));
+        assert_eq!(k.hint_for(&["picker", "palette"], "palette.next").as_deref(), Some("j"));
+        assert_eq!(k.hint_for(&["palette"], "palette.next").as_deref(), Some("↓"));
+        assert_eq!(k.hint_for(&["files"], "files.page_down").as_deref(), Some("Ctrl+D"));
+        assert_eq!(k.hint_for(&["files"], "nope"), None);
         k.set("text.normal", "x", None).unwrap();
         assert!(matches!(k.lookup(&normal, "x"), Lookup::None));
         assert!(k.set("nope", "x", Some("a")).is_err());

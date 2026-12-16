@@ -60,7 +60,7 @@ The editor is built from **buffers**, and a buffer has a type. Each type has its
 | Text/code | **modal** (Normal/Insert/Visual/Command, motions, operators, text objects, registers, macros, regex) | M2 |
 | Palette / minibuffer / search | ordinary shortcuts (Ctrl+P etc.), no modes | M2 |
 | Image | ordinary shortcuts, GPU render (no terminal protocols) | later |
-| File manager | ordinary shortcuts, yazi/dirvish style (columns + preview) | later |
+| File manager | ordinary shortcuts, yazi style (columns + preview) | M5 |
 | Terminal | ordinary shortcuts, separate PTY process | later |
 | Git | hybrid of lazygit and magit (see 3.4) | later |
 | Build | ordinary shortcuts: Meson or CMake; configure, build, test, run, clean on single keys; targets, options and tests listed; output where `n`/`p` step through problems and Enter or a click on a path jumps to the source (design artboard "Build") | later (M6) |
@@ -129,7 +129,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 - **M2, modality and palette:** Normal/Insert/Visual/Command modes, motions and operators, basic text objects, registers and `.` repeat, command palette, keymap layers per buffer type, key configuration in Lua, a shipped light theme and `theme.set` (decision 0003), regex search and `:s` with a Vim-syntax layer (decision 0004).
 - **M3, tree-sitter:** highlighting, folding, text objects, indentation, autopairs (insert and skip over closing pairs, language-aware).
 - **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save, and the same through the mouse: hover by resting the pointer, Ctrl+click to the definition (decision 0006). Semantic tokens are left for later. References and the diagnostics list need the M5 picker.
-- **M5, search and files:** grep, fuzzy file finder, file manager with preview. All lists use one picker styled after the design's Diagnostics ("Problems") artboard: header with filter chips and counts and a Buffer/Project switch, rows of icon, text, file and line:col, a strip under the list (quick fix, or a preview of the code around the match), key hints at the bottom. The diagnostics list opens with `SPC e`. Carried over from M4: references (`grr`, and Ctrl+click on a declaration), choosing between several definitions, error/warning counts in the status bar.
+- **M5, search and files:** grep, fuzzy file finder, file manager with preview. All lists use one picker styled after the design's Diagnostics ("Problems") artboard: header with filter chips and counts and a Buffer/Project switch, rows of icon, text, file and line:col, a strip under the list (quick fix, or a preview of the code around the match), key hints at the bottom. The diagnostics list opens with `SPC e`. Carried over from M4: references (`grr`, and Ctrl+click on a declaration), choosing between several definitions, error/warning counts in the status bar. Done (decision 0007): also file operations in the file manager, Nerd Font file icons, syntax colors in previews, and every overlay animated.
 - **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, macros, Claude Code integration, dashboard, build buffer.
 
 ## 6. Rules for Claude Code

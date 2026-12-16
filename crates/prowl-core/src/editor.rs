@@ -82,9 +82,22 @@ pub struct Editor {
     pub vim: Vim,
     /// The open palette, which takes all keys while it is open.
     pub palette: Option<Palette>,
+    /// The palette just closed, kept while the UI fades it out (the app drops it then).
+    pub closing: Option<Palette>,
+    /// The open file manager, which takes the keys while it is open (under a palette), and a
+    /// closed one kept while the UI fades it out.
+    pub files: Option<crate::fm::FileManager>,
+    pub files_closing: Option<crate::fm::FileManager>,
+    /// The file manager's `y`/`x`: what `p` copies (false) or moves (true).
+    pub file_clip: Option<(Vec<std::path::PathBuf>, bool)>,
+    /// An open context menu, which takes the keys, and a closed one fading out.
+    pub menu: Option<crate::fm::Menu>,
+    pub menu_closing: Option<crate::fm::Menu>,
     pub search: Search,
     pub languages: Languages,
     pub lsp: crate::lsp::Lsp,
+    /// Where the recent files list is kept, set by the app (None: not kept).
+    pub recent_file: Option<std::path::PathBuf>,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -156,6 +169,8 @@ impl Registry {
         crate::search::commands(&mut m);
         crate::fold::commands(&mut m);
         crate::lsp::commands(&mut m);
+        crate::find::commands(&mut m);
+        crate::fm::commands(&mut m);
         Self(m)
     }
 }
@@ -180,9 +195,16 @@ impl Editor {
             keymaps: Keymaps::default(),
             vim: Vim::default(),
             palette: None,
+            closing: None,
+            files: None,
+            files_closing: None,
+            file_clip: None,
+            menu: None,
+            menu_closing: None,
             search: Search::default(),
             languages: Languages::default(),
             lsp: Default::default(),
+            recent_file: None,
             armed: None,
             was_armed: None,
         }
@@ -296,7 +318,7 @@ impl Editor {
     }
 
     /// Asks once; returns true when `name` was the command armed by the previous run.
-    fn confirm(&mut self, name: &'static str, msg: String) -> bool {
+    pub(crate) fn confirm(&mut self, name: &'static str, msg: String) -> bool {
         if self.was_armed == Some(name) {
             return true;
         }

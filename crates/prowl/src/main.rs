@@ -29,7 +29,7 @@ use prowl_core::{
     theme::{Theme, Tokens},
 };
 use prowl_render::TextRenderer;
-use prowl_ui::{Popups, Status, StatusBar, winit};
+use prowl_ui::{Overlays, Popups, Status, StatusBar, winit};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
@@ -166,7 +166,7 @@ enum Wake {
     Files,
     /// The grammar build has news.
     Grammars,
-    /// A language server sent something.
+    /// A language server or the picker's `rg` sent something.
     Lsp,
 }
 
@@ -233,14 +233,14 @@ struct State {
     config: wgpu::SurfaceConfiguration,
     window: Arc<Window>,
     /// The (code, UI) font families the chrome was given.
-    fonts: (String, String),
+    fonts: (String, String, String),
 }
 
 /// Gives the chrome the theme's fonts when they changed.
 fn apply_fonts(st: &mut State, theme: &Theme) {
-    let families = (theme.font_family.clone(), theme.ui_font_family.clone());
+    let families = (theme.font_family.clone(), theme.ui_font_family.clone(), theme.icon_font.clone());
     if st.fonts != families {
-        st.status.set_fonts(st.renderer.font_file(&families.0), st.renderer.font_file(&families.1));
+        st.status.set_fonts(st.renderer.font_file(&families.0), st.renderer.font_file(&families.1), st.renderer.font_file_like(&families.2));
         st.fonts = families;
     }
 }
@@ -353,7 +353,7 @@ impl App {
         let (x, y) = self.pointer;
         let (vi, r) = self.pane_at(x, y)?;
         let st = self.st.as_mut()?;
-        if st.status.over_hover(x, y) {
+        if st.status.over_hover(x, y) || st.status.over_overlay(x, y) {
             return None;
         }
         st.renderer.hit_text(&st.editor, vi, r, x, y).map(|c| (st.editor.views[vi].buf, c))
@@ -422,6 +422,10 @@ impl ApplicationHandler<Wake> for App {
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.languages.dir = config_dir();
+        editor.recent_file = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"))).map(|d| d.join("prowl/recent"));
+        for p in self.files.iter().filter(|p| p.exists()) {
+            editor.remember(p);
+        }
         let proxy = self.proxy.clone();
         editor.lsp.wake = Some(Arc::new(move || {
             let _ = proxy.send_event(Wake::Lsp);
@@ -464,7 +468,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() {
                     st.window.request_redraw();
                 }
             }
@@ -553,6 +557,15 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = (position.x as f32, position.y as f32);
+                // The menu item under the pointer is the selected one.
+                if let Some(m) = &mut st.editor.menu
+                    && let (Some(i), _) = st.status.menu_item(self.pointer.0, self.pointer.1)
+                    && i < m.items.len()
+                    && i != m.selected
+                {
+                    m.selected = i;
+                    st.window.request_redraw();
+                }
                 if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
                     let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
                     st.editor.click(vi, at, true);
@@ -572,6 +585,64 @@ impl ApplicationHandler<Wake> for App {
                 self.hover_due = None;
                 if pressed && st.status.over_hover(x, y) {
                     return; // the card is not text: the cursor under it stays
+                }
+                if self.keylog && pressed {
+                    eprintln!("click ({x}, {y}) menu={:?} button={:?} palette_row={:?} files={:?} overlay={}", st.status.menu_item(x, y), st.status.button_at(x, y), st.status.palette_row(x, y), st.status.files_hit(x, y), st.status.over_overlay(x, y));
+                }
+                // An open menu takes the click: an item runs, anywhere else closes it.
+                if pressed && let Some(m) = &mut st.editor.menu {
+                    let (item, on) = st.status.menu_item(x, y);
+                    let cmd = match item.filter(|i| *i < m.items.len()) {
+                        Some(i) => {
+                            m.selected = i;
+                            Some("menu.accept")
+                        }
+                        None if !on => Some("menu.close"),
+                        None => None,
+                    };
+                    if let Some(c) = cmd.and_then(|c| st.editor.registry.get(c)) {
+                        st.editor.run(c);
+                    }
+                    st.window.request_redraw();
+                    return;
+                }
+                // Key hints, filter chips and the Buffer/Project switch run their command.
+                if pressed && let Some(c) = st.status.button_at(x, y).and_then(|c| st.editor.registry.get(c)) {
+                    st.editor.run(c);
+                    st.window.request_redraw();
+                    return;
+                }
+                // A palette row opens it; the file manager selects or opens what was clicked.
+                if pressed && let Some(i) = st.status.palette_row(x, y) {
+                    if let Some(p) = st.editor.palette.as_mut().filter(|p| i < p.matches.len()) {
+                        p.selected = i;
+                        if let Some(cmd) = st.editor.registry.get("palette.accept") {
+                            st.editor.run(cmd);
+                        }
+                    }
+                    st.window.request_redraw();
+                    return;
+                }
+                if pressed && let Some((col, row)) = st.status.files_hit(x, y) {
+                    st.editor.files_click(col, row);
+                    st.window.request_redraw();
+                    return;
+                }
+                if pressed && st.status.over_overlay(x, y) {
+                    return;
+                }
+                // A click outside an open palette or file manager closes it (and does nothing else).
+                if pressed && (st.editor.palette.is_some() || st.editor.files.is_some()) {
+                    match st.editor.palette.is_some() {
+                        true => {
+                            if let Some(c) = st.editor.registry.get("palette.close") {
+                                st.editor.run(c);
+                            }
+                        }
+                        false => st.editor.files_closing = st.editor.files.take(),
+                    }
+                    st.window.request_redraw();
+                    return;
                 }
                 if pressed && let Some(i) = st.status.menu_row(x, y) {
                     if let Some(c) = &mut st.editor.lsp.completion {
@@ -597,6 +668,18 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 }
             }
+            // Right click: the file manager's context menu, at the entry under the pointer.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                let (x, y) = self.pointer;
+                st.editor.menu_closing = st.editor.menu.take();
+                if let Some((col, row)) = st.status.files_hit(x, y) {
+                    if let (1, Some(i)) = (col, row) {
+                        st.editor.files_select(i);
+                    }
+                    st.editor.files_menu(x, y);
+                }
+                st.window.request_redraw();
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0 * st.renderer.line_h,
@@ -604,6 +687,22 @@ impl ApplicationHandler<Wake> for App {
                 };
                 if st.status.scroll_hover(self.pointer.0, self.pointer.1, dy) {
                     st.window.request_redraw();
+                    return;
+                }
+                // The wheel over a palette or the file manager moves its selection.
+                if st.status.over_overlay(self.pointer.0, self.pointer.1) {
+                    let down = dy < 0.0;
+                    let cmd = match (st.editor.palette.is_some(), down) {
+                        (true, true) => "palette.next",
+                        (true, false) => "palette.prev",
+                        (false, true) => "files.down",
+                        (false, false) => "files.up",
+                    };
+                    // shortcut: one row per wheel event; scale by the delta if touchpads feel slow.
+                    if dy != 0.0 && let Some(c) = st.editor.registry.get(cmd) {
+                        st.editor.run(c);
+                        st.window.request_redraw();
+                    }
                     return;
                 }
                 if let Some((vi, _)) = self.pane_at(self.pointer.0, self.pointer.1) {
@@ -645,6 +744,7 @@ impl ApplicationHandler<Wake> for App {
                 st.editor.layout.rects(area, (self.theme.border_width * scale).round(), &mut self.panes);
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
 
+                st.editor.prepare_overlays();
                 let (line, col) = line_col(&st.editor.buf().rope, st.editor.view().sel.head);
                 self.position.clear();
                 use std::fmt::Write;
@@ -659,9 +759,21 @@ impl ApplicationHandler<Wake> for App {
                     "REPLACE" => self.theme.mode_replace,
                     _ => self.theme.mode_normal,
                 };
+                let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, position: &self.position };
-                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, st.editor.palette.as_ref(), &popups, dt);
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, position: &self.position, errors, warnings };
+                let e = &st.editor;
+                let overlays = Overlays { palette: e.palette.as_ref(), closing: e.closing.as_ref(), files: e.files.as_ref(), files_closing: e.files_closing.as_ref(), menu: e.menu.as_ref(), menu_closing: e.menu_closing.as_ref() };
+                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, dt);
+                if st.editor.palette.is_some() || !st.status.palette_visible() {
+                    st.editor.closing = None; // faded out, or another palette took its place
+                }
+                if st.editor.files.is_some() || !st.status.files_visible() {
+                    st.editor.files_closing = None;
+                }
+                if st.editor.menu.is_some() || !st.status.menu_visible() {
+                    st.editor.menu_closing = None;
+                }
 
                 st.window.pre_present_notify();
                 st.queue.present(frame);

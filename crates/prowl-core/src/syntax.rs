@@ -326,6 +326,86 @@ impl Syntax {
     }
 }
 
+/// One line's text as runs: (byte start, byte end, highlight capture index or none).
+pub type Runs = Vec<(usize, usize, Option<u32>)>;
+
+/// A highlighted snippet (a preview): its language, for the capture names, and each line's runs.
+#[derive(Clone)]
+pub struct Highlighted {
+    pub lang: Arc<Lang>,
+    pub lines: Vec<Runs>,
+}
+
+/// Files up to this size are parsed whole for a preview, so its colors match the text view;
+/// bigger ones have just the previewed lines parsed.
+const PREVIEW_PARSE_MAX: u64 = 256 * 1024;
+
+/// Highlights lines `first..first + n` of `rope` with its `tree` (an open buffer's, or a file
+/// parsed for a preview): the same colors the text view gives them.
+pub fn highlight_rope(lang: Arc<Lang>, tree: &Tree, rope: &Rope, first: usize, n: usize) -> Highlighted {
+    let last = (first + n).min(rope.len_lines());
+    let first = first.min(last);
+    let (sb, eb) = (rope.line_to_byte(first), rope.line_to_byte(last));
+    // Per byte: the capture index colouring it; later patterns win, as in the text view.
+    let mut by_byte: Vec<Option<u32>> = vec![None; eb - sb];
+    let mut qc = QueryCursor::new();
+    qc.set_byte_range(sb..eb);
+    let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
+    let mut caps = qc.captures(&lang.highlights, tree.root_node(), text);
+    while let Some((m, i)) = caps.next() {
+        let c = m.captures()[*i];
+        let r = c.node.byte_range();
+        let (s, e) = (r.start.max(sb), r.end.min(eb));
+        if s < e {
+            by_byte[s - sb..e - sb].fill(Some(c.index));
+        }
+    }
+    let lines = (first..last)
+        .map(|l| {
+            let ls = rope.line_to_byte(l) - sb;
+            let line = rope.line(l);
+            // Line breaks are one byte per char (\n, \r).
+            let len = line.len_bytes() - (line.len_chars() - crate::motion::line_len(rope, l));
+            let mut runs: Runs = Vec::new();
+            for (b, cap) in by_byte[ls..ls + len].iter().enumerate() {
+                match runs.last_mut() {
+                    Some(r) if r.2 == *cap => r.1 = b + 1,
+                    _ => runs.push((b, b + 1, *cap)),
+                }
+            }
+            runs
+        })
+        .collect();
+    Highlighted { lang, lines }
+}
+
+fn parse_str(lang: &Lang, text: &str) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&lang.language).ok()?;
+    parser.parse(text, None)
+}
+
+/// Highlights `lines` parsed on their own (a preview of a big file): a snippet cut from the
+/// middle of a file may parse a little wrong at its edges.
+pub fn highlight_lines(lang: Arc<Lang>, lines: &[String]) -> Highlighted {
+    let text = lines.join("\n");
+    match parse_str(&lang, &text) {
+        Some(tree) => highlight_rope(lang, &tree, &Rope::from_str(&text), 0, lines.len()),
+        None => Highlighted { lang, lines: Vec::new() },
+    }
+}
+
+/// Lines `first..first + n` of the file at `path`, parsed whole when it is small enough
+/// (`PREVIEW_PARSE_MAX`); None for a bigger or unreadable file.
+pub fn highlight_file(lang: Arc<Lang>, path: &Path, first: usize, n: usize) -> Option<Highlighted> {
+    if fs::metadata(path).ok()?.len() > PREVIEW_PARSE_MAX {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let tree = parse_str(&lang, &text)?;
+    Some(highlight_rope(lang, &tree, &Rope::from_str(&text), first, n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +432,27 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// Needs the built rust grammar; skipped when it is not built.
+    #[test]
+    fn highlights_a_snippet_by_line() {
+        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
+        let mut l = Languages { dir, ..Default::default() };
+        let Some(Ok(lang)) = l.for_path(Path::new("a.rs")) else { return eprintln!("rust grammar not built, skipped") };
+        let h = highlight_lines(lang.clone(), &["fn f() {".into(), "    1".into(), "}".into()]);
+        let name = |line: usize, byte: usize| h.lines[line].iter().find(|r| r.0 <= byte && byte < r.1).and_then(|r| r.2).map(|i| h.lang.highlights.capture_names()[i as usize]);
+        assert_eq!(name(0, 0), Some("keyword"));
+        assert!(name(1, 4).is_some_and(|n| n.starts_with("constant") || n.starts_with("number")), "{:?}", name(1, 4));
+        assert_eq!(h.lines[1].first().map(|r| (r.0, r.1)), Some((0, 4)), "runs cover the line from its start");
+        assert_eq!(h.lines[2].last().map(|r| r.1), Some(1));
+        // A string opened above the previewed lines colors them as string, as the text view does.
+        let rope = Rope::from_str("let s = \"a\nb\nc\";\n");
+        let mut s = Syntax::new(lang).unwrap();
+        s.parse(&rope);
+        let h = highlight_rope(s.lang.clone(), s.tree.as_ref().unwrap(), &rope, 1, 1);
+        assert_eq!(h.lines.len(), 1);
+        assert_eq!(h.lines[0].iter().map(|r| r.2.map(|i| h.lang.highlights.capture_names()[i as usize])).collect::<Vec<_>>(), [Some("string")]);
     }
 
     /// Needs the built rust grammar; skipped when it is not built.

@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M4 done (LSP: diagnostics, completion, go to definition, hover, rename, code actions, format on save, mouse hover and Ctrl+click). Next: M5 (search and files).
+Status: M5 done (search and files: one picker for diagnostics, references, files, grep, recent files and buffers; a yazi-style file manager). Next: M6. Grep and the file finder need `rg`; the file manager's trash needs `gio`.
 
 ## Build and run
 
@@ -41,7 +41,9 @@ Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `:` command line |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
 | Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
-| LSP (Normal) | `K` hover, `gd` definition, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic |
+| LSP (Normal) | `K` hover, `gd` definition (at a declaration: its references), `grr` references, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic; several results open a picker |
+| Pickers (Normal) | `SPC e` diagnostics, `SPC f f` files, `SPC f g` grep (needs `rg`), `SPC f o` recent files, `SPC b l` buffers. In the diagnostics and references lists: `j k` move, `e w i h` show only errors/warnings/info/hints (again: all), `Tab` buffer/project, `a` quick fix (code actions at it), Enter jump, Esc close; the others filter as you type (grep searches as you type). Mouse: click a row to open it, the filter chips, the Buffer/Project switch or a key hint to run it; the wheel moves; a click outside closes. `PROWL_KEYLOG=1` also logs what each click hit |
+| File manager | `SPC .` at the current file, `SPC c w` in the working directory: parent, current and preview columns; `j k` move, `h` parent, `l`/Enter open, `g G` top/bottom, Ctrl+D/U page, `.` dotfiles, `/` search (narrows the list as you type; Enter keeps it, Esc clears it), Space marks (several entries: `y x d` act on the marked ones), `a` new (`name/` a folder), `r` rename, `d d` trash (gio), `D D` delete for good (no trash), `y`/`x` then `p` copy/move here, Esc or `q` close; mouse: click selects (again: opens), right click opens a menu of these actions, wheel moves, a click outside closes; Nerd Font icons from the first installed font matching `ui.icon_font`; layer `files` |
 | Completion (Insert) | opens as you type a word or after `.`/`::`; Down/Up or Ctrl+N/P select, Tab, Enter or Ctrl+Y accept, Ctrl+E close, Ctrl+Space open; layer `completion` |
 | Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp buffers, Ctrl+W close buffer, Alt+V/Alt+S split, Alt+Q close window, Ctrl+Tab focus, F5 reload config and theme, Ctrl+Q quit |
 
@@ -90,7 +92,8 @@ prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passe
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
 (after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`,
-`completion` (Insert mode while the completion menu is open), `palette`.
+`completion` (Insert mode while the completion menu is open), `palette`, `picker` (before
+`palette` in pickers that take no typing: diagnostics, references), `files` (the file manager).
 Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
 
 ## Theme

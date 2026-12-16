@@ -27,7 +27,18 @@ return {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent", doc = "#B9B6C6" },
+  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent", doc = "#B9B6C6",
+    -- picker: selected row bar, filter chips, preview strip, key caps in the hints
+    accent = "accent", chip = "#23222B", strip = "#1F1E27", key = "line" },
+  files = { dir = "info" }, -- directory names in the file manager
+  -- Nerd Font file icons (file manager, file pickers), by kind; a kind left out is drawn in `text`
+  icon = {
+    dir = "files.dir", rust = "accent", c = "info", cpp = "info", python = "warn", lua = "info",
+    javascript = "warn", typescript = "info", json = "warn", config = "text_muted", markdown = "text",
+    shell = "ok", nix = "info", qml = "ok", go = "info", html = "error", css = "info", scheme = "error",
+    image = "syntax.keyword", pdf = "error", archive = "warn", text = "text_muted", binary = "text_muted",
+    build = "text_muted", lock = "text_muted", git = "error", file = "text_muted",
+  },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",
   link = "accent", -- Ctrl held over something Ctrl+click can go to
@@ -51,7 +62,9 @@ return {
   ui = {
     font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
     cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
-    popup_width = 640, popup_rows = 12, row_height = 26,
+    popup_width = 640, popup_rows = 12, row_height = 26, preview_rows = 5,
+    files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
+    icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
   },
   anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140 },

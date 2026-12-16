@@ -36,6 +36,11 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("popup.doc", "popup.text"),
     ("popup.selected", "selection"),
     ("popup.match", "accent"),
+    ("popup.accent", "accent"),
+    ("popup.chip", "surface_alt"),
+    ("popup.strip", "surface_alt"),
+    ("popup.key", "line"),
+    ("files.dir", "info"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
     ("fold", "surface_alt"),
@@ -84,6 +89,14 @@ pub struct Theme {
     pub popup_doc: Rgb,
     pub popup_selected: Rgb,
     pub popup_match: Rgb,
+    /// Picker: the selected row's bar and active chip's underline, inactive filter chips, the
+    /// preview strip under the list, and key caps in the hints.
+    pub popup_accent: Rgb,
+    pub popup_chip: Rgb,
+    pub popup_strip: Rgb,
+    pub popup_key: Rgb,
+    /// Directory names in the file manager.
+    pub files_dir: Rgb,
     /// Background of search matches, and of the one under the cursor.
     pub search_match: Rgb,
     pub search_current: Rgb,
@@ -103,6 +116,9 @@ pub struct Theme {
     pub font_family: String,
     /// Font of the chrome (status line, palette, popups); code in popups uses `font_family`.
     pub ui_font_family: String,
+    /// Part of the name of the font with the file icons (a Nerd Font): the first installed
+    /// family containing it backs the chrome's fonts up.
+    pub icon_font: String,
     /// Logical pixels.
     pub font_size: f32,
     pub line_height: f32,
@@ -113,12 +129,18 @@ pub struct Theme {
     pub cursor_width: f32,
     pub popup_width: f32,
     pub popup_rows: f32,
+    /// Lines of code in the picker's preview strip.
+    pub preview_rows: f32,
+    /// The file manager's column widths, in parts: parent, current, preview.
+    pub files_columns: [f32; 3],
     pub row_height: f32,
     pub radius: f32,
     pub cursor_anim_ms: f32,
     /// Fade of the hover card, in and out.
     pub popup_anim_ms: f32,
     pub scroll_anim_ms: f32,
+    /// `icon.*` tokens: file icon colors by the name `fm::icon` gives (`rust`, `cpp`, `dir`).
+    pub icons: HashMap<String, Rgb>,
     /// `syntax.*` tokens by capture name (`keyword`, `function.method`); see `syntax_color`.
     pub syntax: HashMap<String, Rgb>,
 }
@@ -188,6 +210,11 @@ impl Theme {
             popup_doc: color(t, "popup.doc")?,
             popup_selected: color(t, "popup.selected")?,
             popup_match: color(t, "popup.match")?,
+            popup_accent: color(t, "popup.accent")?,
+            popup_chip: color(t, "popup.chip")?,
+            popup_strip: color(t, "popup.strip")?,
+            popup_key: color(t, "popup.key")?,
+            files_dir: color(t, "files.dir")?,
             search_match: color(t, "search.match")?,
             search_current: color(t, "search.current")?,
             fold: color(t, "fold")?,
@@ -210,6 +237,10 @@ impl Theme {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("ui.font_family: expected a string".into()),
             },
+            icon_font: match t.get("ui.icon_font") {
+                Some(Token::Str(s)) => s.clone(),
+                _ => return Err("ui.icon_font: expected a string".into()),
+            },
             font_size: num(t, "font.size")?,
             line_height: num(t, "font.line_height")?,
             ui_font_size: num(t, "ui.font_size")?,
@@ -219,11 +250,14 @@ impl Theme {
             cursor_width: num(t, "ui.cursor_width")?,
             popup_width: num(t, "ui.popup_width")?,
             popup_rows: num(t, "ui.popup_rows")?,
+            preview_rows: num(t, "ui.preview_rows")?,
+            files_columns: [num(t, "ui.files_parent")?, num(t, "ui.files_current")?, num(t, "ui.files_preview")?],
             row_height: num(t, "ui.row_height")?,
             radius: num(t, "ui.radius")?,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
             popup_anim_ms: num(t, "anim.popup_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,
+            icons: t.keys().filter_map(|k| Some((k.strip_prefix("icon.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
             syntax: t.keys().filter_map(|k| Some((k.strip_prefix("syntax.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
         })
     }

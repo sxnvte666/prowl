@@ -20,7 +20,7 @@ use crate::{
     buffer::{Buffer, Group, Sel},
     editor::Editor,
     motion::line_len,
-    palette::{Kind as PaletteKind, Palette},
+    palette::{Kind as PaletteKind, Loc, Palette},
 };
 
 /// A language server: command, arguments, (file extension, LSP language id), project root
@@ -185,6 +185,7 @@ enum Pending {
     Completion { buf: usize },
     /// Go to definition, implementation or type definition: what it was, for "no ..." messages.
     Jump(&'static str),
+    References,
     /// Ctrl held over char `at` of buffer `buf`: is there a definition to click through to?
     Link { buf: usize, at: usize, seq: u64 },
     /// Hover at char `at` of buffer `buf`; `seq` drops answers that a newer hover replaced.
@@ -237,6 +238,8 @@ pub struct Lsp {
     link_seq: u64,
     /// The code actions the palette offers, by item index.
     actions: Vec<(usize, lt::CodeActionOrCommand)>,
+    /// Diagnostics of files that are not open, as picker rows (message, location), by path.
+    pub files: HashMap<PathBuf, Vec<(String, Loc)>>,
 }
 
 /// `file://` URI of an absolute path, percent-encoding everything but unreserved chars and `/`.
@@ -273,7 +276,7 @@ pub fn uri_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-fn abs(path: &Path) -> PathBuf {
+pub(crate) fn abs(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or(path.to_path_buf())
 }
 
@@ -802,26 +805,30 @@ impl Editor {
             Pending::Jump(what) => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result) else { return self.message = format!("no {what} found") };
                 let locs = targets(resp);
-                let Some((path, range)) = locs.first() else { return self.message = format!("no {what} found") };
-                let (path, pos) = (path.clone(), range.start);
+                if locs.is_empty() {
+                    return self.message = format!("no {what} found");
+                }
                 let (buf, at) = (self.view().buf, self.view().sel.head);
                 if self.only_here(&locs, buf, at, utf16) {
-                    // VS Code, Zed and JetBrains show the references here; Prowl gets that list in M5.
-                    return self.message = format!("this is the {what}");
+                    // At a declaration, as in VS Code, Zed and JetBrains: its references.
+                    return self.references();
                 }
-                // shortcut: several results jump to the first; list them when references get a picker (M5).
-                let n = locs.len();
-                if abs(self.buf().path.as_deref().unwrap_or(Path::new(""))) != path {
-                    self.open_path(&path.to_string_lossy());
+                let title = match what {
+                    "definition" => "Definitions",
+                    "implementation" => "Implementations",
+                    _ => "Type definitions",
+                };
+                let places = self.places(&locs, utf16);
+                self.show_locations(title, places);
+            }
+            Pending::References => {
+                let refs: Vec<lt::Location> = serde_json::from_value::<Option<_>>(result).ok().flatten().unwrap_or_default();
+                let locs: Vec<_> = refs.into_iter().filter_map(|l| Some((uri_path(l.uri.as_str())?, l.range))).collect();
+                if locs.is_empty() {
+                    return self.message = "no references found".into();
                 }
-                if self.buf().path.as_deref().is_some_and(|p| abs(p) == path) {
-                    let c = to_char(&self.buf().rope, pos, utf16);
-                    self.set_sel(Sel::at(c));
-                    self.clamp_cursor();
-                    if n > 1 {
-                        self.message = format!("{what} 1 of {n}");
-                    }
-                }
+                let places = self.places(&locs, utf16);
+                self.show_locations("References", places);
             }
             Pending::Link { buf, at, seq } => {
                 let Some(resp) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result).ok().flatten() else { return };
@@ -893,7 +900,24 @@ impl Editor {
                 let Ok(p) = serde_json::from_value::<lt::PublishDiagnosticsParams>(v["params"].take()) else { return };
                 let Some(path) = uri_path(p.uri.as_str()) else { return };
                 let utf16 = c.utf16;
-                let Some(b) = self.buffers.iter_mut().find(|b| b.lsp.as_ref().is_some_and(|d| d.client == ci) && b.path.as_deref().is_some_and(|bp| abs(bp) == path)) else { return };
+                let severity = |d: &lt::Diagnostic| match d.severity {
+                    Some(lt::DiagnosticSeverity::WARNING) => 2,
+                    Some(lt::DiagnosticSeverity::INFORMATION) => 3,
+                    Some(lt::DiagnosticSeverity::HINT) => 4,
+                    _ => 1,
+                };
+                let Some(b) = self.buffers.iter_mut().find(|b| b.lsp.as_ref().is_some_and(|d| d.client == ci) && b.path.as_deref().is_some_and(|bp| abs(bp) == path)) else {
+                    // A file that is not open: kept for the project's diagnostics list and counts.
+                    // shortcut: columns are the server's units (UTF-16 for some), not chars; convert if a non-BMP line shows it.
+                    let rows: Vec<_> = p.diagnostics.iter().map(|d| (d.message.lines().next().unwrap_or_default().to_string(), Loc::new(path.clone(), d.range.start.line as usize, d.range.start.character as usize, severity(d)))).collect();
+                    if rows.is_empty() {
+                        self.lsp.files.remove(&path);
+                    } else {
+                        self.lsp.files.insert(path, rows);
+                    }
+                    return;
+                };
+                self.lsp.files.remove(&path);
                 // shortcut: positions are read against the current text even when the server answered
                 // an older version; drop or shift stale ones if it shows while typing.
                 b.diagnostics = p
@@ -902,12 +926,7 @@ impl Editor {
                     .map(|d| Diagnostic {
                         start: to_char(&b.rope, d.range.start, utf16),
                         end: to_char(&b.rope, d.range.end, utf16),
-                        severity: match d.severity {
-                            Some(lt::DiagnosticSeverity::WARNING) => 2,
-                            Some(lt::DiagnosticSeverity::INFORMATION) => 3,
-                            Some(lt::DiagnosticSeverity::HINT) => 4,
-                            _ => 1,
-                        },
+                        severity: severity(&d),
                         message: d.message.clone(),
                         raw: serde_json::to_value(&d).unwrap_or_default(),
                     })
@@ -986,6 +1005,29 @@ impl Editor {
             v.sel = Sel { anchor: v.sel.anchor.min(lens[v.buf]), head: v.sel.head.min(lens[v.buf]) };
         }
         Ok(files.len())
+    }
+
+    /// `grr`: every reference to the name at the cursor, its declaration included.
+    fn references(&mut self) {
+        if let Some((ci, mut params)) = self.at_cursor() {
+            params["context"] = json!({ "includeDeclaration": true });
+            self.lsp.clients[ci].request("textDocument/references", params, Pending::References);
+        }
+    }
+
+    /// Server locations as (file, line, char column): exact for open buffers, the server's
+    /// column (UTF-16 for some) for other files.
+    fn places(&self, locs: &[(PathBuf, lt::Range)], utf16: bool) -> Vec<(PathBuf, usize, usize)> {
+        locs.iter()
+            .map(|(p, r)| match self.buffers.iter().find(|b| b.path.as_deref().is_some_and(|bp| abs(bp) == *p)) {
+                Some(b) => {
+                    let c = to_char(&b.rope, r.start, utf16);
+                    let l = b.rope.char_to_line(c);
+                    (p.clone(), l, c - b.rope.line_to_char(l))
+                }
+                None => (p.clone(), r.start.line as usize, r.start.character as usize),
+            })
+            .collect()
     }
 
     fn goto(&mut self, method: &str, what: &'static str) {
@@ -1152,7 +1194,8 @@ impl Editor {
 }
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
-    let cmds: [(&'static str, crate::editor::Command); 13] = [
+    let cmds: [(&'static str, crate::editor::Command); 14] = [
+        ("lsp.references", Editor::references),
         ("diagnostic.next", |e| e.diagnostic_jump(true)),
         ("diagnostic.prev", |e| e.diagnostic_jump(false)),
         ("lsp.definition", |e| e.goto("textDocument/definition", "definition")),

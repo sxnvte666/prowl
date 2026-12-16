@@ -201,19 +201,37 @@ impl Editor {
             }
             return;
         }
+        if self.menu.is_some() {
+            if let Found::Run(cmd) = self.find_command(&["menu"], key) {
+                self.run(cmd);
+            }
+            return;
+        }
+        if self.files.is_some() && self.palette.is_none() {
+            let typing = self.files.as_ref().is_some_and(|fm| fm.typing);
+            match self.find_command(if typing { &["files.search"] } else { &["files"] }, key) {
+                Found::Run(cmd) => self.run(cmd),
+                Found::Unknown(name) => self.message = format!("unknown command {name}"),
+                _ if typing && text.is_some() => self.files_search_edit(text),
+                _ => {}
+            }
+            return;
+        }
         if self.palette.is_some() {
             // Recorded too, so `.` repeats `d/foo<Enter>`.
-            match self.find_command(&["palette"], key) {
+            let typed = self.palette.as_ref().is_some_and(|p| p.typed());
+            match self.find_command(if typed { &["palette"] } else { &["picker", "palette"] }, key) {
                 Found::Run(cmd) => {
                     self.record(Input::Key(key.into()));
                     self.run(cmd);
                 }
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ => {
-                    if let (Some(t), Some(p)) = (text, &mut self.palette) {
+                    if let (Some(t), Some(p), true) = (text, &mut self.palette, typed) {
                         p.input.push_str(t);
                         p.refresh();
                         self.record(Input::Text(t.into()));
+                        self.picker_input_changed();
                     }
                 }
             }
@@ -231,14 +249,16 @@ impl Editor {
                 self.vim.last_visual = Some((rope.char_to_line(r.start), rope.char_to_line(r.end)));
             }
         }
-        if self.palette.is_none() && self.idle() {
-            self.vim.pending.clear();
-            if self.vim.mode == Mode::Normal
-                && let Some((rec, buf, version)) = self.vim.rec.take()
-                && self.buffers.get(buf).is_some_and(|b| b.version != version)
-            {
-                self.vim.dot = rec;
-            }
+        if self.idle() {
+            self.vim.pending.clear(); // also when the keys opened a picker (`SPC f g`)
+        }
+        if self.palette.is_none()
+            && self.idle()
+            && self.vim.mode == Mode::Normal
+            && let Some((rec, buf, version)) = self.vim.rec.take()
+            && self.buffers.get(buf).is_some_and(|b| b.version != version)
+        {
+            self.vim.dot = rec;
         }
         // Also after the palette, which can run `edit.repeat`.
         if let Some(count) = self.vim.repeat.take() {
@@ -846,6 +866,22 @@ impl Editor {
 
     fn palette_accept(&mut self) {
         let Some(p) = self.palette.take() else { return };
+        self.accept(&p);
+        self.fade_out(p);
+    }
+
+    /// Keeps a closed palette for the UI to fade out, unless another one opened.
+    pub(crate) fn fade_out(&mut self, mut p: Palette) {
+        if self.palette.is_none() {
+            p.job = None; // stop rg now, not when the fade ends
+            self.closing = Some(p);
+        }
+    }
+
+    fn accept(&mut self, p: &Palette) {
+        if p.is_picker() {
+            return self.picker_accept(p);
+        }
         let item = p.selected_item().map(String::from);
         match p.kind {
             PaletteKind::Commands => {
@@ -854,7 +890,7 @@ impl Editor {
                     self.settle();
                 }
             }
-            PaletteKind::Themes => self.theme_request = item.or(Some(p.input)).filter(|s| !s.is_empty()),
+            PaletteKind::Themes => self.theme_request = item.or(Some(p.input.clone())).filter(|s| !s.is_empty()),
             PaletteKind::Open => match item {
                 Some(dir) if dir.ends_with('/') => {
                     let input = format!("{}{dir}", p.dir_part());
@@ -874,16 +910,22 @@ impl Editor {
                 }
             }
             PaletteKind::Completion => {}
+            PaletteKind::FileNew => self.files_create(&p.input),
+            PaletteKind::FileRename => self.files_rename(&p.input),
+            _ => {} // pickers, above
         }
     }
 
     fn palette_backspace(&mut self) {
         let Some(p) = &mut self.palette else { return };
         if p.input.pop().is_none() && matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack) {
-            self.palette = None;
+            if let Some(p) = self.palette.take() {
+                self.fade_out(p);
+            }
             return self.cancel();
         }
         p.refresh();
+        self.picker_input_changed();
     }
 
     /// The `:` command line.
@@ -965,6 +1007,7 @@ impl Editor {
         };
         self.vim.mode = Mode::Normal;
         self.show_buffer(i);
+        self.remember(&path);
         if open.is_none() {
             self.attach_syntax(i); // after show_buffer, so a missing grammar's message stays
             self.attach_lsp(i);
@@ -977,6 +1020,9 @@ impl Editor {
         }
         if self.search.confirm.is_some() {
             return "CONFIRM";
+        }
+        if self.files.is_some() {
+            return "FILES";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",
@@ -1105,7 +1151,9 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
         ("palette.close", |e| {
-            e.palette = None;
+            if let Some(p) = e.palette.take() {
+                e.fade_out(p);
+            }
             e.cancel(); // an operator waiting for a `/` motion
         }),
         ("palette.accept", Editor::palette_accept),

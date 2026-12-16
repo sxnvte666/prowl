@@ -1,7 +1,9 @@
 //! The palette buffer type (spec 3.1, 3.2): an input line over a fuzzy-filtered list, with
 //! ordinary keys and no modes. Commands, themes, file open and the `:` command line all use it.
+//! With locations it is the picker (M5, decision 0007): diagnostics, references, files, grep,
+//! recent files and buffers, each row pointing at a file, line and column.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -24,6 +26,60 @@ pub enum Kind {
     CodeActions,
     /// The completion menu's filter (not shown as a palette).
     Completion,
+    /// Pickers: rows with locations. These two take no typing (j/k move, e/w/i/h filter).
+    Diagnostics,
+    /// References, or the several results of a go to; named by what they are.
+    Locations(&'static str),
+    /// Files under the working directory (`rg --files`), fuzzy-filtered.
+    Files,
+    /// `rg` over the working directory, run again as the input changes: not fuzzy-filtered.
+    Grep,
+    Recent,
+    Buffers,
+    /// File manager prompts: a new entry's name, the selected entry's new name.
+    FileNew,
+    FileRename,
+}
+
+/// Where a picker row points: file, line and char column (from 0), the diagnostic severity
+/// (1 error .. 4 hint, 0 none), and the dim file and `line:col` shown on the row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loc {
+    pub path: PathBuf,
+    pub line: usize,
+    pub col: usize,
+    pub sev: u8,
+    pub file: String,
+    pub pos: String,
+}
+
+impl Loc {
+    pub fn new(path: PathBuf, line: usize, col: usize, sev: u8) -> Self {
+        Self { file: display(&path), pos: format!("{}:{}", line + 1, col + 1), path, line, col, sev }
+    }
+
+    /// A whole file: the row's text already names it.
+    pub fn file(path: PathBuf) -> Self {
+        Self { path, line: 0, col: 0, sev: 0, file: String::new(), pos: String::new() }
+    }
+}
+
+/// A path as rows show it: relative to the working directory when under it, else with `~`.
+pub fn display(path: &Path) -> String {
+    let cwd = std::env::current_dir().ok();
+    match cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()) {
+        Some(rel) => rel.display().to_string(),
+        None => tilde(path),
+    }
+}
+
+/// A path with the home directory as `~`.
+pub fn tilde(path: &Path) -> String {
+    match std::env::var_os("HOME").and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rel) if rel.as_os_str().is_empty() => "~".into(),
+        Some(rel) => format!("~/{}", rel.display()),
+        None => path.display().to_string(),
+    }
 }
 
 pub struct Palette {
@@ -36,6 +92,24 @@ pub struct Palette {
     matcher: Matcher,
     /// Kind::Open: the directory part of the input that `items` lists.
     listed: Option<String>,
+    /// Pickers: each item's location (empty for the plain palette).
+    pub locs: Vec<Loc>,
+    /// Kind::Diagnostics: the severity shown (0: all), whether the list is the project's (else
+    /// the buffer's), and the count of each severity (index 0: all).
+    pub severity: u8,
+    pub project: bool,
+    pub counts: [usize; 5],
+    /// Lines around the selected row's location, the item they are for, and which one is its
+    /// line (None: a whole file, from its start).
+    pub preview: Vec<String>,
+    pub preview_of: Option<usize>,
+    pub preview_line: Option<usize>,
+    /// The preview's syntax colors (when its file has a language).
+    pub preview_hl: Option<crate::syntax::Highlighted>,
+    /// Key hints for the bottom row, from the keymap (filled by the editor).
+    pub hints: Vec<crate::keymap::Hint>,
+    /// The `rg` run filling Files or Grep; dropping the palette stops it.
+    pub job: Option<crate::find::Job>,
 }
 
 /// `~/x` to `$HOME/x`; anything else as typed (relative to the working directory).
@@ -49,9 +123,71 @@ pub fn expand(path: &str) -> PathBuf {
 impl Palette {
     pub fn new(kind: Kind, items: Vec<String>, input: String) -> Self {
         let config = if kind == Kind::Open { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
-        let mut p = Self { kind, input, items, matches: Vec::new(), selected: 0, matcher: Matcher::new(config), listed: None };
+        let mut p = Self {
+            kind,
+            input,
+            items,
+            matches: Vec::new(),
+            selected: 0,
+            matcher: Matcher::new(config),
+            listed: None,
+            locs: Vec::new(),
+            severity: 0,
+            project: false,
+            counts: [0; 5],
+            preview: Vec::new(),
+            preview_of: None,
+            preview_line: None,
+            preview_hl: None,
+            hints: Vec::new(),
+            job: None,
+        };
         p.refresh();
         p
+    }
+
+    /// A picker: `rows` are (text, location).
+    pub fn picker(kind: Kind, rows: Vec<(String, Loc)>) -> Self {
+        let mut p = Self::new(kind, Vec::new(), String::new());
+        p.extend(rows);
+        p
+    }
+
+    /// Adds rows (a job's results), keeping the selection where it was.
+    pub fn extend(&mut self, rows: Vec<(String, Loc)>) {
+        for (text, loc) in rows {
+            self.counts[0] += 1;
+            self.counts[loc.sev.min(4) as usize] += (loc.sev > 0) as usize;
+            self.items.push(text);
+            self.locs.push(loc);
+        }
+        let sel = self.selected;
+        self.refresh();
+        self.selected = sel.min(self.matches.len().saturating_sub(1));
+    }
+
+    /// Drops every row (a new grep).
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.locs.clear();
+        self.counts = [0; 5];
+        self.preview_of = None; // the next search's rows reuse the indices
+        self.refresh();
+    }
+
+    /// Shown as the picker (header, rows with locations, preview, key hints), not the plain palette.
+    pub fn is_picker(&self) -> bool {
+        matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers)
+    }
+
+    /// Typed text goes to the input (else keys are commands only).
+    pub fn typed(&self) -> bool {
+        !matches!(self.kind, Kind::Diagnostics | Kind::Locations(_))
+    }
+
+    /// The selected row's location.
+    pub fn selected_loc(&self) -> Option<&Loc> {
+        self.matches.get(self.selected).and_then(|(i, _)| self.locs.get(*i))
     }
 
     pub fn prompt(&self) -> &'static str {
@@ -65,6 +201,14 @@ impl Palette {
             Kind::Rename => "rename to",
             Kind::CodeActions => "code action",
             Kind::Completion => "",
+            Kind::Diagnostics => "Problems",
+            Kind::Locations(what) => what,
+            Kind::Files => "files",
+            Kind::Grep => "grep",
+            Kind::Recent => "recent",
+            Kind::Buffers => "buffers",
+            Kind::FileNew => "new (end with / for a folder)",
+            Kind::FileRename => "rename to",
         }
     }
 
@@ -103,14 +247,17 @@ impl Palette {
         }
         self.matches.clear();
         self.selected = 0;
-        if needle.is_empty() {
-            self.matches.extend((0..self.items.len()).map(|i| (i, Vec::new())));
+        let sev = self.severity;
+        let keep = |i: usize| sev == 0 || self.locs.get(i).is_some_and(|l| l.sev == sev);
+        // Grep's input is rg's pattern, not a filter.
+        if needle.is_empty() || self.kind == Kind::Grep {
+            self.matches.extend((0..self.items.len()).filter(|&i| keep(i)).map(|i| (i, Vec::new())));
             return;
         }
         let pattern = Pattern::parse(needle, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
         let mut scored = Vec::new();
-        for (i, item) in self.items.iter().enumerate() {
+        for (i, item) in self.items.iter().enumerate().filter(|(i, _)| keep(*i)) {
             let mut idx = Vec::new();
             if let Some(score) = pattern.indices(Utf32Str::new(item, &mut buf), &mut self.matcher, &mut idx) {
                 idx.sort_unstable();
@@ -139,6 +286,23 @@ mod tests {
         p.input = "zzz".into();
         p.refresh();
         assert_eq!(p.selected_item(), None);
+    }
+
+    #[test]
+    fn picker_filters_by_severity_and_keeps_the_selection() {
+        let row = |t: &str, sev| (t.to_string(), Loc::new(PathBuf::from("/x/a.rs"), 2, 4, sev));
+        let mut p = Palette::picker(Kind::Diagnostics, vec![row("e1", 1), row("w1", 2), row("w2", 2)]);
+        assert_eq!((p.counts, p.matches.len()), ([3, 1, 2, 0, 0], 3));
+        assert_eq!(p.selected_loc().map(|l| l.pos.as_str()), Some("3:5"));
+        p.severity = 2;
+        p.refresh();
+        assert_eq!(p.selected_item(), Some("w1"));
+        p.step(true);
+        p.extend(vec![row("w3", 2)]);
+        assert_eq!((p.selected_item(), p.matches.len()), (Some("w2"), 3));
+        p.preview_of = Some(0);
+        p.clear();
+        assert_eq!((p.preview_of, p.matches.len()), (None, 0), "a new search previews again");
     }
 
     #[test]
