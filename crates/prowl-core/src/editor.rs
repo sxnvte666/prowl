@@ -10,6 +10,7 @@ use crate::{
     modal::{self, Mode, Vim},
     motion::{self, Motion},
     palette::Palette,
+    search::Search,
     theme::Theme,
 };
 
@@ -78,6 +79,7 @@ pub struct Editor {
     pub vim: Vim,
     /// The open palette, which takes all keys while it is open.
     pub palette: Option<Palette>,
+    pub search: Search,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -145,6 +147,7 @@ impl Registry {
         ];
         m.extend(cmds);
         modal::commands(&mut m);
+        crate::search::commands(&mut m);
         Self(m)
     }
 }
@@ -168,6 +171,7 @@ impl Editor {
             keymaps: Keymaps::default(),
             vim: Vim::default(),
             palette: None,
+            search: Search::default(),
             armed: None,
             was_armed: None,
         }

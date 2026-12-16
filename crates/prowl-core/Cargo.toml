@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 ropey.workspace = true
 nucleo-matcher.workspace = true
+regex.workspace = true

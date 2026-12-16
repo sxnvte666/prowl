@@ -104,6 +104,9 @@ pub struct TextRenderer {
     shaper: Shaper,
     swash: SwashCache,
     scratch: String,
+    /// Visible text of a pane and the search matches in it (byte ranges in the rope), reused.
+    hl_text: String,
+    hl: Vec<(usize, usize)>,
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -217,6 +220,8 @@ impl TextRenderer {
             shaper: Shaper { fonts: FontSystem::new(), lines: HashMap::new(), family: String::new(), size: 0.0 },
             swash: SwashCache::new(),
             scratch: String::new(),
+            hl_text: String::new(),
+            hl: Vec::new(),
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -309,6 +314,15 @@ impl TextRenderer {
 
             let first = v.scroll_y.value.floor() as usize;
             let last = (first + v.rows + 2).min(rope.len_lines());
+            self.hl.clear();
+            if editor.search.highlight && let Some(re) = &editor.search.regex {
+                // Only the visible lines are searched: a match reaching outside them is not drawn.
+                let base = rope.line_to_byte(first);
+                self.hl_text.clear();
+                self.hl_text.extend(rope.byte_slice(base..rope.line_to_byte(last)).chunks());
+                self.hl.extend(re.find_iter(&self.hl_text).filter(|m| !m.is_empty()).map(|m| (base + m.start(), base + m.end())));
+            }
+            let head_b = rope.char_to_byte(v.sel.head);
             for pass in 0..2 {
                 // Pass 0: selection rects, then the cursor; pass 1: glyphs on top.
                 for l in first..last {
@@ -319,6 +333,13 @@ impl TextRenderer {
                     let ls = rope.line_to_char(l);
                     let le = ls + line_len(rope, l);
                     if pass == 0 {
+                        let (lb, leb) = (rope.line_to_byte(l), rope.char_to_byte(le));
+                        for &(s, e) in self.hl.iter().filter(|(s, e)| *s <= leb && *e > lb) {
+                            let xa = shaped.x_at(s.max(lb) - lb);
+                            let xb = shaped.x_at(e.min(leb) - lb);
+                            let nl = if e > leb { cw } else { 0.0 };
+                            self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], if s == head_b { theme.search_current } else { theme.search_match }));
+                        }
                         if sel.start <= le && sel.end > ls && !sel.is_empty() {
                             let b = |c: usize| rope.char_to_byte(c) - rope.line_to_byte(l);
                             let xa = shaped.x_at(b(sel.start.max(ls)));

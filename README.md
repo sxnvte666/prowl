@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M2 (modal editing, palette, Lua keys).
+Status: M2 (modal editing, palette, Lua keys, search and substitute).
 
 ## Build and run
 
@@ -31,6 +31,17 @@ Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P
 | Insert | typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
 | Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp buffers, Ctrl+W close buffer, Alt+V/Alt+S split, Alt+Q close window, Ctrl+Tab focus, F5 reload config and theme, Ctrl+Q quit |
 
+Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),
+`* #` (word under the cursor), also as motions (`d/foo`) and in Visual mode. Matches stay
+highlighted until `:noh`. Patterns use Vim syntax (magic, or `\v` very magic) translated to the
+`regex` crate; backreferences and lookaround in patterns, `\zs`/`\ze` and `\%` items are not
+supported and say so. See [decision 0004](docs/decisions/0004-vim-regex-flavour.md).
+
+Substitute: `:[range]s/pat/rep/[gniI]` with any delimiter (`:s#a#b#`), ranges `% N . $ 'X,'Y +N -N`
+(`:` from Visual mode starts with `'<,'>`), `&`/`\0` `\1`-`\9` `\r` `\t` in the replacement. With `c` (`:%s/a/b/gc`) each match asks:
+`y` replace, `n` skip, `a` replace the rest, `l` replace and stop, `q`/Esc stop (layer `confirm`).
+`:&` / `:s` repeat without flags, `:&&` with them, `&` in Normal mode. One `:s` is one undo step.
+
 Command line: `:w`, `:q`, `:q!`, `:wq`/`:x`, `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
 command name (`:window.split_right`).
 
@@ -53,6 +64,9 @@ prowl.keymap.set("text.normal", "space f f", "buffer.open")
 prowl.keymap.set("text.insert", "C-s", "buffer.save")
 prowl.keymap.del("text.normal", "s")            -- unbind
 prowl.theme.set("light")                          -- startup theme
+prowl.option.set("regex.ignorecase", true)        -- default false
+prowl.option.set("regex.smartcase", false)        -- default true: an uppercase letter matches case
+prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passes patterns untouched
 ```
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`

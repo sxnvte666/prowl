@@ -51,6 +51,19 @@ Date: 2026-12-15. Status: accepted.
   pending sequences like `di"` typed with Shift held.
 - **The Vim "lines"**: the empty line after a final newline is not a line for Vim motions
   (`motion::last_line`).
+- **Search and substitute** follow decision 0004 (`vimregex.rs` translates, `search.rs` runs
+  `/ ? n N * #`, `:s`, `:&`). Choices it left open: the `/` and `?` prompts are palette kinds like
+  the `:` line (no list); search is an exclusive motion, so `d/foo` works and `.` repeats it (keys
+  typed into the palette are recorded); `.` does not repeat command lines (`&` does repeat). Matches
+  stay highlighted (`search.match`, and `search.current` for the one at the cursor) until `:noh` or
+  `search.clear`; the renderer searches only the visible lines each frame, into reused buffers.
+  `'<,'>` are the first and last line of the last Visual selection. In a replacement `\n` is a
+  line break like `\r` (Vim inserts NUL), and `~` stays literal in patterns and replacements.
+  Options come from init.lua: `prowl.option.set("regex.smartcase", false)`.
+- **`:s///c`** finds every match first, then asks per match (`y n a l q`, Esc = `q`) through its
+  own keymap layer `confirm`, which takes all keys while it waits. Matches are not searched again
+  after each replacement, so a pattern whose context (`^`, `\<`) a replacement changes can differ
+  from Vim. All confirmed replacements are one undo step (`Group::Substitute`).
 
 ## Measurements after M2 (release build, same machine, `scripts/bench.sh`)
 

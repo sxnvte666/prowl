@@ -16,6 +16,9 @@ pub enum Kind {
     Open,
     /// The `:` command line: no list.
     Ex,
+    /// The `/` and `?` search prompts: no list.
+    Search,
+    SearchBack,
 }
 
 pub struct Palette {
@@ -52,6 +55,8 @@ impl Palette {
             Kind::Themes => "theme",
             Kind::Open => "open",
             Kind::Ex => ":",
+            Kind::Search => "/",
+            Kind::SearchBack => "?",
         }
     }
 

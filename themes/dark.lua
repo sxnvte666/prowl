@@ -28,6 +28,7 @@ return {
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent" },
+  search = { match = "#3D3326", current = "#6A4B24" },
 
   -- appearance (logical pixels, milliseconds)
   font = { family = "monospace", size = 15, line_height = 24 },

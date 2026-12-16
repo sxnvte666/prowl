@@ -6,8 +6,9 @@
 
 use std::collections::HashMap;
 
-/// Text buffer layers (`text` is shared by all its modes), then the palette buffer type.
-pub const LAYERS: [&str; 7] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "palette"];
+/// Text buffer layers (`text` is shared by all its modes), then the palette buffer type and the
+/// `:s///c` confirm prompt.
+pub const LAYERS: [&str; 8] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "palette", "confirm"];
 
 pub struct Keymaps(pub(crate) HashMap<&'static str, HashMap<String, String>>);
 
@@ -155,6 +156,12 @@ impl Default for Keymaps {
             ("pagedown", "motion.page_down"),
             ("C-b", "motion.page_up"),
             ("pageup", "motion.page_up"),
+            ("/", "search.forward"),
+            ("?", "search.backward"),
+            ("n", "search.next"),
+            ("N", "search.prev"),
+            ("*", "search.word_next"),
+            ("#", "search.word_prev"),
         ]);
         bind("text.normal", &[
             ("escape", "mode.normal"),
@@ -188,6 +195,7 @@ impl Default for Keymaps {
             ("u", "edit.undo"),
             ("C-r", "edit.redo"),
             (".", "edit.repeat"),
+            ("&", "edit.substitute_repeat"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
@@ -254,6 +262,14 @@ impl Default for Keymaps {
             ("C-k", "palette.prev"),
             ("backspace", "palette.backspace"),
             ("S-backspace", "palette.backspace"),
+        ]);
+        bind("confirm", &[
+            ("y", "substitute.yes"),
+            ("n", "substitute.no"),
+            ("a", "substitute.all"),
+            ("l", "substitute.last"),
+            ("q", "substitute.quit"),
+            ("escape", "substitute.quit"),
         ]);
         k
     }

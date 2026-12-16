@@ -1,4 +1,4 @@
-# 00041: Regex flavor for search and substitute
+# 0004: Regex flavor for search and substitute
 
 Status: accepted (decided by the project owner)
 Applies to: M2 (`/`, `?`, `n`, `N`, `:s`, `:&`), and everything that later reuses the search engine

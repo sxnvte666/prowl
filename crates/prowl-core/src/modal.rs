@@ -40,7 +40,7 @@ pub enum Op {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Exclusive,
     Inclusive,
     Linewise,
@@ -83,22 +83,24 @@ pub struct Vim {
     pub pending: String,
     /// Replace mode: where each char was typed and the char it overwrote (None: appended).
     replaced: Vec<(usize, Option<char>)>,
+    /// First and last line of the last Visual selection: the `'<` and `'>` marks.
+    pub(crate) last_visual: Option<(usize, usize)>,
 }
 
 /// New head, the column to keep for vertical moves, and how an operator uses the range.
-type Target = Option<(usize, Option<usize>, Kind)>;
+pub(crate) type Target = Option<(usize, Option<usize>, Kind)>;
 
 fn ex(i: usize) -> Target {
     Some((i, None, Kind::Exclusive))
 }
 
-struct Ctx<'a> {
-    rope: &'a Rope,
-    head: usize,
+pub(crate) struct Ctx<'a> {
+    pub rope: &'a Rope,
+    pub head: usize,
     line: usize,
     col: usize,
     want: Option<usize>,
-    n: usize,
+    pub n: usize,
     explicit: bool,
     rows: usize,
     op: Option<Op>,
@@ -188,14 +190,25 @@ impl Editor {
 
     /// One key press. `text` is what the key types; insert mode and the palette use it.
     pub fn key(&mut self, key: &str, text: Option<&str>) {
+        if self.search.confirm.is_some() {
+            if let Found::Run(cmd) = self.find_command(&["confirm"], key) {
+                self.run(cmd);
+            }
+            return;
+        }
         if self.palette.is_some() {
+            // Recorded too, so `.` repeats `d/foo<Enter>`.
             match self.find_command(&["palette"], key) {
-                Found::Run(cmd) => self.run(cmd),
+                Found::Run(cmd) => {
+                    self.record(Input::Key(key.into()));
+                    self.run(cmd);
+                }
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ => {
                     if let (Some(t), Some(p)) = (text, &mut self.palette) {
                         p.input.push_str(t);
                         p.refresh();
+                        self.record(Input::Text(t.into()));
                     }
                 }
             }
@@ -204,13 +217,18 @@ impl Editor {
                 self.vim.rec = Some((Vec::new(), self.view().buf, self.buf().version));
             }
             self.dispatch(key, text);
-            if self.idle() {
-                self.vim.pending.clear();
-            } else if key_char(key).is_some() {
+            if !self.idle() && key_char(key).is_some() {
                 self.vim.pending.push_str(if key == "space" { "␣" } else { key });
             }
+            if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+                let r = self.view().sel.range();
+                let rope = &self.buf().rope;
+                self.vim.last_visual = Some((rope.char_to_line(r.start), rope.char_to_line(r.end)));
+            }
+        }
+        if self.palette.is_none() && self.idle() {
+            self.vim.pending.clear();
             if self.vim.mode == Mode::Normal
-                && self.idle()
                 && let Some((rec, buf, version)) = self.vim.rec.take()
                 && self.buffers.get(buf).is_some_and(|b| b.version != version)
             {
@@ -306,7 +324,7 @@ impl Editor {
         }
     }
 
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         let v = &mut self.vim;
         (v.seq, v.count, v.op, v.reg_prefix, v.register, v.want_char) = (String::new(), None, None, false, None, None);
     }
@@ -346,7 +364,7 @@ impl Editor {
         (a.unwrap_or(1).saturating_mul(b.unwrap_or(1)), a.is_some() || b.is_some())
     }
 
-    fn go(&mut self, f: impl FnOnce(&Ctx) -> Target) {
+    pub(crate) fn go(&mut self, f: impl FnOnce(&Ctx) -> Target) {
         let (n, explicit) = self.take_count();
         let op = self.vim.op.take();
         let v = self.view();
@@ -769,13 +787,26 @@ impl Editor {
                 names
             }
             PaletteKind::Themes => self.themes.clone(),
-            PaletteKind::Open | PaletteKind::Ex => Vec::new(),
+            PaletteKind::Open | PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack => Vec::new(),
         };
         let input = match (kind, self.buf().path.as_ref().and_then(|p| p.parent())) {
             (PaletteKind::Open, Some(dir)) if !dir.as_os_str().is_empty() => format!("{}/", dir.display()),
             _ => String::new(),
         };
         self.palette = Some(Palette::new(kind, items, input));
+    }
+
+    /// Opens the `:` line with `input`; from Visual mode it starts with the `'<,'>` range.
+    pub(crate) fn command_line(&mut self, input: &str) {
+        let range = if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+            self.vim.mode = Mode::Normal;
+            let head = self.view().sel.head;
+            self.set_sel(Sel::at(head));
+            "'<,'>"
+        } else {
+            ""
+        };
+        self.palette = Some(Palette::new(PaletteKind::Ex, Vec::new(), format!("{range}{input}")));
     }
 
     fn palette_accept(&mut self) {
@@ -799,21 +830,42 @@ impl Editor {
                 None => {}
             },
             PaletteKind::Ex => self.ex(&p.input),
+            PaletteKind::Search => self.search_prompt(&p.input, true),
+            PaletteKind::SearchBack => self.search_prompt(&p.input, false),
         }
     }
 
     fn palette_backspace(&mut self) {
         let Some(p) = &mut self.palette else { return };
-        if p.input.pop().is_none() && p.kind == PaletteKind::Ex {
+        if p.input.pop().is_none() && matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack) {
             self.palette = None;
-            return;
+            return self.cancel();
         }
         p.refresh();
     }
 
     /// The `:` command line.
     fn ex(&mut self, line: &str) {
+        self.vim.rec = None; // `.` does not repeat command lines
+        let (range, line) = match self.ex_range(line.trim_start_matches([' ', ':'])) {
+            Ok(r) => r,
+            Err(e) => {
+                self.message = e;
+                return;
+            }
+        };
         let line = line.trim();
+        if self.substitute(range, line) {
+            return;
+        }
+        if let Some((_, to)) = range {
+            if line.is_empty() {
+                let to = motion::first_non_blank(&self.buf().rope, to);
+                return self.set_sel(Sel::at(to));
+            }
+            self.message = format!("no range allowed: {line}");
+            return;
+        }
         let (cmd, arg) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, a)| (c, a.trim()));
         let quit = |e: &mut Editor| {
             let dirty = e.dirty_names();
@@ -839,12 +891,8 @@ impl Editor {
             "e" => self.open_path(arg),
             "theme" if arg.is_empty() => self.open_palette(PaletteKind::Themes),
             "theme" => self.theme_request = Some(arg.into()),
+            "noh" | "nohlsearch" => self.search.highlight = false,
             _ => {
-                if let Ok(n) = cmd.parse::<usize>() {
-                    let rope = &self.buf().rope;
-                    let to = motion::first_non_blank(rope, n.saturating_sub(1).min(motion::last_line(rope)));
-                    return self.set_sel(Sel::at(to));
-                }
                 match self.registry.get(cmd) {
                     Some(c) => {
                         c(self);
@@ -878,8 +926,11 @@ impl Editor {
     }
 
     pub fn mode_name(&self) -> &'static str {
-        if self.palette.as_ref().is_some_and(|p| p.kind == PaletteKind::Ex) {
+        if self.palette.as_ref().is_some_and(|p| matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack)) {
             return "COMMAND";
+        }
+        if self.search.confirm.is_some() {
+            return "CONFIRM";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",
@@ -997,11 +1048,14 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("textobj.a_brace", |e| e.textobj(|r, i| motion::pair_object(r, i, '{', '}', true))),
         ("textobj.inner_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', false))),
         ("textobj.a_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', true))),
-        ("command.line", |e| e.open_palette(PaletteKind::Ex)),
+        ("command.line", |e| e.command_line("")),
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
-        ("palette.close", |e| e.palette = None),
+        ("palette.close", |e| {
+            e.palette = None;
+            e.cancel(); // an operator waiting for a `/` motion
+        }),
         ("palette.accept", Editor::palette_accept),
         ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),

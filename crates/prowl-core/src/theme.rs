@@ -35,6 +35,8 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("popup.muted", "text_muted"),
     ("popup.selected", "selection"),
     ("popup.match", "accent"),
+    ("search.match", "surface_alt"),
+    ("search.current", "selection"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +70,9 @@ pub struct Theme {
     pub popup_muted: Rgb,
     pub popup_selected: Rgb,
     pub popup_match: Rgb,
+    /// Background of search matches, and of the one under the cursor.
+    pub search_match: Rgb,
+    pub search_current: Rgb,
     pub cursor_normal: CursorShape,
     pub cursor_insert: CursorShape,
     pub cursor_replace: CursorShape,
@@ -152,6 +157,8 @@ impl Theme {
             popup_muted: color(t, "popup.muted")?,
             popup_selected: color(t, "popup.selected")?,
             popup_match: color(t, "popup.match")?,
+            search_match: color(t, "search.match")?,
+            search_current: color(t, "search.current")?,
             cursor_normal: shape(t, "ui.cursor_normal")?,
             cursor_insert: shape(t, "ui.cursor_insert")?,
             cursor_replace: shape(t, "ui.cursor_replace")?,

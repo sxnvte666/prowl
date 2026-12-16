@@ -25,4 +25,5 @@ return {
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent" },
+  search = { match = "#F1E2C4", current = "#E6C48A" },
 }

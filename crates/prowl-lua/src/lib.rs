@@ -18,17 +18,23 @@ pub struct Config {
     /// (layer, keys, command); no command unbinds the keys.
     pub binds: Vec<(String, String, Option<String>)>,
     pub theme: Option<String>,
+    /// (name, value as a string: booleans become "true"/"false").
+    pub options: Vec<(String, String)>,
 }
 
 /// The API init.lua sees. It only records calls; Rust applies them after the file ran.
 const PRELUDE: &str = r#"
-prowl = { keymap = { _binds = {} }, theme = {} }
+prowl = { keymap = { _binds = {} }, theme = {}, option = { _set = {} } }
 function prowl.keymap.set(layer, keys, command)
   assert(type(layer) == "string" and type(keys) == "string", "keymap.set(layer, keys, command)")
   assert(command == nil or type(command) == "string", "keymap.set: command must be a string or nil")
   table.insert(prowl.keymap._binds, { layer, keys, command })
 end
 function prowl.keymap.del(layer, keys) prowl.keymap.set(layer, keys, nil) end
+function prowl.option.set(name, value)
+  assert(type(name) == "string" and value ~= nil, "option.set(name, value)")
+  table.insert(prowl.option._set, { name, tostring(value) })
+end
 function prowl.theme.set(name) assert(type(name) == "string", "theme.set(name)"); prowl.theme._name = name end
 "#;
 
@@ -45,6 +51,11 @@ pub fn load_config(src: &str, name: &str) -> Result<Config, String> {
     for b in keymap.get::<Table>("_binds").map_err(err)?.sequence_values::<Table>() {
         let b = b.map_err(err)?;
         config.binds.push((b.get(1).map_err(err)?, b.get(2).map_err(err)?, b.get(3).map_err(err)?));
+    }
+    let option: Table = prowl.get("option").map_err(err)?;
+    for o in option.get::<Table>("_set").map_err(err)?.sequence_values::<Table>() {
+        let o = o.map_err(err)?;
+        config.options.push((o.get(1).map_err(err)?, o.get(2).map_err(err)?));
     }
     Ok(config)
 }
@@ -102,7 +113,9 @@ mod tests {
     fn config_records_binds_and_theme() {
         let c = load_config(r#"prowl.keymap.set("text.normal", "space f f", "buffer.open")
             prowl.keymap.del("text.normal", "x")
-            prowl.theme.set("light")"#, "init.lua").unwrap();
+            prowl.theme.set("light")
+            prowl.option.set("regex.smartcase", false)"#, "init.lua").unwrap();
+        assert_eq!(c.options, vec![("regex.smartcase".into(), "false".into())]);
         assert_eq!(c.binds, vec![
             ("text.normal".into(), "space f f".into(), Some("buffer.open".into())),
             ("text.normal".into(), "x".into(), None),

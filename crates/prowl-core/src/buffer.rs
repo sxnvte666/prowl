@@ -27,6 +27,8 @@ pub enum Group {
     Deleting,
     /// Everything typed in one Insert mode session.
     Insert,
+    /// The replacements of one confirmed `:s///c`.
+    Substitute,
 }
 
 #[derive(Debug)]

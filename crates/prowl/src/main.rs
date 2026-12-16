@@ -19,7 +19,7 @@ use std::{
 
 use prowl_core::{
     buffer::Buffer,
-    editor::{Clipboard, Editor, Registry},
+    editor::{Clipboard, Editor},
     keymap::Keymaps,
     latency::Samples,
     layout::Rect,
@@ -108,10 +108,17 @@ fn read_config(path: Option<&Path>) -> Result<prowl_lua::Config, String> {
     }
 }
 
-/// Default keymaps with init.lua's bindings applied; bad bindings are skipped and reported.
-fn keymaps(config: &prowl_lua::Config, registry: &Registry) -> (Keymaps, Option<String>) {
+/// Default keymaps and options with init.lua's applied to the editor; bad ones are skipped and reported.
+fn apply_config(config: &prowl_lua::Config, editor: &mut Editor) -> Option<String> {
+    let registry = &editor.registry;
     let mut keymaps = Keymaps::default();
     let mut errors = Vec::new();
+    editor.search.opts = Default::default();
+    for (name, value) in &config.options {
+        if let Err(e) = editor.search.opts.set(name, value) {
+            errors.push(e);
+        }
+    }
     for (layer, keys, cmd) in &config.binds {
         if let Some(c) = cmd.as_deref().filter(|c| registry.get(c).is_none()) {
             errors.push(format!("{keys:?}: unknown command {c:?}"));
@@ -119,7 +126,8 @@ fn keymaps(config: &prowl_lua::Config, registry: &Registry) -> (Keymaps, Option<
             errors.push(e);
         }
     }
-    (keymaps, (!errors.is_empty()).then(|| format!("init.lua: {}", errors.join("; "))))
+    editor.keymaps = keymaps;
+    (!errors.is_empty()).then(|| format!("init.lua: {}", errors.join("; ")))
 }
 
 /// Polls the config files' mtimes and wakes the event loop when any changes: one stat per file
@@ -272,7 +280,7 @@ impl App {
                 self.config = c;
                 self.config_error = None;
                 if let Some(st) = &mut self.st {
-                    (st.editor.keymaps, self.config_error) = keymaps(&self.config, &st.editor.registry);
+                    self.config_error = apply_config(&self.config, &mut st.editor);
                     st.editor.themes = theme_names();
                 }
             }
@@ -313,7 +321,7 @@ impl ApplicationHandler for App {
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.message = errors.join("; ");
         editor.themes = theme_names();
-        (editor.keymaps, self.config_error) = keymaps(&self.config, &editor.registry);
+        self.config_error = apply_config(&self.config, &mut editor);
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();

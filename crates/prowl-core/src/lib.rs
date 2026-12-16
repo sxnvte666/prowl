@@ -9,4 +9,6 @@ pub mod layout;
 pub mod modal;
 pub mod motion;
 pub mod palette;
+pub mod search;
 pub mod theme;
+pub mod vimregex;
