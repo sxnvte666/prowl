@@ -37,6 +37,8 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("popup.match", "accent"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
+    ("fold", "surface_alt"),
+    ("fold_text", "text_muted"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,6 +75,11 @@ pub struct Theme {
     /// Background of search matches, and of the one under the cursor.
     pub search_match: Rgb,
     pub search_current: Rgb,
+    /// Background of a closed fold's line, and the color of its `…}` marker.
+    pub fold: Rgb,
+    pub fold_text: Rgb,
+    /// Drawn after a closed fold's first line, before its last line when that is short (`{…}`).
+    pub fold_ellipsis: String,
     pub cursor_normal: CursorShape,
     pub cursor_insert: CursorShape,
     pub cursor_replace: CursorShape,
@@ -161,6 +168,12 @@ impl Theme {
             popup_match: color(t, "popup.match")?,
             search_match: color(t, "search.match")?,
             search_current: color(t, "search.current")?,
+            fold: color(t, "fold")?,
+            fold_text: color(t, "fold_text")?,
+            fold_ellipsis: match t.get("ui.fold_ellipsis") {
+                Some(Token::Str(s)) => s.clone(),
+                _ => return Err("ui.fold_ellipsis: expected a string".into()),
+            },
             cursor_normal: shape(t, "ui.cursor_normal")?,
             cursor_insert: shape(t, "ui.cursor_insert")?,
             cursor_replace: shape(t, "ui.cursor_replace")?,

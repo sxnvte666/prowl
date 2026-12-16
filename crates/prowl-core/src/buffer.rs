@@ -60,6 +60,8 @@ pub struct Buffer {
     pub crlf: bool,
     /// The tree-sitter tree, for files in a known language.
     pub syntax: Option<crate::syntax::Syntax>,
+    /// Closed folds as (first, last) lines, by first line then outermost first (fold.rs).
+    pub folds: Vec<(usize, usize)>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -68,7 +70,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -150,6 +152,10 @@ impl Buffer {
     fn splice(&mut self, at: usize, n: usize, text: &str) {
         if let Some(s) = &mut self.syntax {
             s.edit(&self.rope, at, n, text);
+        }
+        if !self.folds.is_empty() {
+            let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
+            self.shift_folds(first, last, text.matches('\n').count() as isize);
         }
         self.rope.remove(at..at + n);
         self.rope.insert(at, text);

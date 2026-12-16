@@ -196,6 +196,13 @@ impl Default for Keymaps {
             ("C-r", "edit.redo"),
             (".", "edit.repeat"),
             ("&", "edit.substitute_repeat"),
+            ("z a", "fold.toggle"),
+            ("z o", "fold.open"),
+            ("z c", "fold.close"),
+            ("z R", "fold.open_all"),
+            ("z M", "fold.close_all"),
+            ("z O", "fold.open_recursive"),
+            ("z C", "fold.close_recursive"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[

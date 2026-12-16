@@ -11,10 +11,12 @@ Date: 2026-12-16. Status: accepted (grammar source chosen by the owner).
   after a restart (a loaded library cannot be swapped), one that was missing loads at once. Prowl
   does not use nvim's parsers. A file whose grammar is missing opens without colors and names the command.
 - **Languages**: rust, c, cpp, css, json, lua, nix (the owner's nvim set), chosen by file extension.
-- **Queries ship with Prowl** in `queries/<lang>/highlights.scm` and are compiled into the
-  binary; `<config>/queries/<lang>/highlights.scm` replaces one. They are the upstream grammars'
-  queries at the pinned commits. The Lua and CSS ones were renamed to standard capture names
-  (`@keyword.repeat`, `@function.method`, ...). C++ is C's query followed by C++'s.
+- **Queries ship with Prowl** in `queries/<lang>/{highlights,folds}.scm` and are compiled into
+  the binary; a file of the same name in `<config>/queries/<lang>/` replaces one. Highlights are
+  the upstream grammars' queries at the pinned commits; Lua's old capture names were renamed to
+  standard ones (`@keyword.repeat`, `@function.method`, ...). Folds come from nvim-treesitter
+  (plain node patterns, Apache-2.0); the grammars ship none. C++ is C's query followed by C++'s.
+  A test compiles every shipped query against the built grammars.
 - **Precedence**: when several patterns capture the same node, the last one wins (as in
   tree-sitter's own highlighter and in nvim). Nested nodes: the innermost colors the text.
 - **Colors** come from `syntax.<capture>` theme tokens. A capture falls back by dropping its last
@@ -25,6 +27,21 @@ Date: 2026-12-16. Status: accepted (grammar source chosen by the owner).
   reparse runs after the frame is presented (`Editor::parse_syntax`), followed by one more frame.
   The renderer queries only the visible lines, and only when the buffer, tree, view or visible
   lines changed.
+
+- **Folding** (`za zo zc zR zM`, commands `fold.*`): fold ranges are computed from the fold
+  query when a `z` command runs, not kept up to date. Closed folds are line ranges on the buffer;
+  edits shift them, and an edit that only partly overlaps a fold opens it. A closed fold shows as
+  its first line on the `fold` background, followed by `ui.fold_ellipsis` and the fold's last line
+  when that is a short closer (`fn f() {…}`, `if x then … end`), in `fold_text`. Scrolling, the cursor's row and the vertical motions
+  (`j k`, Ctrl+D/U/F/B, PageUp/Down) count screen rows, so a closed fold is one row. A cursor
+  that lands inside a closed fold by any other move (search, `G`, `:N`, Insert-mode arrows)
+  opens it (Vim's `foldopen` default covers most of these). `zc` closes the innermost open fold
+  at the cursor, or the next one out when the cursor is on a closed fold, and puts the cursor on
+  the fold's first line; `zo` opens one level. Not done: operators on a closed fold acting on all
+  its lines (`dd` on a fold deletes only its first line here), a line count in the fold text. `zO` opens the fold at the cursor and all inside it; `zC` closes every fold around the cursor's line.
+- **Later (finishing touches):** languages declared in init.lua (`prowl.language.add(name,
+  { extensions, repo, rev })`), so a new language needs no Rust change; queries from
+  `<config>/queries/<lang>/`, falling back to the grammar repo's own.
 
 ## Measurements (release, `scripts/bench.sh` on a copy of modal.rs, 1300 lines)
 

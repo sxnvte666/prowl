@@ -470,7 +470,8 @@ impl ApplicationHandler<Wake> for App {
                         MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32 / st.renderer.line_h),
                     };
                     let v = &mut st.editor.views[vi];
-                    let max = st.editor.buffers[v.buf].rope.len_lines().saturating_sub(1) as f32;
+                    let b = &st.editor.buffers[v.buf];
+                    let max = b.row_of(b.rope.len_lines().saturating_sub(1)) as f32;
                     v.scroll_y.target = (v.scroll_y.target - dy).clamp(0.0, max);
                     v.scroll_x.target = (v.scroll_x.target - dx).max(0.0);
                     st.window.request_redraw();

@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod buffer;
 pub mod editor;
+pub mod fold;
 pub mod keymap;
 pub mod latency;
 pub mod layout;

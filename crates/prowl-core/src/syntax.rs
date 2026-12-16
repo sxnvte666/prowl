@@ -1,6 +1,6 @@
 //! Tree-sitter (spec 2, M3). Grammars are loaded at runtime from `<config>/grammars/<lang>.so`
-//! (built by the `syntax.update_grammars` command); highlight queries ship in `queries/` and can be replaced by
-//! `<config>/queries/<lang>/highlights.scm`. Each buffer with a known language keeps a tree that
+//! (built by the `syntax.update_grammars` command); highlight and fold queries ship in `queries/`
+//! and can be replaced by `<config>/queries/<lang>/{highlights,folds}.scm`. Each buffer with a known language keeps a tree that
 //! edits shift at once and that is reparsed after the frame showing the edit (`Editor::parse_syntax`),
 //! so parsing stays off the key-to-screen path.
 
@@ -13,7 +13,7 @@ use std::{
 };
 
 use ropey::Rope;
-use tree_sitter::{InputEdit, Language, Parser, Point, Query, Tree};
+use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// File extension to language name.
 const EXTENSIONS: &[(&str, &str)] = &[
@@ -72,25 +72,27 @@ pub fn build_grammar(name: &str, config: &Path, cache: &Path) -> Result<(), Stri
 }
 
 macro_rules! q {
-    ($lang:literal) => {
-        include_str!(concat!("../../../queries/", $lang, "/highlights.scm"))
+    ($lang:literal, $file:literal) => {
+        include_str!(concat!("../../../queries/", $lang, "/", $file, ".scm"))
     };
 }
 
-/// Shipped highlight queries. C++ extends C's, which comes first so C++ patterns win.
-const HIGHLIGHTS: &[(&str, &str)] = &[
-    ("rust", q!("rust")),
-    ("c", q!("c")),
-    ("cpp", concat!(q!("c"), q!("cpp"))),
-    ("css", q!("css")),
-    ("json", q!("json")),
-    ("lua", q!("lua")),
-    ("nix", q!("nix")),
+/// Shipped queries: (language, highlights, folds). C++ extends C's, which comes first so C++
+/// patterns win.
+const QUERIES: &[(&str, &str, &str)] = &[
+    ("rust", q!("rust", "highlights"), q!("rust", "folds")),
+    ("c", q!("c", "highlights"), q!("c", "folds")),
+    ("cpp", concat!(q!("c", "highlights"), q!("cpp", "highlights")), concat!(q!("c", "folds"), q!("cpp", "folds"))),
+    ("css", q!("css", "highlights"), q!("css", "folds")),
+    ("json", q!("json", "highlights"), q!("json", "folds")),
+    ("lua", q!("lua", "highlights"), q!("lua", "folds")),
+    ("nix", q!("nix", "highlights"), q!("nix", "folds")),
 ];
 
 pub struct Lang {
     pub name: &'static str,
     pub highlights: Query,
+    folds: Query,
     language: Language,
     // Dropped last: the language and query point into it.
     _lib: libloading::Library,
@@ -134,13 +136,14 @@ fn load(dir: Option<&Path>, name: &'static str) -> Result<Lang, String> {
     let lib = unsafe { libloading::Library::new(&so) }.map_err(|e| format!("{}: {e}", so.display()))?;
     let f: LangFn = *unsafe { lib.get::<LangFn>(format!("tree_sitter_{name}").as_bytes()) }.map_err(|e| format!("{}: {e}", so.display()))?;
     let language = Language::new(unsafe { tree_sitter_language::LanguageFn::from_raw(f) });
-    let user = dir.join("queries").join(name).join("highlights.scm");
-    let src = match std::fs::read_to_string(&user) {
-        Ok(s) => s,
-        Err(_) => HIGHLIGHTS.iter().find(|(n, _)| *n == name).map_or("", |(_, q)| q).to_string(),
+    let shipped = QUERIES.iter().find(|q| q.0 == name);
+    let query = |file: &str, builtin: Option<&str>| {
+        let src = std::fs::read_to_string(dir.join("queries").join(name).join(format!("{file}.scm"))).unwrap_or_else(|_| builtin.unwrap_or_default().to_string());
+        Query::new(&language, &src).map_err(|e| format!("{name} {file}.scm: {e}"))
     };
-    let highlights = Query::new(&language, &src).map_err(|e| format!("{name} highlights.scm: {e}"))?;
-    Ok(Lang { name, highlights, language, _lib: lib })
+    let highlights = query("highlights", shipped.map(|q| q.1))?;
+    let folds = query("folds", shipped.map(|q| q.2))?;
+    Ok(Lang { name, highlights, folds, language, _lib: lib })
 }
 
 pub struct Syntax {
@@ -187,6 +190,29 @@ impl Syntax {
         });
     }
 
+    /// Fold ranges as (first, last) lines, smallest first. A node ending at the start of a line
+    /// does not take that line; several captures in one match (`(use_declaration)+`) form one fold.
+    pub fn folds(&self) -> Vec<(usize, usize)> {
+        let Some(tree) = &self.tree else { return Vec::new() };
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&self.lang.folds, tree.root_node(), &[] as &[u8]); // fold queries test no text
+        let mut out = Vec::new();
+        while let Some(m) = matches.next() {
+            let (mut a, mut b) = (usize::MAX, 0);
+            for c in m.captures() {
+                let end = c.node.end_position();
+                a = a.min(c.node.start_position().row);
+                b = b.max(if end.column == 0 && end.row > 0 { end.row - 1 } else { end.row });
+            }
+            if b > a {
+                out.push((a, b));
+            }
+        }
+        out.sort_by_key(|&(a, b)| (b - a, a));
+        out.dedup();
+        out
+    }
+
     /// Reparses after edits, reusing the old tree. False when nothing changed since the last parse.
     pub fn parse(&mut self, rope: &Rope) -> bool {
         if !std::mem::take(&mut self.stale) {
@@ -212,13 +238,25 @@ mod tests {
     #[test]
     fn extensions_have_queries_and_grammars() {
         for (_, lang) in EXTENSIONS {
-            assert!(HIGHLIGHTS.iter().any(|(n, q)| n == lang && !q.is_empty()), "{lang}");
+            assert!(QUERIES.iter().any(|q| q.0 == *lang && !q.1.is_empty() && !q.2.is_empty()), "{lang}");
             assert!(GRAMMARS.iter().any(|g| g.0 == *lang), "{lang}");
         }
         assert!(build_grammar("nope", Path::new("/nonexistent"), Path::new("/nonexistent")).unwrap_err().contains("unknown"));
         let mut l = Languages { dir: Some(PathBuf::from("/nonexistent")), ..Default::default() };
         assert!(l.for_path(Path::new("x.txt")).is_none());
         assert!(l.for_path(Path::new("x.rs")).unwrap().err().unwrap().contains("syntax.update_grammars"));
+    }
+
+    /// Every built grammar loads with the shipped queries (missing grammars are skipped).
+    #[test]
+    fn shipped_queries_compile() {
+        let mut l = Languages { dir: std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl")), ..Default::default() };
+        for (ext, _) in EXTENSIONS {
+            match l.for_path(Path::new(&format!("x.{ext}"))).unwrap() {
+                Err(e) if !e.contains("update_grammars") => panic!("{e}"),
+                _ => {}
+            }
+        }
     }
 
     /// Needs the built rust grammar; skipped when it is not built.

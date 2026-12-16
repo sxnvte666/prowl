@@ -96,6 +96,7 @@ fn ex(i: usize) -> Target {
 
 pub(crate) struct Ctx<'a> {
     pub rope: &'a Rope,
+    buf: &'a crate::buffer::Buffer,
     pub head: usize,
     line: usize,
     col: usize,
@@ -111,8 +112,10 @@ impl Ctx<'_> {
         self.rope.line_to_char(l) + line_len(self.rope, l)
     }
 
-    fn vertical(&self, l: usize) -> Target {
-        let l = l.min(motion::last_line(self.rope));
+    /// `delta` screen rows up or down: a closed fold counts as one row.
+    fn vertical(&self, delta: isize) -> Target {
+        let last = self.buf.row_of(motion::last_line(self.rope));
+        let l = self.buf.line_of((self.buf.row_of(self.line) as isize + delta).clamp(0, last as isize) as usize);
         let c = self.want.unwrap_or(self.col);
         Some((self.rope.line_to_char(l) + c.min(line_len(self.rope, l)), Some(c), Kind::Linewise))
     }
@@ -370,7 +373,7 @@ impl Editor {
         let v = self.view();
         let rope = &self.buf().rope;
         let (line, col) = line_col(rope, v.sel.head);
-        let ctx = Ctx { rope, head: v.sel.head, line, col, want: v.want_col, n, explicit, rows: v.rows.max(1), op: op.map(|o| o.0) };
+        let ctx = Ctx { rope, buf: self.buf(), head: v.sel.head, line, col, want: v.want_col, n, explicit, rows: v.rows.max(1), op: op.map(|o| o.0) };
         let Some((to, want, kind)) = f(&ctx) else { return };
         let head = ctx.head;
         let len = rope.len_chars();
@@ -1002,8 +1005,8 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         }),
         ("motion.left", |e| e.go(|c| ex(c.head.saturating_sub(c.n).max(c.rope.line_to_char(c.line))))),
         ("motion.right", |e| e.go(|c| ex((c.head + c.n).min(c.line_end(c.line))))),
-        ("motion.down", |e| e.go(|c| c.vertical(c.line + c.n))),
-        ("motion.up", |e| e.go(|c| c.vertical(c.line.saturating_sub(c.n)))),
+        ("motion.down", |e| e.go(|c| c.vertical(c.n as isize))),
+        ("motion.up", |e| e.go(|c| c.vertical(-(c.n as isize)))),
         ("motion.word_next", |e| e.go(|c| c.word_next(false))),
         ("motion.big_word_next", |e| e.go(|c| c.word_next(true))),
         ("motion.word_end", |e| e.go(|c| Some((c.repeat(|i| motion::word_end(c.rope, i, false)), None, Inclusive)))),
@@ -1022,10 +1025,10 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.last_line", |e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { usize::MAX }))),
         ("motion.paragraph_next", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, true))))),
         ("motion.paragraph_prev", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, false))))),
-        ("motion.half_page_down", |e| e.go(|c| c.vertical(c.line + (c.rows / 2).max(1)))),
-        ("motion.half_page_up", |e| e.go(|c| c.vertical(c.line.saturating_sub((c.rows / 2).max(1))))),
-        ("motion.page_down", |e| e.go(|c| c.vertical(c.line + c.rows * c.n))),
-        ("motion.page_up", |e| e.go(|c| c.vertical(c.line.saturating_sub(c.rows * c.n)))),
+        ("motion.half_page_down", |e| e.go(|c| c.vertical((c.rows / 2).max(1) as isize))),
+        ("motion.half_page_up", |e| e.go(|c| c.vertical(-((c.rows / 2).max(1) as isize)))),
+        ("motion.page_down", |e| e.go(|c| c.vertical((c.rows * c.n) as isize))),
+        ("motion.page_up", |e| e.go(|c| c.vertical(-((c.rows * c.n) as isize)))),
         ("motion.find_next", |e| e.vim.want_char = Some(|e, ch| e.find(ch, true, false, false))),
         ("motion.till_next", |e| e.vim.want_char = Some(|e, ch| e.find(ch, true, true, false))),
         ("motion.find_prev", |e| e.vim.want_char = Some(|e, ch| e.find(ch, false, false, false))),

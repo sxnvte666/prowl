@@ -42,12 +42,12 @@
 
 (function_name) @function
 
-"@keyword" @keyword
-"@keyword" @keyword
-"@keyword" @keyword
-"@keyword" @keyword
-"@keyword" @keyword
-"@keyword" @keyword
+"@media" @keyword
+"@import" @keyword
+"@charset" @keyword
+"@namespace" @keyword
+"@supports" @keyword
+"@keyframes" @keyword
 (at_keyword) @keyword
 (to) @keyword
 (from) @keyword

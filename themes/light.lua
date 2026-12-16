@@ -26,6 +26,7 @@ return {
   },
   popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent" },
   search = { match = "#F1E2C4", current = "#E6C48A" },
+  fold = "#E6E2D8",
   syntax = {
     keyword = "#7A3FB0", ["function"] = "info", type = "warn", constructor = "warn",
     string = "ok", escape = "#A23C7A", comment = "text_muted", ["comment.documentation"] = "#6A6675",

@@ -29,6 +29,7 @@ return {
   },
   popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent" },
   search = { match = "#3D3326", current = "#6A4B24" },
+  fold = "#23222C", fold_text = "text_muted",
   -- syntax roles, by tree-sitter capture name; `function.method` falls back to `function`, and a
   -- capture with no role at all (like plain `variable`) is drawn in `text`.
   syntax = {
@@ -45,6 +46,7 @@ return {
     font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
     cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
     popup_width = 640, popup_rows = 12, row_height = 26,
+    fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
   },
   anim = { cursor_ms = 80, scroll_ms = 120 },
 }

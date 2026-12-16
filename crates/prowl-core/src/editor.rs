@@ -153,6 +153,7 @@ impl Registry {
         m.extend(cmds);
         modal::commands(&mut m);
         crate::search::commands(&mut m);
+        crate::fold::commands(&mut m);
         Self(m)
     }
 }
@@ -215,16 +216,20 @@ impl Editor {
         &self.buffers[self.views[self.focus].buf]
     }
 
+    /// Moves the cursor and scrolls to it. A cursor landing inside a closed fold opens it.
     pub(crate) fn set_sel(&mut self, sel: Sel) {
         let v = &mut self.views[self.focus];
         v.sel = sel;
         v.follow = true;
-        let (line, _) = motion::line_col(&self.buffers[v.buf].rope, sel.head);
+        let b = &mut self.buffers[v.buf];
+        let (line, _) = motion::line_col(&b.rope, sel.head);
+        b.folds.retain(|&(a, e)| !(a < line && line <= e));
+        let row = b.row_of(line);
         let top = v.scroll_y.target as usize;
-        if line < top {
-            v.scroll_y.target = line as f32;
-        } else if line >= top + v.rows.max(1) {
-            v.scroll_y.target = (line + 1 - v.rows.max(1)) as f32;
+        if row < top {
+            v.scroll_y.target = row as f32;
+        } else if row >= top + v.rows.max(1) {
+            v.scroll_y.target = (row + 1 - v.rows.max(1)) as f32;
         }
     }
 

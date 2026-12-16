@@ -80,6 +80,30 @@ impl Shaper {
     }
 }
 
+/// A closed fold's marker after its first line: the ellipsis, then the fold's last line when it
+/// is a short closer (`}`, `};`, `end`, `*/`). Brackets close right after it, `{…}`; words get
+/// spaces, `then … end`.
+fn fold_marker(rope: &Rope, last: usize, ellipsis: &str, out: &mut String) {
+    let line = rope.line(last);
+    let (mut start, mut end) = (None, 0);
+    for (i, c) in line.chars().take(line_len(rope, last)).enumerate() {
+        if !c.is_whitespace() {
+            start.get_or_insert(i);
+            end = i + 1;
+        }
+    }
+    let closer = line.slice(start.unwrap_or(end)..end);
+    let short = (1..=4).contains(&closer.len_chars());
+    let bracket = short && ")]}".contains(closer.char(0));
+    let space = if bracket { "" } else { " " };
+    out.push_str(space);
+    out.push_str(ellipsis);
+    if short {
+        out.push_str(space);
+        out.extend(closer.chunks());
+    }
+}
+
 /// Line `l` without its line break, into a reused String.
 fn line_text(rope: &Rope, l: usize, out: &mut String) {
     out.clear();
@@ -272,7 +296,7 @@ impl TextRenderer {
         let v = &editor.views[vi];
         let rope = &editor.buffers[v.buf].rope;
         let row = ((y - r.y - self.pad) / self.line_h + v.scroll_y.value).floor().max(0.0) as usize;
-        let line = row.min(rope.len_lines() - 1);
+        let line = editor.buffers[v.buf].line_of(row).min(rope.len_lines() - 1);
         line_text(rope, line, &mut self.scratch);
         let byte = self.shaper.get(&self.scratch).byte_at(x - r.x - self.pad + v.scroll_x.value);
         rope.byte_to_char(rope.line_to_byte(line) + byte)
@@ -315,7 +339,9 @@ impl TextRenderer {
             let cursor_byte = rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl);
             let cx = self.shaper.get(&text).x_at(cursor_byte);
             v.cursor_x.target = cx;
-            v.cursor_y.target = cl as f32;
+            // Vertical positions are screen rows: a closed fold takes one.
+            let cl_row = b.row_of(cl);
+            v.cursor_y.target = cl_row as f32;
             if v.follow {
                 let visible = (r.w - 2.0 * pad - cw).max(0.0);
                 if cx < v.scroll_x.target {
@@ -331,10 +357,12 @@ impl TextRenderer {
             let oy = (r.y + pad - v.scroll_y.value * lh).round();
             let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
-            self.instances.push(solid([r.x, oy + cl as f32 * lh, r.w, lh], theme.cursorline));
+            self.instances.push(solid([r.x, oy + cl_row as f32 * lh, r.w, lh], theme.cursorline));
 
-            let first = v.scroll_y.value.floor() as usize;
-            let last = (first + v.rows + 2).min(rope.len_lines());
+            let first_row = v.scroll_y.value.floor() as usize;
+            let first = b.line_of(first_row).min(rope.len_lines() - 1);
+            // Line range of what is shown (hidden lines inside it are searched too, not drawn).
+            let last = b.shown_lines(first).take(v.rows + 2).last().map_or(first, |l| l + 1);
             self.hl.clear();
             if editor.search.highlight && let Some(re) = &editor.search.regex {
                 // Only the visible lines are searched: a match reaching outside them is not drawn.
@@ -371,14 +399,21 @@ impl TextRenderer {
             }
             for pass in 0..2 {
                 // Pass 0: selection rects, then the cursor; pass 1: glyphs on top.
-                for l in first..last {
+                for (row, l) in (first_row..).zip(b.shown_lines(first)).take(v.rows + 2) {
                     line_text(rope, l, &mut text);
+                    let content = text.len();
+                    if let Some((_, end)) = b.closed_at(l) {
+                        fold_marker(rope, end, &theme.fold_ellipsis, &mut text);
+                    }
                     self.shaper.get(&text);
                     let shaped = &self.shaper.lines[text.as_str()]; // field borrow, so rasterize can use the fonts
-                    let y = oy + l as f32 * lh;
+                    let y = oy + row as f32 * lh;
                     let ls = rope.line_to_char(l);
                     let le = ls + line_len(rope, l);
                     if pass == 0 {
+                        if b.closed_at(l).is_some() {
+                            self.instances.push(solid([r.x, y, r.w, lh], theme.fold));
+                        }
                         let (lb, leb) = (rope.line_to_byte(l), rope.char_to_byte(le));
                         for &(s, e) in self.hl.iter().filter(|(s, e)| *s <= leb && *e > lb) {
                             let xa = shaped.x_at(s.max(lb) - lb);
@@ -396,13 +431,17 @@ impl TextRenderer {
                         continue;
                     }
                     let lb = rope.line_to_byte(l);
-                    let lend = lb + text.len();
+                    let lend = lb + content;
                     self.line_spans.clear();
                     self.line_spans.extend(self.spans.iter().filter(|s| s.0 < lend && s.1 > lb).map(|s| (s.0, s.1, s.2)));
                     for g in &shaped.glyphs {
                         // The innermost span (latest start, then earliest end) colors the glyph.
                         let at = lb + g.start;
-                        let fg = self.line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2);
+                        let fg = if g.start >= content {
+                            theme.fold_text
+                        } else {
+                            self.line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2)
+                        };
                         let p = g.physical((ox, y + self.baseline), 1.0);
                         let glyph = match self.glyphs.get(&p.cache_key) {
                             Some(g) => *g,
@@ -529,3 +568,22 @@ fn rasterize(swash: &mut SwashCache, fonts: &mut FontSystem, queue: &wgpu::Queue
     Some(Glyph { uv: [x as f32, y as f32], color, left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_markers() {
+        let rope = Rope::from_str("fn f() {\n    x\n}\nif a then\n  end\n/* c\n */\nuse a;\nuse long::path;\n");
+        let marker = |last| {
+            let mut s = String::from("first");
+            fold_marker(&rope, last, "…", &mut s);
+            s
+        };
+        assert_eq!(marker(2), "first…}");
+        assert_eq!(marker(4), "first … end");
+        assert_eq!(marker(6), "first … */");
+        assert_eq!(marker(8), "first …", "a long last line is left out");
+    }
+}
