@@ -599,7 +599,8 @@ impl Editor {
     }
 
     fn request_completion(&mut self) {
-        if !self.vim.mode.is_typing() || self.buf().lsp.is_none() {
+        // shortcut: no completion with multiple cursors (an accepted item would land at one only); apply it at each if missed.
+        if !self.vim.mode.is_typing() || self.buf().lsp.is_none() || !self.buf().cursors.is_empty() {
             return;
         }
         let Some((ci, params)) = self.at_cursor() else { return };

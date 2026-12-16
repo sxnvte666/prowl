@@ -130,7 +130,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 - **M3, tree-sitter:** highlighting, folding, text objects, indentation, autopairs (insert and skip over closing pairs, language-aware).
 - **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save, and the same through the mouse: hover by resting the pointer, Ctrl+click to the definition (decision 0006). Semantic tokens are left for later. References and the diagnostics list need the M5 picker.
 - **M5, search and files:** grep, fuzzy file finder, file manager with preview. All lists use one picker styled after the design's Diagnostics ("Problems") artboard: header with filter chips and counts and a Buffer/Project switch, rows of icon, text, file and line:col, a strip under the list (quick fix, or a preview of the code around the match), key hints at the bottom. The diagnostics list opens with `SPC e`. Carried over from M4: references (`grr`, and Ctrl+click on a declaration), choosing between several definitions, error/warning counts in the status bar. Done (decision 0007): also file operations in the file manager, Nerd Font file icons, syntax colors in previews, and every overlay animated.
-- **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, macros, Claude Code integration, dashboard, build buffer.
+- **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, macros, Claude Code integration, dashboard, build buffer. Done so far (decision 0008): macros, multiple cursors, and from section 4 line numbers (relative), the buffer bar (a tab bar per pane) and `:wq!`.
 
 ## 6. Rules for Claude Code
 

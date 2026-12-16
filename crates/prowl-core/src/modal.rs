@@ -81,11 +81,11 @@ pub struct Vim {
     replaying: bool,
     /// Insert with a count (`3ix`): times, where the typed text starts, and whether each copy
     /// goes on its own line (`3O`).
-    insert: Option<(usize, usize, bool)>,
+    pub(crate) insert: Option<(usize, usize, bool)>,
     /// Keys of an unfinished command (`"a2d`), for the status line.
     pub pending: String,
     /// Replace mode: where each char was typed and the char it overwrote (None: appended).
-    replaced: Vec<(usize, Option<char>)>,
+    pub(crate) replaced: Vec<(usize, Option<char>)>,
     /// First and last line of the last Visual selection: the `'<` and `'>` marks.
     pub(crate) last_visual: Option<(usize, usize)>,
     /// `q`: the register being recorded and the key presses so far, as `key` got them.
@@ -96,6 +96,15 @@ pub struct Vim {
     macro_depth: usize,
     /// "recording @a" while recording, for the status line.
     pub recording: String,
+    /// Multiple cursors (mc.rs): keys of the command in progress, whether one of its commands
+    /// stays at the view's cursor, the mode, buffer and undo step it started in, and whether the
+    /// extra cursors are running it now.
+    pub(crate) mc_keys: Keys,
+    pub(crate) mc_local: bool,
+    pub(crate) mc_mode: Mode,
+    pub(crate) mc_buf: usize,
+    pub(crate) mc_step: usize,
+    pub(crate) mc_replaying: bool,
 }
 
 /// New head, the column to keep for vertical moves, and how an operator uses the range.
@@ -124,7 +133,7 @@ impl Ctx<'_> {
     }
 
     /// `delta` screen rows up or down: a closed fold counts as one row.
-    fn vertical(&self, delta: isize) -> Target {
+    pub(crate) fn vertical(&self, delta: isize) -> Target {
         let last = self.buf.row_of(motion::last_line(self.rope));
         let l = self.buf.line_of((self.buf.row_of(self.line) as isize + delta).clamp(0, last as isize) as usize);
         let c = self.want.unwrap_or(self.col);
@@ -176,7 +185,8 @@ fn indent(rope: &Rope, line: usize) -> String {
 }
 
 enum Found {
-    Run(Command),
+    /// The command, and whether it runs at every cursor (`mc::per_cursor`).
+    Run(Command, bool),
     Unknown(String),
     Prefix,
     Nothing,
@@ -197,7 +207,7 @@ impl Editor {
 
     fn find_command(&self, chain: &[&str], seq: &str) -> Found {
         match self.keymaps.lookup(chain, seq) {
-            Lookup::Command(name) => self.registry.get(name).map_or_else(|| Found::Unknown(name.into()), Found::Run),
+            Lookup::Command(name) => self.registry.get(name).map_or_else(|| Found::Unknown(name.into()), |c| Found::Run(c, crate::mc::per_cursor(name))),
             Lookup::Prefix => Found::Prefix,
             Lookup::None => Found::Nothing,
         }
@@ -209,18 +219,19 @@ impl Editor {
         // Only typed keys: not those a macro or `.` replays.
         if self.vim.macro_depth == 0
             && !self.vim.replaying
+            && !self.vim.mc_replaying
             && let Some((_, keys)) = &mut self.vim.macro_rec
         {
             keys.push((key.into(), text.map(Into::into)));
         }
         if self.search.confirm.is_some() {
-            if let Found::Run(cmd) = self.find_command(&["confirm"], key) {
+            if let Found::Run(cmd, _) = self.find_command(&["confirm"], key) {
                 self.run(cmd);
             }
             return;
         }
         if self.menu.is_some() {
-            if let Found::Run(cmd) = self.find_command(&["menu"], key) {
+            if let Found::Run(cmd, _) = self.find_command(&["menu"], key) {
                 self.run(cmd);
             }
             return;
@@ -228,7 +239,7 @@ impl Editor {
         if self.files.is_some() && self.palette.is_none() {
             let typing = self.files.as_ref().is_some_and(|fm| fm.typing);
             match self.find_command(if typing { &["files.search"] } else { &["files"] }, key) {
-                Found::Run(cmd) => self.run(cmd),
+                Found::Run(cmd, _) => self.run(cmd),
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ if typing && text.is_some() => self.files_search_edit(text),
                 _ => {}
@@ -238,8 +249,9 @@ impl Editor {
         if self.palette.is_some() {
             // Recorded too, so `.` repeats `d/foo<Enter>`.
             let typed = self.palette.as_ref().is_some_and(|p| p.typed());
+            self.vim.mc_keys.clear(); // a command through the palette stays at the view's cursor
             match self.find_command(if typed { &["palette"] } else { &["picker", "palette"] }, key) {
-                Found::Run(cmd) => {
+                Found::Run(cmd, _) => {
                     self.record(Input::Key(key.into()));
                     self.run(cmd);
                 }
@@ -254,10 +266,18 @@ impl Editor {
                 }
             }
         } else {
-            if self.vim.rec.is_none() && !self.vim.replaying && self.vim.mode == Mode::Normal && self.idle() {
+            if self.vim.rec.is_none() && !self.vim.replaying && !self.vim.mc_replaying && self.vim.mode == Mode::Normal && self.idle() {
                 self.vim.rec = Some((Vec::new(), self.view().buf, self.buf().version));
             }
+            // Keys a macro or `.` replays are repeated at the cursors as the `@a` or `.` they came from.
+            let mc = !self.buf().cursors.is_empty() && !self.vim.mc_replaying && !self.vim.replaying && self.vim.macro_depth == 0;
+            if mc && self.vim.mc_keys.is_empty() {
+                (self.vim.mc_mode, self.vim.mc_buf, self.vim.mc_step, self.vim.mc_local) = (self.vim.mode, self.view().buf, self.buf().step(), false);
+            }
             self.dispatch(key, text);
+            if mc {
+                self.mc_after(key, text);
+            }
             if !self.idle() && key_char(key).is_some() {
                 self.vim.pending.push_str(if key == "space" { "␣" } else { key });
             }
@@ -284,7 +304,7 @@ impl Editor {
         }
     }
 
-    fn idle(&self) -> bool {
+    pub(crate) fn idle(&self) -> bool {
         let v = &self.vim;
         v.seq.is_empty() && v.count.is_none() && v.op.is_none() && !v.reg_prefix && v.register.is_none() && v.want_char.is_none()
     }
@@ -328,7 +348,8 @@ impl Editor {
         }
         let seq = if self.vim.seq.is_empty() { key.to_string() } else { format!("{} {key}", self.vim.seq) };
         match self.find_command(self.chain(), &seq) {
-            Found::Run(cmd) => {
+            Found::Run(cmd, every) => {
+                self.vim.mc_local |= !every;
                 self.vim.seq.clear();
                 self.record(Input::Key(key.into()));
                 self.run(cmd);
@@ -742,6 +763,9 @@ impl Editor {
             }
         }
         let was = self.vim.mode;
+        if was == Mode::Normal && self.idle() {
+            self.mc_clear();
+        }
         self.cancel();
         self.vim.mode = Mode::Normal;
         let bi = self.view().buf;
@@ -1012,16 +1036,27 @@ impl Editor {
         };
         match cmd {
             "" => {}
-            "w" => self.save(),
             "q" if self.views.len() > 1 => self.close_window(),
             "q" | "qa" => quit(self),
             "q!" | "qa!" => self.quit = true,
-            "w!" => self.save(),
+            "w" | "w!" if !arg.is_empty() => {
+                self.save_as(arg, cmd == "w!");
+            }
+            "w" | "w!" => self.save(),
             "wq" | "x" | "wq!" | "x!" => {
-                self.save();
+                if arg.is_empty() || self.buf().path.is_some() {
+                    self.save();
+                } else if !self.save_as(arg, cmd.ends_with('!')) {
+                    return;
+                }
                 if !self.buf().dirty() {
                     // `!`: quit even when other buffers have unsaved changes.
                     if self.views.len() > 1 { self.close_window() } else if cmd.ends_with('!') { self.quit = true } else { quit(self) }
+                }
+            }
+            "enew" => {
+                if let Some(c) = self.registry.get("buffer.new") {
+                    c(self);
                 }
             }
             "e" if arg.is_empty() => self.open_palette(PaletteKind::Open),
@@ -1059,6 +1094,10 @@ impl Editor {
             },
         };
         self.vim.mode = Mode::Normal;
+        // Opened from the file manager or a picker over it: the manager closes too.
+        if let Some(fm) = self.files.take() {
+            self.files_closing = Some(fm);
+        }
         self.show_buffer(i);
         self.remember(&path);
         if open.is_none() {
@@ -1466,6 +1505,79 @@ mod tests {
         assert_eq!(text(&e), "  a yZx\nb\n");
         keys(&mut e, "Iq<esc>");
         assert_eq!(text(&e), "  qa yZx\nb\n");
+    }
+
+    #[test]
+    fn multiple_cursors() {
+        let mut e = ed("foo a foo\nbar foo\n");
+        keys(&mut e, "gzm");
+        assert_eq!(e.buf().cursors.len(), 2);
+        keys(&mut e, "ciwxy<esc>");
+        assert_eq!(text(&e), "xy a xy\nbar xy\n", "each cursor ran ciw and got the typed text");
+        keys(&mut e, "u");
+        assert_eq!(text(&e), "foo a foo\nbar foo\n", "one undo step");
+        keys(&mut e, "<esc>");
+        assert!(e.buf().cursors.is_empty(), "Esc in Normal drops them");
+
+        let mut e = ed("a1\na2\na3\n");
+        keys(&mut e, "gzjgzjA;<esc>");
+        assert_eq!(text(&e), "a1;\na2;\na3;\n");
+        keys(&mut e, "<esc>ggVjjgzAa!<esc>");
+        assert_eq!(text(&e), "a1;!\na2;!\na3;!\n", "gzA: a cursor at each line's end");
+        let mut e = ed("ab ab\nab\n");
+        e.key("C-n", None);
+        e.key("C-n", None);
+        keys(&mut e, "x");
+        assert_eq!(text(&e), "b b\nb\n", "Ctrl+N twice, then x deletes at all three");
+        let mut e = ed("x1 x1\n");
+        keys(&mut e, "qaA!<esc>q0");
+        e.key("C-n", None);
+        keys(&mut e, "@a");
+        assert_eq!(text(&e), "x1 x1!!!\n", "a macro plays at every cursor");
+    }
+
+    #[test]
+    fn enew_and_write_as() {
+        let dir = std::env::temp_dir().join(format!("prowl-wname-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("new.txt");
+        let mut e = ed("x\n");
+        keys(&mut e, ":enew<cr>ihi<esc>");
+        assert_eq!((e.buffers.len(), text(&e).as_str()), (2, "hi"));
+        keys(&mut e, &format!(":w {}<cr>", file.display()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hi");
+        assert!(!e.buf().dirty() && e.buf().path.as_deref() == Some(file.as_path()));
+        keys(&mut e, &format!(":enew<cr>:w {}<cr>", file.display()));
+        assert!(e.message.contains("exists"), "no overwrite without !");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extra_cursors_keep_their_column() {
+        // Two columns of cursors: line 0 and line 4, column 5; short lines below each.
+        let mut e = ed("abcdefgh\nab\nabcdefgh\nabcdefghij\nabcdefgh\nab\nabcdefgh\nabc\n");
+        keys(&mut e, "5l");
+        e.mc_click(0, e.buf().rope.line_to_char(4) + 5);
+        keys(&mut e, "jj");
+        let heads = |e: &Editor| {
+            let mut h: Vec<_> = e.buf().cursors.iter().map(|c| c.sel.head).chain([e.view().sel.head]).map(|i| line_col(&e.buf().rope, i)).collect();
+            h.sort();
+            h
+        };
+        assert_eq!(heads(&e), [(2, 5), (6, 5)], "back at column 5 after crossing a short line");
+        keys(&mut e, "k$j");
+        assert_eq!(heads(&e), [(2, 7), (6, 7)], "`$` sticks to the line end at every cursor");
+        keys(&mut e, "j");
+        assert_eq!(heads(&e), [(3, 9), (7, 2)]);
+    }
+
+    #[test]
+    fn alt_click_adds_and_removes_cursors() {
+        let mut e = ed("abc\ndef\n");
+        e.mc_click(0, 5);
+        assert_eq!((e.view().sel.head, e.buf().cursors.clone()), (5, vec![crate::buffer::Cursor::at(0)]));
+        e.mc_click(0, 0);
+        assert!(e.buf().cursors.is_empty(), "again: off");
     }
 
     #[test]

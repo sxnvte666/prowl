@@ -132,7 +132,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 23] = [
+        let cmds: [(&'static str, Command); 25] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -154,9 +154,14 @@ impl Registry {
             ("buffer.next", |e| e.cycle_buffer(1)),
             ("buffer.prev", |e| e.cycle_buffer(e.buffers.len() - 1)),
             ("buffer.close", Editor::close_buffer),
+            ("buffer.new", |e| {
+                e.buffers.push(Buffer::new("", None));
+                e.show_buffer(e.buffers.len() - 1);
+            }),
             ("window.split_right", |e| e.split(true)),
             ("window.split_down", |e| e.split(false)),
             ("window.close", Editor::close_window),
+            ("view.center", Editor::center),
             ("window.focus_next", |e| e.cycle_focus(1)),
             ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
             ("theme.reload", |e| e.reload_theme = true),
@@ -171,6 +176,7 @@ impl Registry {
         crate::lsp::commands(&mut m);
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
+        crate::mc::commands(&mut m);
         Self(m)
     }
 }
@@ -477,6 +483,44 @@ impl Editor {
         self.lsp_saved(bi);
     }
 
+    /// `:w path`: a buffer without a file gets this one and is saved; a buffer with one is
+    /// written to `path` as a copy and keeps its own. An existing file needs `force` (`:w!`).
+    pub(crate) fn save_as(&mut self, path: &str, force: bool) -> bool {
+        let path = crate::palette::expand(path);
+        if !force && path.exists() {
+            self.message = format!("{} exists (add ! to overwrite)", path.display());
+            return false;
+        }
+        let bi = self.views[self.focus].buf;
+        let b = &self.buffers[bi];
+        if b.path.is_some() {
+            let text = if b.crlf { b.rope.to_string().replace('\n', "\r\n") } else { b.rope.to_string() };
+            self.message = match std::fs::write(&path, text) {
+                Ok(()) => format!("wrote a copy to {}", path.display()),
+                Err(e) => format!("save failed: {e}"),
+            };
+            return false; // the buffer itself is not saved
+        }
+        self.buffers[bi].path = Some(path.clone());
+        self.save();
+        if self.buffers[bi].dirty() {
+            self.buffers[bi].path = None; // failed: stays a scratch buffer
+            return false;
+        }
+        self.remember(&path);
+        self.attach_syntax(bi);
+        self.attach_lsp(bi);
+        true
+    }
+
+    /// `zz`: scrolls so the cursor's line is in the middle of the view (smoothly, as any scroll).
+    fn center(&mut self) {
+        let v = &mut self.views[self.focus];
+        let b = &self.buffers[v.buf];
+        let row = b.row_of(b.rope.char_to_line(v.sel.head));
+        v.scroll_y.target = row.saturating_sub(v.rows.max(1) / 2) as f32;
+    }
+
     pub(crate) fn clamp_other_views(&mut self) {
         let buf = self.views[self.focus].buf;
         let len = self.buffers[buf].rope.len_chars();
@@ -595,6 +639,15 @@ impl Editor {
         }
     }
 
+    /// A click on a tab: focuses the view and shows the buffer in it.
+    pub fn click_tab(&mut self, view: usize, buf: usize) {
+        self.lsp.hover = None;
+        self.focus = view;
+        if self.views[view].buf != buf {
+            self.show_buffer(buf);
+        }
+    }
+
     /// Focuses the view and places the cursor; `extend` keeps the anchor (mouse drag).
     pub fn click(&mut self, view: usize, at: usize, extend: bool) {
         self.lsp.hover = None;
@@ -673,6 +726,18 @@ mod tests {
         assert!(!e.quit);
         run(&mut e, &r, "editor.quit");
         assert!(e.quit);
+    }
+
+    #[test]
+    fn center_scrolls_the_cursor_line_to_the_middle() {
+        let (mut e, r) = ed(&"x\n".repeat(100));
+        e.views[0].rows = 10;
+        e.set_sel(Sel::at(e.buf().rope.line_to_char(50)));
+        run(&mut e, &r, "view.center");
+        assert_eq!(e.view().scroll_y.target, 45.0);
+        e.set_sel(Sel::at(2));
+        run(&mut e, &r, "view.center");
+        assert_eq!(e.view().scroll_y.target, 0.0, "not above the first line");
     }
 
     #[test]

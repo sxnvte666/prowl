@@ -4,6 +4,7 @@ use std::{collections::HashMap, fmt::Write};
 
 use cosmic_text::{Attrs, AttrsList, BufferLine, CacheKey, Ellipsize, Family, FontSystem, Hinting, LayoutGlyph, LineEnding, Shaping, SwashCache, SwashContent, Wrap};
 use prowl_core::{
+    anim::Smooth,
     editor::Editor,
     layout::Rect,
     motion::{line_col, line_len},
@@ -144,6 +145,9 @@ pub struct TextRenderer {
     /// The focused cursor's top left in physical pixels, for popups anchored to it.
     pub cursor: [f32; 2],
     numbers: LineNumbers,
+    /// The focused view's extra cursors gliding like the main one. Placed at once when their
+    /// number changes or they come into view.
+    extras: Vec<Extra>,
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -266,6 +270,7 @@ impl TextRenderer {
             query_cursor: QueryCursor::new(),
             cursor: [0.0; 2],
             numbers: LineNumbers::Off,
+            extras: Vec::new(),
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -386,6 +391,8 @@ impl TextRenderer {
                 _ => theme.cursor_normal,
             };
             let block = focused && shape == CursorShape::Block;
+            let visual = focused && matches!(editor.vim.mode, Mode::Visual | Mode::VisualLine);
+            let vline = editor.vim.mode == Mode::VisualLine;
             let v = &mut editor.views[vi];
             // An edited tree that is not reparsed yet still has the right offsets: the edit shows now,
             // with the edited token's old colors until the reparse after this frame.
@@ -421,6 +428,14 @@ impl TextRenderer {
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
             self.instances.push(solid([r.x, oy + cl_row as f32 * lh, r.w, lh], theme.cursorline));
 
+            let snap = focused && self.extras.len() != b.cursors.len();
+            if snap {
+                self.extras.clear();
+                self.extras.resize(b.cursors.len(), Default::default());
+            }
+            for e in &mut self.extras {
+                (e.was, e.shown) = (e.shown, false);
+            }
             let first_row = v.scroll_y.value.floor() as usize;
             let first = b.line_of(first_row).min(rope.len_lines() - 1);
             // Line range of what is shown (hidden lines inside it are searched too, not drawn).
@@ -492,6 +507,31 @@ impl TextRenderer {
                             let nl = if sel.end > le { cw } else { 0.0 };
                             self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], theme.selection));
                         }
+                        // Multiple cursors: each one's Visual selection, then the cursor.
+                        for (ci, c) in b.cursors.iter().map(|c| &c.sel).enumerate() {
+                            let mut r = c.range();
+                            if visual {
+                                r.end = (r.end + 1).min(rope.len_chars());
+                                if vline {
+                                    r = rope.line_to_char(rope.char_to_line(r.start))..rope.line_to_char((rope.char_to_line(r.end.saturating_sub(1)) + 1).min(rope.len_lines()));
+                                }
+                            }
+                            let x = |c: usize| shaped.x_at(rope.char_to_byte(c) - rope.line_to_byte(l));
+                            if visual && r.start <= le && r.end > ls {
+                                let (xa, xb) = (x(r.start.max(ls)), x(r.end.min(le)));
+                                let nl = if r.end > le { cw } else { 0.0 };
+                                self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], theme.selection));
+                            }
+                            if (ls..=le).contains(&c.head) {
+                                if focused {
+                                    // Drawn with the main cursor, from where they glide.
+                                    let e = &mut self.extras[ci];
+                                    (e.x.target, e.row.target, e.shown) = (x(c.head), row as f32, true);
+                                } else {
+                                    self.instances.push(solid(cursor_rect(shape, ox + x(c.head), y, cw, lh, thin), theme.cursor_extra));
+                                }
+                            }
+                        }
                         // shortcut: every diagnostic is checked on every visible line; index by line if a file has thousands.
                         for d in b.diagnostics.iter().filter(|d| d.start <= le && d.end >= ls) {
                             let b = |c: usize| rope.char_to_byte(c.clamp(ls, le)) - rope.line_to_byte(l);
@@ -514,7 +554,8 @@ impl TextRenderer {
                     atlas.push(&shaped.glyphs, (ox, y + self.baseline), &mut self.instances, |g| {
                         // The innermost span (latest start, then earliest end) colors the glyph.
                         let at = lb + g.start;
-                        if block && l == cl && g.start == cursor_byte {
+                        // shortcut: each glyph checks every extra cursor; index them by line if hundreds show up.
+                        if block && (l == cl && g.start == cursor_byte || b.cursors.iter().any(|c| rope.char_to_byte(c.sel.head) == at)) {
                             theme.cursor_text
                         } else if link.is_some_and(|(a, e)| a <= at && at < e) {
                             theme.link
@@ -539,6 +580,13 @@ impl TextRenderer {
                     }
                 }
                 if pass == 0 && focused {
+                    for e in self.extras.iter_mut().filter(|e| e.shown) {
+                        if snap || !e.was {
+                            (e.x.value, e.row.value) = (e.x.target, e.row.target);
+                        }
+                        animating |= e.x.step(dt, theme.cursor_anim_ms) | e.row.step(dt, theme.cursor_anim_ms);
+                        self.instances.push(solid(cursor_rect(shape, ox + e.x.value, oy + e.row.value * lh, cw, lh, thin), theme.cursor_extra));
+                    }
                     let (x, y) = (ox + v.cursor_x.value, oy + v.cursor_y.value * lh);
                     self.cursor = [x, y];
                     let rect = match (focused, shape) {
@@ -608,6 +656,25 @@ impl TextRenderer {
         }
         queue.submit([encoder.finish()]);
         animating
+    }
+}
+
+/// An extra cursor's x (pixels from the text's start) and screen row, and whether it is on
+/// screen in this frame and was in the last one.
+#[derive(Clone, Copy, Default)]
+struct Extra {
+    x: Smooth,
+    row: Smooth,
+    shown: bool,
+    was: bool,
+}
+
+/// A cursor of `shape` with its top left at (x, y).
+fn cursor_rect(shape: CursorShape, x: f32, y: f32, cw: f32, lh: f32, thin: f32) -> [f32; 4] {
+    match shape {
+        CursorShape::Block => [x, y, cw, lh],
+        CursorShape::Underline => [x, y + lh - thin, cw, thin],
+        CursorShape::Bar => [x, y, thin, lh],
     }
 }
 

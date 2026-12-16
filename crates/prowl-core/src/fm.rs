@@ -268,8 +268,7 @@ impl Editor {
             }
             return;
         }
-        self.files_close();
-        self.open_path(&path.to_string_lossy());
+        self.open_path(&path.to_string_lossy()); // closes the manager, search or marks or not
     }
 
     fn files_toggle_hidden(&mut self) {
@@ -723,6 +722,9 @@ mod tests {
         assert!(e.menu.is_none() && e.file_clip.is_some(), "the menu ran files.copy");
         keys(&mut e, &["escape"]);
         assert!(e.files.is_none());
+        keys(&mut e, &["space", ".", "/", "g", "a", "m", "enter", "enter"]);
+        assert!(e.files.is_none(), "a file opened from a search closes the manager");
+        assert_eq!(e.buf().name(), "gamma.txt");
         std::fs::remove_dir_all(root).unwrap();
     }
 

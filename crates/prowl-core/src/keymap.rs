@@ -251,6 +251,13 @@ impl Default for Keymaps {
             ("C-r", "edit.redo"),
             (".", "edit.repeat"),
             ("q", "macro.record"),
+            ("z z", "view.center"),
+            ("C-n", "mc.add_next"),
+            ("g z d", "mc.add_next"),
+            ("g z m", "mc.add_all"),
+            ("g z j", "mc.add_below"),
+            ("g z k", "mc.add_above"),
+            ("g z q", "mc.clear"),
             ("@", "macro.play"),
             ("&", "edit.substitute_repeat"),
             ("z a", "fold.toggle"),
@@ -320,6 +327,11 @@ impl Default for Keymaps {
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank")]);
         bind("text.visual", objects);
         bind("text.visual", &[
+            ("C-n", "mc.add_next"),
+            ("g z d", "mc.add_next"),
+            ("g z m", "mc.add_all"),
+            ("g z I", "mc.add_line_starts"),
+            ("g z A", "mc.add_line_ends"),
             ("g r a", "lsp.code_action"),
             ("escape", "mode.normal"),
             ("v", "mode.visual"),

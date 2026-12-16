@@ -146,18 +146,10 @@ impl Editor {
     /// `*` and `#`: the keyword under or after the cursor, as a whole word.
     fn search_word(&mut self, forward: bool) {
         let rope = &self.buf().rope;
-        let head = self.view().sel.head;
-        let l = rope.char_to_line(head);
-        let (start, end) = (rope.line_to_char(l), rope.line_to_char(l) + line_len(rope, l));
-        let kw = |i: usize| rope.char(i).is_alphanumeric() || rope.char(i) == '_';
-        let Some(mut s) = (head..end).find(|&i| kw(i)) else {
+        let Some(std::ops::Range { start: s, end: e }) = word_at(rope, self.view().sel.head) else {
             self.message = "no identifier under cursor".into();
             return self.cancel();
         };
-        while s > start && kw(s - 1) {
-            s -= 1;
-        }
-        let e = (s..end).find(|&i| !kw(i)).unwrap_or(end);
         let pat = format!(r"\<{}\>", rope.slice(s..e));
         if !self.set_pattern(&pat, false) {
             return self.cancel();
@@ -410,6 +402,18 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
         }),
     ];
     m.extend(cmds.iter().copied());
+}
+
+/// The identifier under or after `head` on its line, as `*` takes it.
+pub(crate) fn word_at(rope: &ropey::Rope, head: usize) -> Option<std::ops::Range<usize>> {
+    let l = rope.char_to_line(head);
+    let (start, end) = (rope.line_to_char(l), rope.line_to_char(l) + line_len(rope, l));
+    let kw = |i: usize| rope.char(i).is_alphanumeric() || rope.char(i) == '_';
+    let mut s = (head..end).find(|&i| kw(i))?;
+    while s > start && kw(s - 1) {
+        s -= 1;
+    }
+    Some(s..(s..end).find(|&i| !kw(i)).unwrap_or(end))
 }
 
 #[cfg(test)]

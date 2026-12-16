@@ -49,6 +49,19 @@ pub struct StatusBar {
     /// The context menu's fade and gliding selection, and where it was drawn.
     ctx_menu: Glide,
     menu_hits: Hits,
+    /// Each pane's tab underline, gliding: x and width (points). Where each tab was drawn, with
+    /// its view and buffer.
+    tab_glide: Vec<[Smooth; 2]>,
+    tab_hits: Vec<(Rect, usize, usize)>,
+}
+
+/// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
+#[derive(Clone, Copy)]
+pub struct Tabs<'a> {
+    /// Buffer names, and whether each has unsaved changes.
+    pub names: &'a [(String, bool)],
+    /// Each pane: its view, the buffer it shows, and its strip (physical pixels: x, y, w, h).
+    pub panes: &'a [(usize, usize, [f32; 4])],
 }
 
 /// An overlay's card and rows for the mouse: the card, then the rows' area with the row height
@@ -111,6 +124,7 @@ pub struct Status<'a> {
     /// "recording @a" while a macro records.
     pub recording: &'a str,
     pub position: &'a str,
+    pub tabs: Tabs<'a>,
     /// Diagnostics in every file.
     pub errors: usize,
     pub warnings: usize,
@@ -150,7 +164,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -231,6 +245,12 @@ impl StatusBar {
         Some((col, if col == 1 { self.fm_hits.row(p) } else { None }))
     }
 
+    /// The view and buffer of the tab at the physical point (x, y).
+    pub fn tab_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let p = self.point(x, y);
+        self.tab_hits.iter().find(|t| t.0.contains(p)).map(|t| (t.1, t.2))
+    }
+
     /// The physical point (x, y) is on the hover card.
     pub fn over_hover(&self, x: f32, y: f32) -> bool {
         self.hover_rect.is_some_and(|r| r.contains(self.point(x, y)))
@@ -296,6 +316,7 @@ impl StatusBar {
                 }
             }
             p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, s.pending, font.clone(), color(theme.statusline_accent));
+            animating |= draw_tabs(&mut self.tab_glide, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
             // The file manager and palettes fade and rise in like the hover card, and fade out after they closed.
             let room = Rect::from_min_max(screen.min, Pos2::new(screen.right(), bar.top()));
             self.fm.fade.target = if files.is_some() { 1.0 } else { 0.0 };
@@ -954,4 +975,44 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
         }
     }
     moving
+}/// Each pane's tab bar (design: Main), the shown buffer's tab scrolled into view, its
+/// underline gliding to it. True while an underline moves.
+fn draw_tabs(glides: &mut Vec<[Smooth; 2]>, hits: &mut Vec<(Rect, usize, usize)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
+    hits.clear();
+    glides.resize(tabs.panes.len(), Default::default());
+    let font = FontId::proportional(theme.ui_font_size);
+    let pad = theme.padding;
+    let mut moving = false;
+    for (&(vi, shown, r), glide) in tabs.panes.iter().zip(glides) {
+        let strip = Rect::from_min_size(Pos2::new(r[0], r[1]) / ppp, Vec2::new(r[2], r[3]) / ppp);
+        p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
+        let p = p.with_clip_rect(strip);
+        let galleys: Vec<_> = tabs.names.iter().enumerate().map(|(i, (name, dirty))| {
+            let c = if i == shown { theme.tabbar_active_text } else { theme.tabbar_text };
+            p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c))
+        }).collect();
+        let right = |i: usize| galleys[..=i].iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>();
+        // Scrolled left just enough that the shown tab ends inside the strip.
+        let mut x = strip.left() - (right(shown.min(galleys.len().saturating_sub(1))) - strip.width()).max(0.0);
+        for (i, g) in galleys.into_iter().enumerate() {
+            let tab = Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(g.size().x + 2.0 * pad, strip.height()));
+            if i == shown {
+                p.rect_filled(tab, 0.0, color(theme.tabbar_active));
+                [glide[0].target, glide[1].target] = [tab.left(), tab.width()];
+            }
+            p.galley(Pos2::new(tab.left() + pad, tab.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            hits.push((tab.intersect(strip), vi, i));
+            x = tab.right();
+        }
+        if glide[1].value == 0.0 {
+            [glide[0].value, glide[1].value] = [glide[0].target, glide[1].target];
+        }
+        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms);
+        let line = 2.0 * theme.border_width;
+        p.rect_filled(Rect::from_min_size(Pos2::new(glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, color(theme.tabbar_accent));
+    }
+    moving
 }
+
+
+

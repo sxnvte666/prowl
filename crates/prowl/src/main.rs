@@ -269,6 +269,9 @@ struct App {
     /// The pointer shows a hand (over a Ctrl link).
     hand: bool,
     panes: Vec<(usize, Rect)>,
+    /// Each pane's tab strip (view, buffer, rect) and every buffer's name and dirty flag.
+    tab_panes: Vec<(usize, usize, [f32; 4])>,
+    tab_names: Vec<(String, bool)>,
     position: String,
     last_frame: Instant,
     was_animating: bool,
@@ -644,6 +647,11 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
+                if pressed && let Some((vi, buf)) = st.status.tab_at(x, y) {
+                    st.editor.click_tab(vi, buf);
+                    st.window.request_redraw();
+                    return;
+                }
                 if pressed && let Some(i) = st.status.menu_row(x, y) {
                     if let Some(c) = &mut st.editor.lsp.completion {
                         c.menu.selected = i;
@@ -658,6 +666,12 @@ impl ApplicationHandler<Wake> for App {
                 if pressed && let Some((vi, r)) = self.pane_at(x, y) {
                     let st = self.st.as_mut().unwrap();
                     let at = st.renderer.hit(&st.editor, vi, r, x, y);
+                    if self.mods.alt_key() {
+                        st.editor.mc_click(vi, at);
+                        self.dragging = false;
+                        st.window.request_redraw();
+                        return;
+                    }
                     st.editor.click(vi, at, self.mods.shift_key());
                     // Ctrl+click: go to the definition of what was clicked.
                     if self.mods.control_key() && let Some(cmd) = st.editor.registry.get("lsp.definition") {
@@ -742,6 +756,17 @@ impl ApplicationHandler<Wake> for App {
                 let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
                 self.panes.clear();
                 st.editor.layout.rects(area, (self.theme.border_width * scale).round(), &mut self.panes);
+                // The tab bar takes the top of each pane.
+                let th = (self.theme.tabbar_height * scale).round();
+                self.tab_panes.clear();
+                self.tab_names.clear();
+                if th > 0.0 {
+                    for (vi, r) in &mut self.panes {
+                        self.tab_panes.push((*vi, st.editor.views[*vi].buf, [r.x, r.y, r.w, th.min(r.h)]));
+                        (r.y, r.h) = (r.y + th, (r.h - th).max(0.0));
+                    }
+                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty())));
+                }
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
 
                 st.editor.prepare_overlays();
@@ -761,7 +786,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, errors, warnings };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes }, errors, warnings };
                 let e = &st.editor;
                 let overlays = Overlays { palette: e.palette.as_ref(), closing: e.closing.as_ref(), files: e.files.as_ref(), files_closing: e.files_closing.as_ref(), menu: e.menu.as_ref(), menu_closing: e.menu_closing.as_ref() };
                 let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, dt);
@@ -836,6 +861,8 @@ fn main() {
         hover_pointer: [0.0; 2],
         hand: false,
         panes: Vec::new(),
+        tab_panes: Vec::new(),
+        tab_names: Vec::new(),
         position: String::new(),
         last_frame: Instant::now(),
         was_animating: false,

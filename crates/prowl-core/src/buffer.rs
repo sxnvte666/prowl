@@ -20,6 +20,19 @@ impl Sel {
     }
 }
 
+/// An extra cursor (mc.rs): its selection and the column vertical moves keep, as `View` has.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cursor {
+    pub sel: Sel,
+    pub want: Option<usize>,
+}
+
+impl Cursor {
+    pub fn at(i: usize) -> Self {
+        Self { sel: Sel::at(i), want: None }
+    }
+}
+
 /// Consecutive edits of the same kind merge into one undo step.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
@@ -68,6 +81,9 @@ pub struct Buffer {
     pub lsp: Option<crate::lsp::Doc>,
     /// The server's diagnostics, by start.
     pub diagnostics: Vec<crate::lsp::Diagnostic>,
+    /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
+    /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
+    pub cursors: Vec<Cursor>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -76,7 +92,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -174,8 +190,44 @@ impl Buffer {
                 !gone
             });
         }
+        if !self.cursors.is_empty() {
+            let delta = text.chars().count() as isize - n as isize;
+            let shift = |p: usize| if p >= at + n { (p as isize + delta) as usize } else { p.min(at) };
+            for Cursor { sel: c, .. } in &mut self.cursors {
+                (c.anchor, c.head) = (shift(c.anchor), shift(c.head));
+            }
+        }
         self.rope.remove(at..at + n);
         self.rope.insert(at, text);
+    }
+
+    /// The undo step the buffer is at, for `join_since`.
+    pub fn step(&self) -> usize {
+        self.current
+    }
+
+    /// Makes the steps made since `step` one undo step (a command run at every cursor).
+    pub fn join_since(&mut self, step: usize) {
+        let mut chain = vec![self.current];
+        while let Some(&id) = chain.last().filter(|&&id| id != step && id != 0) {
+            chain.push(self.nodes[id].parent);
+        }
+        // Not a descendant of `step` (undone past it): leave the history alone.
+        if chain.pop() != Some(step) || chain.len() < 2 {
+            return;
+        }
+        let first = chain.pop().unwrap();
+        for id in chain.into_iter().rev() {
+            let edits = std::mem::take(&mut self.nodes[id].edits);
+            self.nodes[first].edits.extend(edits);
+            if self.saved == id {
+                self.saved = first;
+            }
+        }
+        let (after, open) = (self.nodes[self.current].after, self.nodes[self.current].open);
+        let node = &mut self.nodes[first];
+        (node.after, node.open, node.redo) = (after, open, None);
+        self.current = first;
     }
 
     /// Ends the current undo group, so the next edit starts a new step.
@@ -255,6 +307,21 @@ mod tests {
         b.redo(); // most recent branch
         assert_eq!(b.rope.to_string(), "hello!");
         assert_eq!(b.nodes.len(), 3, "old branch kept in the tree");
+    }
+
+    #[test]
+    fn joined_steps_undo_together_and_cursors_shift() {
+        let mut b = Buffer::new("ab", None);
+        b.cursors.push(Cursor::at(2));
+        let step = b.step();
+        b.edit(0..0, "x", Sel::at(0), Sel::at(1), None);
+        b.edit(2..2, "y", Sel::at(2), Sel::at(3), None);
+        assert_eq!(b.cursors, [Cursor::at(4)], "both inserts were before it");
+        b.join_since(step);
+        assert_eq!(b.undo(), Some(Sel::at(0)));
+        assert_eq!(b.rope.to_string(), "ab", "one step");
+        assert_eq!(b.redo(), Some(Sel::at(3)));
+        assert_eq!(b.rope.to_string(), "xayb");
     }
 
     #[test]
