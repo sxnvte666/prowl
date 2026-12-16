@@ -64,7 +64,7 @@ The editor is built from **buffers**, and a buffer has a type. Each type has its
 | Terminal | ordinary shortcuts, separate PTY process | later |
 | Git | hybrid of lazygit and magit (see 3.4) | later |
 | Build | ordinary shortcuts: Meson or CMake; configure, build, test, run, clean on single keys; targets, options and tests listed; output where `n`/`p` step through problems and Enter or a click on a path jumps to the source (design artboard "Build") | later (M6) |
-| Markdown / preview | ordinary shortcuts | later |
+| Markdown / preview | ordinary shortcuts; a rendered preview in a side pane, started and stopped by a command (decision 0008) | later (M6) |
 
 **Modality applies only to code and text buffers.** Every other type uses ordinary shortcuts. The keymap layer is a property of the buffer type, not a patch on top (in Emacs this had to be worked around with a `cfg-native-buffer-p` function).
 
@@ -76,7 +76,7 @@ Goal: Vim-compatible behavior where it makes sense.
 - Code folding based on tree-sitter (`za`, `zo`, `zc`, `zR`, `zM`).
 
 ### 3.4 Git (later stage)
-A hybrid: lazygit-style panels (status, diff, commits, branches, stash) combined with magit-style (transient) key hint menus shown after a keypress, so shortcuts do not have to be memorized. In the code buffer itself: diff gutter, blame, stage/reset hunk. Implementation via `gix` or by shelling out to `git` (decide later).
+A hybrid: lazygit-style panels (status, diff, commits, branches, stash) combined with magit-style (transient) key hint menus shown after a keypress, so shortcuts do not have to be memorized. In the code buffer itself: diff gutter, blame, stage/reset hunk. Implementation by running the `git` command (decision 0008: complete for hunks, stash and blame, no new dependency, like `rg` for grep).
 
 ### 3.5 Theming and ricing (hard requirement)
 
@@ -152,4 +152,4 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 - Layout: windows and splits only, or also tabs; bars and panels.
 - Exact look and default theme (see the design mockup). Theme file format: Lua tables (decision 0002).
 - ~~Configuration location and format.~~ `~/.config/prowl/init.lua`, Lua (decision 0003). The theme override file is `~/.config/prowl/theme.lua`, own themes go in `~/.config/prowl/themes/` (decisions 0002, 0003).
-- Git via `gix` or via the CLI.
+- ~~Git via `gix` or via the CLI.~~ The `git` command (decision 0008).
