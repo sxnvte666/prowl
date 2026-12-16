@@ -178,6 +178,7 @@ impl Editor {
         }
         match self.vim.mode {
             Mode::Normal => &["text.normal", "text.motion", "text"],
+            Mode::Insert | Mode::Replace if self.lsp.completion.is_some() => &["completion", "text.insert", "text"],
             Mode::Insert | Mode::Replace => &["text.insert", "text"],
             Mode::Visual | Mode::VisualLine => &["text.visual", "text.motion", "text"],
         }
@@ -193,6 +194,7 @@ impl Editor {
 
     /// One key press. `text` is what the key types; insert mode and the palette use it.
     pub fn key(&mut self, key: &str, text: Option<&str>) {
+        self.lsp.hover = None;
         if self.search.confirm.is_some() {
             if let Found::Run(cmd) = self.find_command(&["confirm"], key) {
                 self.run(cmd);
@@ -820,7 +822,7 @@ impl Editor {
                 names
             }
             PaletteKind::Themes => self.themes.clone(),
-            PaletteKind::Open | PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack => Vec::new(),
+            _ => Vec::new(),
         };
         let input = match (kind, self.buf().path.as_ref().and_then(|p| p.parent())) {
             (PaletteKind::Open, Some(dir)) if !dir.as_os_str().is_empty() => format!("{}/", dir.display()),
@@ -865,6 +867,13 @@ impl Editor {
             PaletteKind::Ex => self.ex(&p.input),
             PaletteKind::Search => self.search_prompt(&p.input, true),
             PaletteKind::SearchBack => self.search_prompt(&p.input, false),
+            PaletteKind::Rename => self.rename(&p.input),
+            PaletteKind::CodeActions => {
+                if let Some(&(i, _)) = p.matches.get(p.selected) {
+                    self.run_code_action(i);
+                }
+            }
+            PaletteKind::Completion => {}
         }
     }
 
@@ -937,7 +946,7 @@ impl Editor {
         }
     }
 
-    fn open_path(&mut self, path: &str) {
+    pub(crate) fn open_path(&mut self, path: &str) {
         let path = palette::expand(path);
         let canon = std::fs::canonicalize(&path).ok();
         let open = self.buffers.iter().position(|b| b.path.as_ref().is_some_and(|p| *p == path || std::fs::canonicalize(p).ok() == canon && canon.is_some()));
@@ -958,6 +967,7 @@ impl Editor {
         self.show_buffer(i);
         if open.is_none() {
             self.attach_syntax(i); // after show_buffer, so a missing grammar's message stays
+            self.attach_lsp(i);
         }
     }
 

@@ -29,19 +29,21 @@ use prowl_core::{
     theme::{Theme, Tokens},
 };
 use prowl_render::TextRenderer;
-use prowl_ui::{Status, StatusBar, winit};
+use prowl_ui::{Popups, Status, StatusBar, winit};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState},
     platform::wayland::WindowAttributesExtWayland,
     raw_window_handle::HasDisplayHandle,
-    window::{Window, WindowId},
+    window::{CursorIcon, Window, WindowId},
 };
 
 const DEFAULT_THEME: &str = include_str!("../../../themes/dark.lua");
 const BUILTIN_THEMES: [(&str, &str); 2] = [("dark", DEFAULT_THEME), ("light", include_str!("../../../themes/light.lua"))];
+/// How long the mouse rests on text before its hover opens.
+const HOVER_DELAY: Duration = Duration::from_millis(500);
 /// After idle, time since the last frame is not animation time: cap it so the first step stays one frame long.
 const MAX_DT: f32 = 1.0 / 30.0;
 
@@ -164,6 +166,8 @@ enum Wake {
     Files,
     /// The grammar build has news.
     Grammars,
+    /// A language server sent something.
+    Lsp,
 }
 
 /// Builds every grammar on a thread, reporting each step; the last message is marked finished.
@@ -228,6 +232,17 @@ struct State {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     window: Arc<Window>,
+    /// The (code, UI) font families the chrome was given.
+    fonts: (String, String),
+}
+
+/// Gives the chrome the theme's fonts when they changed.
+fn apply_fonts(st: &mut State, theme: &Theme) {
+    let families = (theme.font_family.clone(), theme.ui_font_family.clone());
+    if st.fonts != families {
+        st.status.set_fonts(st.renderer.font_file(&families.0), st.renderer.font_file(&families.1));
+        st.fonts = families;
+    }
 }
 
 struct App {
@@ -248,6 +263,11 @@ struct App {
     mods: ModifiersState,
     pointer: (f32, f32),
     dragging: bool,
+    /// When the resting mouse asks for a hover, and where it was when it did.
+    hover_due: Option<Instant>,
+    hover_pointer: [f32; 2],
+    /// The pointer shows a hand (over a Ctrl link).
+    hand: bool,
     panes: Vec<(usize, Rect)>,
     position: String,
     last_frame: Instant,
@@ -275,6 +295,7 @@ impl App {
                 self.theme_error = None;
                 if let Some(st) = &mut self.st {
                     st.renderer.set_theme(&self.theme, st.window.scale_factor() as f32);
+                    apply_fonts(st, &self.theme);
                     st.window.request_redraw();
                 }
             }
@@ -326,6 +347,52 @@ impl App {
     fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
         self.panes.iter().copied().find(|(_, r)| r.contains(x, y))
     }
+
+    /// The (buffer, char) whose glyph is under the pointer, not counting what the hover card covers.
+    fn text_at_pointer(&mut self) -> Option<(usize, usize)> {
+        let (x, y) = self.pointer;
+        let (vi, r) = self.pane_at(x, y)?;
+        let st = self.st.as_mut()?;
+        if st.status.over_hover(x, y) {
+            return None;
+        }
+        st.renderer.hit_text(&st.editor, vi, r, x, y).map(|c| (st.editor.views[vi].buf, c))
+    }
+
+    /// The mouse moved without a button: a mouse hover closes once the pointer is off both its
+    /// text and its card, and the rest timer starts again over text.
+    fn mouse_moved(&mut self) {
+        let over = self.text_at_pointer();
+        let (x, y) = self.pointer;
+        let Some(st) = self.st.as_mut() else { return };
+        let near = st.status.near_hover(x, y);
+        if let Some(h) = &st.editor.lsp.hover
+            && h.mouse
+            && !near
+            && !over.is_some_and(|(b, c)| b == h.range.0 && (h.range.1..h.range.2).contains(&c))
+        {
+            st.editor.lsp.hover = None;
+            st.window.request_redraw();
+        }
+        // On the way to an open card, other text does not start a new hover.
+        self.hover_due = over.filter(|_| !near || st.editor.lsp.hover.is_none()).map(|_| Instant::now() + HOVER_DELAY);
+        self.update_link();
+    }
+
+    /// With Ctrl held, the text under the pointer becomes a link when it has a definition.
+    fn update_link(&mut self) {
+        let at = if self.mods.control_key() { self.text_at_pointer() } else { None };
+        let Some(st) = self.st.as_mut() else { return };
+        let had = st.editor.lsp.link;
+        match at {
+            Some((buf, c)) => st.editor.link_at(buf, c),
+            None if had.is_some() => st.editor.clear_link(),
+            None => {}
+        }
+        if had != st.editor.lsp.link {
+            st.window.request_redraw();
+        }
+    }
 }
 
 impl ApplicationHandler<Wake> for App {
@@ -355,8 +422,13 @@ impl ApplicationHandler<Wake> for App {
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.languages.dir = config_dir();
+        let proxy = self.proxy.clone();
+        editor.lsp.wake = Some(Arc::new(move || {
+            let _ = proxy.send_event(Wake::Lsp);
+        }));
         for i in 0..editor.buffers.len() {
             editor.attach_syntax(i);
+            editor.attach_lsp(i);
         }
         if !errors.is_empty() {
             editor.message = errors.join("; ");
@@ -367,7 +439,9 @@ impl ApplicationHandler<Wake> for App {
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
         watch(files, config_dir().map(|d| d.join("themes")), self.proxy.clone());
-        self.st = Some(State { editor, renderer, status, surface, device, queue, config, window });
+        let mut st = State { editor, renderer, status, surface, device, queue, config, window, fonts: Default::default() };
+        apply_fonts(&mut st, &self.theme);
+        self.st = Some(st);
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
@@ -388,6 +462,32 @@ impl ApplicationHandler<Wake> for App {
                 }
                 st.window.request_redraw();
             }
+            Wake::Lsp => {
+                let Some(st) = &mut self.st else { return };
+                if st.editor.lsp_poll() {
+                    st.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    /// The rest timer: asks for a hover at the pointer when it runs out.
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        match self.hover_due {
+            Some(due) if Instant::now() >= due => {
+                self.hover_due = None;
+                el.set_control_flow(ControlFlow::Wait);
+                if let Some((buf, c)) = self.text_at_pointer()
+                    && let Some(st) = self.st.as_mut()
+                {
+                    if st.editor.lsp.hover.is_none() {
+                        self.hover_pointer = [self.pointer.0, self.pointer.1];
+                    }
+                    st.editor.hover_at(buf, c);
+                }
+            }
+            Some(due) => el.set_control_flow(ControlFlow::WaitUntil(due)),
+            None => el.set_control_flow(ControlFlow::Wait),
         }
     }
 
@@ -412,7 +512,13 @@ impl ApplicationHandler<Wake> for App {
                 st.renderer.set_theme(&self.theme, scale_factor as f32);
                 st.window.request_redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                let ctrl = self.mods.control_key();
+                self.mods = m.state();
+                if self.mods.control_key() != ctrl {
+                    self.update_link();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let key = key_string(&event.logical_key, self.mods);
                 let typed = !self.mods.control_key() && !self.mods.alt_key() && !self.mods.super_key();
@@ -451,20 +557,58 @@ impl ApplicationHandler<Wake> for App {
                     let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
                     st.editor.click(vi, at, true);
                     st.window.request_redraw();
+                } else if !self.dragging {
+                    self.mouse_moved();
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                self.hover_due = None;
+                self.pointer = (-1.0, -1.0); // over no pane, so Ctrl alone lights no link
+                self.update_link();
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                self.dragging = state == ElementState::Pressed;
-                if self.dragging && let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                let pressed = state == ElementState::Pressed;
+                let (x, y) = self.pointer;
+                self.hover_due = None;
+                if pressed && st.status.over_hover(x, y) {
+                    return; // the card is not text: the cursor under it stays
+                }
+                if pressed && let Some(i) = st.status.menu_row(x, y) {
+                    if let Some(c) = &mut st.editor.lsp.completion {
+                        c.menu.selected = i;
+                    }
+                    if let Some(cmd) = st.editor.registry.get("completion.accept") {
+                        st.editor.run(cmd);
+                    }
+                    st.window.request_redraw();
+                    return;
+                }
+                self.dragging = pressed;
+                if pressed && let Some((vi, r)) = self.pane_at(x, y) {
                     let st = self.st.as_mut().unwrap();
-                    let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
+                    let at = st.renderer.hit(&st.editor, vi, r, x, y);
                     st.editor.click(vi, at, self.mods.shift_key());
+                    // Ctrl+click: go to the definition of what was clicked.
+                    if self.mods.control_key() && let Some(cmd) = st.editor.registry.get("lsp.definition") {
+                        self.dragging = false;
+                        st.editor.run(cmd);
+                        st.editor.clear_link();
+                    }
                     st.window.request_redraw();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 3.0 * st.renderer.line_h,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if st.status.scroll_hover(self.pointer.0, self.pointer.1, dy) {
+                    st.window.request_redraw();
+                    return;
+                }
                 if let Some((vi, _)) = self.pane_at(self.pointer.0, self.pointer.1) {
                     let st = self.st.as_mut().unwrap();
+                    st.editor.lsp.hover = None; // it would float over other text
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => (x * 3.0 * st.renderer.cell_w, y * 3.0),
                         MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32 / st.renderer.line_h),
@@ -515,8 +659,9 @@ impl ApplicationHandler<Wake> for App {
                     "REPLACE" => self.theme.mode_replace,
                     _ => self.theme.mode_normal,
                 };
+                let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
                 let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, position: &self.position };
-                st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, st.editor.palette.as_ref());
+                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, st.editor.palette.as_ref(), &popups, dt);
 
                 st.window.pre_present_notify();
                 st.queue.present(frame);
@@ -527,7 +672,12 @@ impl ApplicationHandler<Wake> for App {
                 }
                 self.was_animating = animating;
                 let reparsed = st.editor.parse_syntax(); // after present: off the key-to-screen path
-                if animating || reparsed {
+                let synced = st.editor.sync_lsp();
+                if st.editor.lsp.link.is_some() != self.hand {
+                    self.hand = !self.hand;
+                    st.window.set_cursor(if self.hand { CursorIcon::Pointer } else { CursorIcon::Default });
+                }
+                if animating || reparsed || synced || fading {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
@@ -570,6 +720,9 @@ fn main() {
         mods: ModifiersState::empty(),
         pointer: (0.0, 0.0),
         dragging: false,
+        hover_due: None,
+        hover_pointer: [0.0; 2],
+        hand: false,
         panes: Vec::new(),
         position: String::new(),
         last_frame: Instant::now(),

@@ -84,6 +84,7 @@ pub struct Editor {
     pub palette: Option<Palette>,
     pub search: Search,
     pub languages: Languages,
+    pub lsp: crate::lsp::Lsp,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -154,6 +155,7 @@ impl Registry {
         modal::commands(&mut m);
         crate::search::commands(&mut m);
         crate::fold::commands(&mut m);
+        crate::lsp::commands(&mut m);
         Self(m)
     }
 }
@@ -180,6 +182,7 @@ impl Editor {
             palette: None,
             search: Search::default(),
             languages: Languages::default(),
+            lsp: Default::default(),
             armed: None,
             was_armed: None,
         }
@@ -196,11 +199,14 @@ impl Editor {
         self.message.clear();
         self.armed = None;
         if self.vim.mode == Mode::Insert && self.autopair(text) {
-            return;
+            return self.completion_typed(text);
         }
         self.insert(text, Some(Group::Typing));
         if matches!(text, "}" | ")" | "]") {
             self.reindent_closer();
+        }
+        if self.vim.mode == Mode::Insert {
+            self.completion_typed(text);
         }
     }
 
@@ -439,14 +445,17 @@ impl Editor {
     }
 
     pub(crate) fn save(&mut self) {
-        let b = &mut self.buffers[self.views[self.focus].buf];
+        self.format_before_save();
+        let bi = self.views[self.focus].buf;
+        let b = &mut self.buffers[bi];
         self.message = match b.save() {
             Ok(()) => format!("saved {}", b.name()),
-            Err(e) => format!("save failed: {e}"),
+            Err(e) => return self.message = format!("save failed: {e}"),
         };
+        self.lsp_saved(bi);
     }
 
-    fn clamp_other_views(&mut self) {
+    pub(crate) fn clamp_other_views(&mut self) {
         let buf = self.views[self.focus].buf;
         let len = self.buffers[buf].rope.len_chars();
         // shortcut: other views on the same buffer are clamped, not shifted by the edit; shift them when it bothers.
@@ -513,6 +522,7 @@ impl Editor {
         if self.buffers[buf].dirty() && !self.confirm("buffer.close", format!("{name} has unsaved changes: buffer.close again to discard")) {
             return;
         }
+        self.lsp_closed(buf);
         if self.buffers.len() == 1 {
             self.buffers[0] = Buffer::new("", None);
         } else {
@@ -565,6 +575,7 @@ impl Editor {
 
     /// Focuses the view and places the cursor; `extend` keeps the anchor (mouse drag).
     pub fn click(&mut self, view: usize, at: usize, extend: bool) {
+        self.lsp.hover = None;
         self.focus = view;
         self.buffers[self.views[view].buf].seal();
         let anchor = if extend { self.views[view].sel.anchor } else { at };

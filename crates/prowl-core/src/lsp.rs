@@ -1,0 +1,1284 @@
+//! LSP client (spec 4, M4; decision 0006). Servers come from the system, one per (server, project
+//! root). Each has a writer thread (serializes, writes stdin) and a reader thread (parses stdout,
+//! wakes the UI), so no JSON work or pipe I/O happens on the key path. Documents sync in full after
+//! the frame showing an edit (`Editor::sync_lsp`), from a rope clone.
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use lsp_types as lt;
+use ropey::Rope;
+use serde_json::{Value, json};
+
+use crate::{
+    buffer::{Buffer, Group, Sel},
+    editor::Editor,
+    motion::line_len,
+    palette::{Kind as PaletteKind, Palette},
+};
+
+/// A language server: command, arguments, (file extension, LSP language id), project root
+/// markers (the first marker found in some ancestor wins) and initializationOptions.
+pub struct Server {
+    pub cmd: &'static str,
+    args: &'static [&'static str],
+    exts: &'static [(&'static str, &'static str)],
+    roots: &'static [&'static str],
+    options: fn() -> Value,
+}
+
+/// Spec 4's servers.
+pub const SERVERS: &[Server] = &[
+    Server {
+        cmd: "rust-analyzer",
+        args: &[],
+        exts: &[("rs", "rust")],
+        roots: &["Cargo.lock", "Cargo.toml", ".git"],
+        options: || json!({ "check": { "command": "clippy" } }),
+    },
+    Server {
+        cmd: "clangd",
+        args: &["--background-index", "--clang-tidy", "--header-insertion=iwyu", "--completion-style=detailed"],
+        exts: &[("c", "c"), ("h", "c"), ("cpp", "cpp"), ("cc", "cpp"), ("cxx", "cpp"), ("hpp", "cpp"), ("hh", "cpp"), ("hxx", "cpp")],
+        roots: &["compile_commands.json", "compile_flags.txt", ".git"],
+        options: || json!({ "fallbackFlags": ["-std=c++23"] }),
+    },
+    Server { cmd: "lua-language-server", args: &[], exts: &[("lua", "lua")], roots: &[".luarc.json", ".git"], options: || Value::Null },
+    Server { cmd: "bash-language-server", args: &["start"], exts: &[("sh", "shellscript"), ("bash", "shellscript")], roots: &[".git"], options: || Value::Null },
+    Server { cmd: "nil", args: &[], exts: &[("nix", "nix")], roots: &["flake.nix", ".git"], options: || Value::Null },
+    Server { cmd: "qmlls", args: &[], exts: &[("qml", "qml")], roots: &[".git"], options: || Value::Null },
+];
+
+/// How long a save waits for the server's formatting before it saves unformatted.
+const FORMAT_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// A diagnostic as a char range in its buffer; edits shift it (`Buffer::splice`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub start: usize,
+    pub end: usize,
+    /// 1 error, 2 warning, 3 information, 4 hint (LSP's numbers).
+    pub severity: u8,
+    pub message: String,
+    /// As the server sent it: code action requests send it back.
+    pub raw: Value,
+}
+
+/// A buffer's link to its server.
+pub struct Doc {
+    pub client: usize,
+    lang: &'static str,
+    /// Buffer version last sent; None until didOpen.
+    sent: Option<u64>,
+}
+
+/// The completion menu: the server's items, filtered by the word typed since `start`.
+pub struct Completion {
+    pub buf: usize,
+    /// Char where the completed word starts.
+    pub start: usize,
+    pub items: Vec<Item>,
+    /// Filters `items` by the typed word (its input), with the selection.
+    pub menu: Palette,
+    /// The server said the list is incomplete: ask again as the word grows.
+    incomplete: bool,
+}
+
+pub struct Item {
+    pub label: String,
+    pub detail: String,
+    insert: String,
+    /// Where the server's edit starts, when it gave one; it ends at the cursor.
+    edit_start: Option<usize>,
+    /// Edits elsewhere (imports), applied with the item.
+    additional: Vec<lt::TextEdit>,
+}
+
+/// Hover documentation, as lines.
+#[derive(Clone)]
+pub struct Hover {
+    pub lines: Vec<(HoverLine, String)>,
+    pub server: &'static str,
+    /// Opened by the mouse resting on text: shown at the pointer and kept while the pointer stays
+    /// on `range` (buffer, chars) or on the card.
+    pub mouse: bool,
+    pub range: (usize, usize, usize),
+    /// Tells one hover from the next (the UI restarts its fade and scroll).
+    pub id: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HoverLine {
+    /// A diagnostic at the position, by severity (1 error .. 4 hint).
+    Diagnostic(u8),
+    Code,
+    /// A markdown heading, without its `#`s.
+    Heading,
+    Text,
+    Rule,
+}
+
+/// Inline markdown in a hover's text and heading lines.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Inline {
+    Plain,
+    /// `code`
+    Code,
+    /// **strong** or __strong__
+    Strong,
+}
+
+/// Splits a line of markdown into plain, code and strong runs. Links keep their text, `\` escapes
+/// their char. shortcut: single `*em*`/`_em_` stays as written (`*const T`, snake_case); handle
+/// CommonMark's flanking rules if it shows up wrong.
+pub fn inline(line: &str) -> Vec<(Inline, String)> {
+    let mut out: Vec<(Inline, String)> = Vec::new();
+    let push = |out: &mut Vec<(Inline, String)>, kind, s: &str| match out.last_mut() {
+        Some((k, t)) if *k == kind => t.push_str(s),
+        _ if s.is_empty() => {}
+        _ => out.push((kind, s.to_string())),
+    };
+    let mut strong = false;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let plain = if strong { Inline::Strong } else { Inline::Plain };
+        let after = &rest[c.len_utf8()..];
+        if c == '\\' && after.starts_with(|n: char| n.is_ascii_punctuation()) {
+            push(&mut out, plain, &after[..1]);
+            rest = &after[1..];
+        } else if c == '`' && let Some(end) = after.find('`') {
+            push(&mut out, Inline::Code, &after[..end]);
+            rest = &after[end + 1..];
+        } else if rest.starts_with("**") || rest.starts_with("__") {
+            strong = !strong;
+            rest = &rest[2..];
+        } else if c == '[' && let Some(mid) = after.find("](") && let Some(end) = after[mid..].find(')') {
+            push(&mut out, plain, &after[..mid]);
+            rest = &after[mid + end + 1..];
+        } else {
+            push(&mut out, plain, &rest[..c.len_utf8()]);
+            rest = after;
+        }
+    }
+    out
+}
+
+enum Out {
+    Msg(Value),
+    Change { uri: String, version: u64, text: Rope },
+}
+
+/// From the reader thread: a message, or the server is gone.
+enum In {
+    Msg(Value),
+    Exit,
+}
+
+enum Pending {
+    Initialize,
+    Completion { buf: usize },
+    /// Go to definition, implementation or type definition: what it was, for "no ..." messages.
+    Jump(&'static str),
+    /// Ctrl held over char `at` of buffer `buf`: is there a definition to click through to?
+    Link { buf: usize, at: usize, seq: u64 },
+    /// Hover at char `at` of buffer `buf`; `seq` drops answers that a newer hover replaced.
+    Hover { buf: usize, at: usize, mouse: bool, seq: u64 },
+    Rename,
+    CodeActions,
+    Format,
+    /// The answer is not used (workspace/executeCommand).
+    Ignore,
+}
+
+pub struct Client {
+    server: &'static Server,
+    root: PathBuf,
+    tx: mpsc::Sender<Out>,
+    rx: mpsc::Receiver<In>,
+    child: Child,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    ready: bool,
+    dead: bool,
+    /// Positions count UTF-16 code units (the LSP default) instead of chars (utf-32).
+    utf16: bool,
+    caps: Value,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+pub struct Lsp {
+    pub clients: Vec<Client>,
+    /// Wakes the event loop when a server sent something; set by the app.
+    pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Servers that failed to start: not tried again.
+    failed: Vec<&'static str>,
+    pub completion: Option<Completion>,
+    /// Typing asked for completion; sent after the edit is synced.
+    want_completion: bool,
+    pub hover: Option<Hover>,
+    hover_seq: u64,
+    /// With Ctrl held: the range (buffer, chars) under the pointer that has a definition, drawn as
+    /// a link; the word last asked about, and the answer that counts.
+    pub link: Option<(usize, usize, usize)>,
+    link_asked: Option<(usize, usize, usize)>,
+    link_seq: u64,
+    /// The code actions the palette offers, by item index.
+    actions: Vec<(usize, lt::CodeActionOrCommand)>,
+}
+
+/// `file://` URI of an absolute path, percent-encoding everything but unreserved chars and `/`.
+pub fn file_uri(path: &Path) -> String {
+    let mut s = String::from("file://");
+    for b in path.as_os_str().as_encoded_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => s.push(*b as char),
+            _ => s.push_str(&format!("%{b:02X}")),
+        }
+    }
+    s
+}
+
+/// Path of a `file://` URI.
+pub fn uri_path(uri: &str) -> Option<PathBuf> {
+    let enc = uri.strip_prefix("file://")?.as_bytes();
+    let mut out = Vec::with_capacity(enc.len());
+    let mut i = 0;
+    while i < enc.len() {
+        let hex = (enc[i] == b'%').then(|| enc.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(enc[i]);
+                i += 1;
+            }
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+fn abs(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or(path.to_path_buf())
+}
+
+/// Char index of an LSP position, clamped to the line's end and the buffer.
+pub fn to_char(rope: &Rope, p: lt::Position, utf16: bool) -> usize {
+    let line = (p.line as usize).min(rope.len_lines() - 1);
+    let ls = rope.line_to_char(line);
+    let col = if utf16 {
+        let cu = (rope.char_to_utf16_cu(ls) + p.character as usize).min(rope.len_utf16_cu());
+        rope.utf16_cu_to_char(cu) - ls
+    } else {
+        p.character as usize
+    };
+    ls + col.min(line_len(rope, line))
+}
+
+/// LSP position of a char index.
+pub fn to_pos(rope: &Rope, c: usize, utf16: bool) -> lt::Position {
+    let line = rope.char_to_line(c);
+    let ls = rope.line_to_char(line);
+    let col = if utf16 { rope.char_to_utf16_cu(c) - rope.char_to_utf16_cu(ls) } else { c - ls };
+    lt::Position::new(line as u32, col as u32)
+}
+
+/// Where a definition answer points: (file, the target's name range).
+fn targets(resp: lt::GotoDefinitionResponse) -> Vec<(PathBuf, lt::Range)> {
+    let locs: Vec<(lt::Uri, lt::Range)> = match resp {
+        lt::GotoDefinitionResponse::Scalar(l) => vec![(l.uri, l.range)],
+        lt::GotoDefinitionResponse::Array(ls) => ls.into_iter().map(|l| (l.uri, l.range)).collect(),
+        lt::GotoDefinitionResponse::Link(ls) => ls.into_iter().map(|l| (l.target_uri, l.target_selection_range)).collect(),
+    };
+    locs.into_iter().filter_map(|(u, r)| Some((uri_path(u.as_str())?, r))).collect()
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Start of the word that ends at `at`.
+fn word_start(rope: &Rope, at: usize) -> usize {
+    let mut s = at;
+    while s > 0 && is_word(rope.char(s - 1)) {
+        s -= 1;
+    }
+    s
+}
+
+/// End of the word that starts at `at`.
+fn word_end(rope: &Rope, at: usize) -> usize {
+    let mut e = at;
+    while e < rope.len_chars() && is_word(rope.char(e)) {
+        e += 1;
+    }
+    e
+}
+
+/// Replaces LSP edits in `b` as one undo step. All ranges refer to the text before any of them
+/// (LSP's rule), so they are applied from the last to the first. Returns `cursor` moved by them.
+fn apply_edits(b: &mut Buffer, edits: &[lt::TextEdit], utf16: bool, mut cursor: usize) -> usize {
+    let mut es: Vec<(usize, usize, &str)> = edits.iter().map(|e| (to_char(&b.rope, e.range.start, utf16), to_char(&b.rope, e.range.end, utf16), e.new_text.as_str())).collect();
+    es.sort_by_key(|e| std::cmp::Reverse((e.0, e.1)));
+    b.seal();
+    for (s, e, text) in es {
+        let e = e.max(s);
+        let n = text.chars().count();
+        b.edit(s..e, text, Sel::at(cursor), Sel::at(s + n), Some(Group::Lsp));
+        if cursor >= e {
+            cursor = cursor + n - (e - s);
+        } else if cursor > s {
+            cursor = s + n.min(cursor - s);
+        }
+    }
+    b.seal();
+    cursor
+}
+
+/// Markdown from a hover, as code, text and rule lines. shortcut: inline markdown (`code`,
+/// [links](..), **bold**) stays as written; render it when it bothers.
+fn hover_lines(contents: lt::HoverContents) -> Vec<(HoverLine, String)> {
+    let marked = |m: lt::MarkedString| match m {
+        lt::MarkedString::String(s) => s,
+        lt::MarkedString::LanguageString(l) => format!("```{}\n{}\n```", l.language, l.value),
+    };
+    let md = match contents {
+        lt::HoverContents::Scalar(m) => marked(m),
+        lt::HoverContents::Array(ms) => ms.into_iter().map(marked).collect::<Vec<_>>().join("\n---\n"),
+        lt::HoverContents::Markup(m) => m.value,
+    };
+    let mut out: Vec<(HoverLine, String)> = Vec::new();
+    let mut code = false;
+    for line in md.lines() {
+        let kind = if line.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        } else if code {
+            HoverLine::Code
+        } else if line.trim() == "---" || line.trim() == "___" {
+            HoverLine::Rule
+        } else if line.starts_with('#') && line.trim_start_matches('#').starts_with(' ') {
+            out.push((HoverLine::Heading, line.trim_start_matches('#').trim().to_string()));
+            continue;
+        } else {
+            HoverLine::Text
+        };
+        // A blank line only between paragraphs.
+        let blank = kind == HoverLine::Text && line.trim().is_empty();
+        if blank && out.last().is_none_or(|(k, l)| *k != HoverLine::Text || l.is_empty()) {
+            continue;
+        }
+        out.push((kind, if blank { String::new() } else { line.trim_end().to_string() }));
+    }
+    while out.last().is_some_and(|(k, l)| *k != HoverLine::Code && l.is_empty() || *k == HoverLine::Rule) {
+        out.pop();
+    }
+    out
+}
+
+/// The project root for `file`: the nearest ancestor holding the server's first root marker that
+/// any ancestor holds, else the file's directory.
+fn root_for(server: &Server, file: &Path) -> PathBuf {
+    let dir = file.parent().unwrap_or(Path::new("/"));
+    server.roots.iter().find_map(|m| dir.ancestors().find(|a| a.join(m).exists())).unwrap_or(dir).to_path_buf()
+}
+
+fn frame(v: &Value) -> Vec<u8> {
+    let body = serde_json::to_vec(v).expect("JSON values serialize");
+    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    out.extend(body);
+    out
+}
+
+fn writer(mut stdin: ChildStdin, rx: mpsc::Receiver<Out>) {
+    for out in rx {
+        let v = match out {
+            Out::Msg(v) => v,
+            Out::Change { uri, version, text } => json!({
+                "jsonrpc": "2.0", "method": "textDocument/didChange",
+                "params": { "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text.to_string() }] },
+            }),
+        };
+        if stdin.write_all(&frame(&v)).and_then(|_| stdin.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+/// One message: headers up to a blank line, then Content-Length bytes of JSON.
+fn read_message(r: &mut impl BufRead) -> Option<Value> {
+    let mut len = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let l = line.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        if let Some(n) = l.strip_prefix("Content-Length:") {
+            len = n.trim().parse().ok();
+        }
+    }
+    let mut body = vec![0; len?];
+    r.read_exact(&mut body).ok()?;
+    // A body that is not JSON is skipped, not fatal.
+    Some(serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+fn reader(stdout: impl Read, tx: mpsc::Sender<In>, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+    let mut r = BufReader::new(stdout);
+    while let Some(v) = read_message(&mut r) {
+        if tx.send(In::Msg(v)).is_err() {
+            return;
+        }
+        if let Some(w) = &wake {
+            w();
+        }
+    }
+    let _ = tx.send(In::Exit);
+    if let Some(w) = &wake {
+        w();
+    }
+}
+
+impl Client {
+    fn start(server: &'static Server, root: PathBuf, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> std::io::Result<Self> {
+        let mut child = Command::new(server.cmd).args(server.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let (tx, out_rx) = mpsc::channel();
+        let (in_tx, rx) = mpsc::channel();
+        let (stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
+        std::thread::spawn(move || writer(stdin, out_rx));
+        std::thread::spawn(move || reader(stdout, in_tx, wake));
+        let mut c = Self { server, root, tx, rx, child, next_id: 0, pending: HashMap::new(), ready: false, dead: false, utf16: true, caps: Value::Null };
+        let uri = file_uri(&c.root);
+        let name = c.root.file_name().map_or("root".into(), |n| n.to_string_lossy().into_owned());
+        c.request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "rootUri": uri,
+                "workspaceFolders": [{ "uri": uri, "name": name }],
+                "initializationOptions": (server.options)(),
+                "capabilities": {
+                    "general": { "positionEncodings": ["utf-32", "utf-16"] },
+                    "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true } },
+                    "textDocument": {
+                        "synchronization": { "didSave": true },
+                        "publishDiagnostics": {},
+                        "completion": { "completionItem": { "snippetSupport": false } },
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        "definition": {}, "typeDefinition": {}, "implementation": {},
+                        "rename": {},
+                        "codeAction": { "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                            "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports",
+                        ] } } },
+                        "formatting": {},
+                    },
+                },
+            }),
+            Pending::Initialize,
+        );
+        Ok(c)
+    }
+
+    fn request(&mut self, method: &str, params: Value, kind: Pending) -> u64 {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, kind);
+        let _ = self.tx.send(Out::Msg(json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params })));
+        self.next_id
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        let _ = self.tx.send(Out::Msg(json!({ "jsonrpc": "2.0", "method": method, "params": params })));
+    }
+
+    fn reply(&self, id: &Value, result: Value) {
+        let _ = self.tx.send(Out::Msg(json!({ "jsonrpc": "2.0", "id": id, "result": result })));
+    }
+
+    fn can(&self, provider: &str) -> bool {
+        self.caps.get(provider).is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+    }
+}
+
+impl Editor {
+    /// Links buffer `i` to the language server for its file type, starting the server if needed.
+    pub fn attach_lsp(&mut self, i: usize) {
+        let Some(path) = self.buffers[i].path.clone() else { return };
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return };
+        let Some((server, lang)) = SERVERS.iter().find_map(|s| Some((s, s.exts.iter().find(|e| e.0 == ext)?.1))) else { return };
+        if self.lsp.failed.contains(&server.cmd) {
+            return;
+        }
+        let root = root_for(server, &abs(&path));
+        let client = match self.lsp.clients.iter().position(|c| std::ptr::eq(c.server, server) && c.root == root && !c.dead) {
+            Some(c) => c,
+            None => match Client::start(server, root, self.lsp.wake.clone()) {
+                Ok(c) => {
+                    self.lsp.clients.push(c);
+                    self.lsp.clients.len() - 1
+                }
+                Err(e) => {
+                    self.lsp.failed.push(server.cmd);
+                    self.message = format!("{}: {e}", server.cmd);
+                    return;
+                }
+            },
+        };
+        self.buffers[i].lsp = Some(Doc { client, lang, sent: None });
+    }
+
+    /// Sends didOpen/didChange for buffers whose text the server has not seen, then a completion
+    /// request typing asked for, and keeps the completion menu in step with the cursor. Call after
+    /// present. True when something shown changed.
+    pub fn sync_lsp(&mut self) -> bool {
+        for b in &mut self.buffers {
+            let (Some(doc), Some(path)) = (&mut b.lsp, &b.path) else { continue };
+            let c = &self.lsp.clients[doc.client];
+            if !c.ready || c.dead || doc.sent == Some(b.version) {
+                continue;
+            }
+            let uri = file_uri(&abs(path));
+            if doc.sent.is_none() {
+                c.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": doc.lang, "version": b.version, "text": b.rope.to_string() } }));
+            } else {
+                let _ = c.tx.send(Out::Change { uri, version: b.version, text: b.rope.clone() });
+            }
+            doc.sent = Some(b.version);
+        }
+        if std::mem::take(&mut self.lsp.want_completion) {
+            self.request_completion();
+        }
+        self.update_completion()
+    }
+
+    /// The focused buffer's server and `{textDocument, position}` at the cursor, synced first; None
+    /// (with a message) when there is no ready server.
+    fn at_cursor(&mut self) -> Option<(usize, Value)> {
+        self.at_char(self.view().buf, self.view().sel.head)
+    }
+
+    /// As `at_cursor`, at char `at` of buffer `buf`.
+    fn at_char(&mut self, buf: usize, at: usize) -> Option<(usize, Value)> {
+        let Some(doc) = &self.buffers[buf].lsp else {
+            self.message = "no language server for this buffer".into();
+            return None;
+        };
+        let ci = doc.client;
+        let c = &self.lsp.clients[ci];
+        if c.dead || !c.ready {
+            self.message = format!("{} is {}", c.server.cmd, if c.dead { "not running" } else { "starting" });
+            return None;
+        }
+        self.sync_lsp();
+        let b = &self.buffers[buf];
+        let uri = file_uri(&abs(b.path.as_ref()?));
+        let pos = to_pos(&b.rope, at.min(b.rope.len_chars()), self.lsp.clients[ci].utf16);
+        Some((ci, json!({ "textDocument": { "uri": uri }, "position": pos })))
+    }
+
+    fn request_completion(&mut self) {
+        if !self.vim.mode.is_typing() || self.buf().lsp.is_none() {
+            return;
+        }
+        let Some((ci, params)) = self.at_cursor() else { return };
+        let buf = self.view().buf;
+        self.lsp.clients[ci].request("textDocument/completion", params, Pending::Completion { buf });
+    }
+
+    /// Typed text in Insert mode: a word char opens completion (or asks again for an incomplete
+    /// list), a trigger char (`.`, `::`) asks anew.
+    pub(crate) fn completion_typed(&mut self, text: &str) {
+        let (Some(c), Some(doc)) = (text.chars().last(), &self.buf().lsp) else { return };
+        let client = &self.lsp.clients[doc.client];
+        let trigger = client.caps.pointer("/completionProvider/triggerCharacters").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t.as_str().is_some_and(|t| t.ends_with(c))));
+        if trigger {
+            self.lsp.completion = None;
+            self.lsp.want_completion = true;
+        } else if is_word(c) && self.lsp.completion.as_ref().is_none_or(|m| m.incomplete) {
+            self.lsp.want_completion = true;
+        }
+    }
+
+    /// Closes the menu when the cursor left the word or Insert mode, else filters by the word.
+    fn update_completion(&mut self) -> bool {
+        let Some(c) = &mut self.lsp.completion else { return false };
+        let v = &self.views[self.focus];
+        let rope = &self.buffers[v.buf].rope;
+        let head = v.sel.head;
+        let typed: Option<String> = (self.vim.mode.is_typing() && v.buf == c.buf && head >= c.start && head <= rope.len_chars()).then(|| rope.slice(c.start..head).into());
+        match typed.filter(|t| t.chars().all(is_word)) {
+            Some(t) if t == c.menu.input => false,
+            Some(t) => {
+                c.menu.input = t;
+                c.menu.refresh();
+                if c.menu.matches.is_empty() {
+                    self.lsp.completion = None;
+                }
+                true
+            }
+            None => {
+                self.lsp.completion = None;
+                true
+            }
+        }
+    }
+
+    fn completion_accept(&mut self) {
+        let Some(c) = self.lsp.completion.take() else { return };
+        let Some(&(i, _)) = c.menu.matches.get(c.menu.selected) else { return };
+        let item = &c.items[i];
+        let head = self.view().sel.head;
+        let start = item.edit_start.unwrap_or(c.start).min(head);
+        self.edit_at(start..head, &item.insert, start + item.insert.chars().count(), Some(Group::Typing));
+        if !item.additional.is_empty() {
+            let bi = self.views[self.focus].buf;
+            let utf16 = self.buffers[bi].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].utf16);
+            let head = self.view().sel.head;
+            let head = apply_edits(&mut self.buffers[bi], &item.additional, utf16, head);
+            self.set_sel(Sel::at(head));
+        }
+    }
+
+    /// Tells the server a buffer was saved.
+    pub(crate) fn lsp_saved(&mut self, i: usize) {
+        self.sync_lsp();
+        let b = &self.buffers[i];
+        let (Some(doc), Some(path)) = (&b.lsp, &b.path) else { return };
+        let c = &self.lsp.clients[doc.client];
+        if doc.sent.is_some() && !c.dead {
+            c.notify("textDocument/didSave", json!({ "textDocument": { "uri": file_uri(&abs(path)) } }));
+        }
+    }
+
+    /// Tells the server a buffer is gone. Call before removing it.
+    pub(crate) fn lsp_closed(&mut self, i: usize) {
+        let b = &self.buffers[i];
+        let (Some(doc), Some(path)) = (&b.lsp, &b.path) else { return };
+        let c = &self.lsp.clients[doc.client];
+        if doc.sent.is_some() && !c.dead {
+            c.notify("textDocument/didClose", json!({ "textDocument": { "uri": file_uri(&abs(path)) } }));
+        }
+    }
+
+    /// Before a save: formats the focused buffer with its server, waiting up to FORMAT_TIMEOUT.
+    /// Servers without formatting are skipped silently.
+    pub(crate) fn format_before_save(&mut self) {
+        let Some(doc) = &self.buf().lsp else { return };
+        let ci = doc.client;
+        if !self.lsp.clients[ci].can("documentFormattingProvider") || self.at_cursor().is_none() {
+            return;
+        }
+        let uri = file_uri(&abs(self.buf().path.as_ref().expect("a buffer with a server has a path")));
+        let id = self.lsp.clients[ci].request("textDocument/formatting", json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }), Pending::Format);
+        let deadline = Instant::now() + FORMAT_TIMEOUT;
+        while self.lsp.clients[ci].pending.contains_key(&id) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lsp.clients[ci].rx.recv_timeout(left) {
+                Ok(msg) => self.lsp_handle(ci, msg),
+                Err(_) => {
+                    self.lsp.clients[ci].pending.remove(&id);
+                    self.message = format!("{} did not format in time", self.lsp.clients[ci].server.cmd);
+                }
+            }
+        }
+    }
+
+    /// Handles what the servers sent. True when anything shown may have changed.
+    pub fn lsp_poll(&mut self) -> bool {
+        let mut changed = false;
+        for ci in 0..self.lsp.clients.len() {
+            while let Ok(msg) = self.lsp.clients[ci].rx.try_recv() {
+                changed = true;
+                self.lsp_handle(ci, msg);
+            }
+        }
+        changed
+    }
+
+    fn lsp_handle(&mut self, ci: usize, msg: In) {
+        match msg {
+            In::Exit => {
+                let c = &mut self.lsp.clients[ci];
+                c.dead = true;
+                self.message = format!("{} exited", c.server.cmd);
+            }
+            In::Msg(v) => match (v.get("id").cloned(), v.get("method").and_then(Value::as_str).map(String::from)) {
+                (Some(id), Some(method)) => self.lsp_request(ci, &id, &method, v),
+                (Some(id), None) => self.lsp_response(ci, id.as_u64().unwrap_or(0), v),
+                (None, Some(method)) => self.lsp_notification(ci, &method, v),
+                (None, None) => {}
+            },
+        }
+    }
+
+    /// A request from the server: workspace/applyEdit is applied; others get an empty answer
+    /// (Prowl announces no capability that needs one).
+    fn lsp_request(&mut self, ci: usize, id: &Value, method: &str, mut v: Value) {
+        let result = match method {
+            "workspace/applyEdit" => {
+                let applied = serde_json::from_value::<lt::ApplyWorkspaceEditParams>(v["params"].take()).map_err(|e| e.to_string()).and_then(|p| self.apply_workspace_edit(ci, p.edit));
+                if let Err(e) = &applied {
+                    self.message = e.clone();
+                }
+                json!({ "applied": applied.is_ok() })
+            }
+            _ => Value::Null,
+        };
+        self.lsp.clients[ci].reply(id, result);
+    }
+
+    fn lsp_response(&mut self, ci: usize, id: u64, mut v: Value) {
+        let c = &mut self.lsp.clients[ci];
+        let Some(kind) = c.pending.remove(&id) else { return };
+        let cmd = c.server.cmd;
+        if let Some(e) = v.get("error") {
+            if !matches!(kind, Pending::Completion { .. } | Pending::Hover { mouse: true, .. } | Pending::Link { .. }) {
+                self.message = format!("{cmd}: {}", e.get("message").and_then(Value::as_str).unwrap_or("request failed"));
+            }
+            return;
+        }
+        let result = v["result"].take();
+        let utf16 = c.utf16;
+        match kind {
+            Pending::Initialize => {
+                c.utf16 = result.pointer("/capabilities/positionEncoding").and_then(Value::as_str) != Some("utf-32");
+                c.caps = result.get("capabilities").cloned().unwrap_or_default();
+                c.ready = true;
+                c.notify("initialized", json!({}));
+            }
+            Pending::Completion { buf } => {
+                let Ok(Some(resp)) = serde_json::from_value::<Option<lt::CompletionResponse>>(result) else { return };
+                if buf != self.view().buf || !self.vim.mode.is_typing() {
+                    return;
+                }
+                let (incomplete, mut items) = match resp {
+                    lt::CompletionResponse::Array(a) => (false, a),
+                    lt::CompletionResponse::List(l) => (l.is_incomplete, l.items),
+                };
+                items.sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
+                let rope = &self.buffers[buf].rope;
+                let head = self.view().sel.head;
+                let start = word_start(rope, head);
+                let filters = items.iter().map(|i| i.filter_text.clone().unwrap_or_else(|| i.label.clone())).collect();
+                let items: Vec<Item> = items
+                    .into_iter()
+                    .map(|i| {
+                        let edit = i.text_edit.map(|e| match e {
+                            lt::CompletionTextEdit::Edit(e) => (e.range.start, e.new_text),
+                            lt::CompletionTextEdit::InsertAndReplace(e) => (e.insert.start, e.new_text),
+                        });
+                        Item {
+                            detail: i.label_details.as_ref().and_then(|d| d.description.clone()).or(i.detail).unwrap_or_default(),
+                            insert: edit.as_ref().map(|e| e.1.clone()).or(i.insert_text).unwrap_or_else(|| i.label.clone()),
+                            edit_start: edit.map(|e| to_char(rope, e.0, utf16)),
+                            additional: i.additional_text_edits.unwrap_or_default(),
+                            label: i.label,
+                        }
+                    })
+                    .collect();
+                let typed: String = rope.slice(start..head).into();
+                let menu = Palette::new(PaletteKind::Completion, filters, typed);
+                self.lsp.completion = (!menu.matches.is_empty()).then_some(Completion { buf, start, items, menu, incomplete });
+            }
+            Pending::Jump(what) => {
+                let Ok(Some(resp)) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result) else { return self.message = format!("no {what} found") };
+                let locs = targets(resp);
+                let Some((path, range)) = locs.first() else { return self.message = format!("no {what} found") };
+                let (path, pos) = (path.clone(), range.start);
+                let (buf, at) = (self.view().buf, self.view().sel.head);
+                if self.only_here(&locs, buf, at, utf16) {
+                    // VS Code, Zed and JetBrains show the references here; Prowl gets that list in M5.
+                    return self.message = format!("this is the {what}");
+                }
+                // shortcut: several results jump to the first; list them when references get a picker (M5).
+                let n = locs.len();
+                if abs(self.buf().path.as_deref().unwrap_or(Path::new(""))) != path {
+                    self.open_path(&path.to_string_lossy());
+                }
+                if self.buf().path.as_deref().is_some_and(|p| abs(p) == path) {
+                    let c = to_char(&self.buf().rope, pos, utf16);
+                    self.set_sel(Sel::at(c));
+                    self.clamp_cursor();
+                    if n > 1 {
+                        self.message = format!("{what} 1 of {n}");
+                    }
+                }
+            }
+            Pending::Link { buf, at, seq } => {
+                let Some(resp) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result).ok().flatten() else { return };
+                if seq != self.lsp.link_seq || buf >= self.buffers.len() {
+                    return;
+                }
+                // A link says which text it starts from; a location only where it goes.
+                let range = match &resp {
+                    lt::GotoDefinitionResponse::Link(ls) => ls.first().and_then(|l| l.origin_selection_range),
+                    _ => None,
+                };
+                // Nothing to follow at the declaration itself (or with no answer): not a link.
+                if self.only_here(&targets(resp), buf, at, utf16) {
+                    return;
+                }
+                let rope = &self.buffers[buf].rope;
+                let (s, e) = match range {
+                    Some(r) => (to_char(rope, r.start, utf16), to_char(rope, r.end, utf16)),
+                    None => (word_start(rope, at), word_end(rope, at)),
+                };
+                self.lsp.link = (s < e).then_some((buf, s, e));
+            }
+            Pending::Hover { buf, at, mouse, seq } => {
+                if seq == self.lsp.hover_seq {
+                    let h = serde_json::from_value::<Option<lt::Hover>>(result).ok().flatten();
+                    self.show_hover(h, buf, at, mouse, cmd, utf16, seq);
+                }
+            }
+            Pending::Rename => {
+                let Ok(Some(edit)) = serde_json::from_value::<Option<lt::WorkspaceEdit>>(result) else { return self.message = "nothing to rename".into() };
+                self.message = match self.apply_workspace_edit(ci, edit) {
+                    Ok(1) => "renamed".into(),
+                    Ok(n) => format!("renamed in {n} files (not saved)"),
+                    Err(e) => e,
+                };
+            }
+            Pending::CodeActions => {
+                let actions: Vec<lt::CodeActionOrCommand> = serde_json::from_value::<Option<_>>(result).ok().flatten().unwrap_or_default();
+                if actions.is_empty() {
+                    return self.message = "no code actions here".into();
+                }
+                let titles = actions
+                    .iter()
+                    .map(|a| match a {
+                        lt::CodeActionOrCommand::Command(c) => c.title.clone(),
+                        lt::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+                    })
+                    .collect();
+                self.lsp.actions = actions.into_iter().map(|a| (ci, a)).collect();
+                self.palette = Some(Palette::new(PaletteKind::CodeActions, titles, String::new()));
+            }
+            Pending::Format => {
+                let edits: Vec<lt::TextEdit> = serde_json::from_value::<Option<_>>(result).ok().flatten().unwrap_or_default();
+                let bi = self.views[self.focus].buf;
+                let head = self.view().sel.head;
+                let head = apply_edits(&mut self.buffers[bi], &edits, utf16, head);
+                self.set_sel(Sel::at(head));
+                self.clamp_other_views();
+                self.clamp_cursor();
+            }
+            Pending::Ignore => {}
+        }
+    }
+
+    fn lsp_notification(&mut self, ci: usize, method: &str, mut v: Value) {
+        let c = &self.lsp.clients[ci];
+        match method {
+            "textDocument/publishDiagnostics" => {
+                let Ok(p) = serde_json::from_value::<lt::PublishDiagnosticsParams>(v["params"].take()) else { return };
+                let Some(path) = uri_path(p.uri.as_str()) else { return };
+                let utf16 = c.utf16;
+                let Some(b) = self.buffers.iter_mut().find(|b| b.lsp.as_ref().is_some_and(|d| d.client == ci) && b.path.as_deref().is_some_and(|bp| abs(bp) == path)) else { return };
+                // shortcut: positions are read against the current text even when the server answered
+                // an older version; drop or shift stale ones if it shows while typing.
+                b.diagnostics = p
+                    .diagnostics
+                    .into_iter()
+                    .map(|d| Diagnostic {
+                        start: to_char(&b.rope, d.range.start, utf16),
+                        end: to_char(&b.rope, d.range.end, utf16),
+                        severity: match d.severity {
+                            Some(lt::DiagnosticSeverity::WARNING) => 2,
+                            Some(lt::DiagnosticSeverity::INFORMATION) => 3,
+                            Some(lt::DiagnosticSeverity::HINT) => 4,
+                            _ => 1,
+                        },
+                        message: d.message.clone(),
+                        raw: serde_json::to_value(&d).unwrap_or_default(),
+                    })
+                    .collect();
+                b.diagnostics.sort_by_key(|d| (d.start, d.severity));
+            }
+            "window/showMessage" => {
+                if let Some(m) = v.pointer("/params/message").and_then(Value::as_str) {
+                    self.message = format!("{}: {m}", c.server.cmd);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Every target is char `at` of buffer `buf` itself (the name is its own declaration), or
+    /// there is none: going to the definition would go nowhere.
+    fn only_here(&self, targets: &[(PathBuf, lt::Range)], buf: usize, at: usize, utf16: bool) -> bool {
+        let b = &self.buffers[buf];
+        let here = b.path.as_deref().map(abs);
+        targets.iter().all(|(p, r)| here.as_ref() == Some(p) && (to_char(&b.rope, r.start, utf16)..=to_char(&b.rope, r.end, utf16)).contains(&at))
+    }
+
+    /// The buffer showing `path`, opening it (hidden) when no buffer does.
+    fn buffer_for(&mut self, path: &Path) -> Result<usize, String> {
+        if let Some(i) = self.buffers.iter().position(|b| b.path.as_deref().is_some_and(|p| abs(p) == path)) {
+            return Ok(i);
+        }
+        let b = Buffer::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.buffers.push(b);
+        let i = self.buffers.len() - 1;
+        self.attach_syntax(i);
+        self.attach_lsp(i);
+        Ok(i)
+    }
+
+    /// Applies a workspace edit (rename, code action): each file is one undo step; files that are
+    /// not open are opened and left unsaved. Returns the number of files changed.
+    fn apply_workspace_edit(&mut self, ci: usize, edit: lt::WorkspaceEdit) -> Result<usize, String> {
+        let mut files: Vec<(lt::Uri, Vec<lt::TextEdit>)> = edit.changes.into_iter().flatten().collect();
+        let doc_edit = |e: lt::TextDocumentEdit| {
+            let edits = e.edits.into_iter().map(|e| match e {
+                lt::OneOf::Left(e) => e,
+                lt::OneOf::Right(a) => a.text_edit,
+            });
+            (e.text_document.uri, edits.collect())
+        };
+        match edit.document_changes {
+            Some(lt::DocumentChanges::Edits(es)) => files.extend(es.into_iter().map(doc_edit)),
+            Some(lt::DocumentChanges::Operations(ops)) => {
+                for op in ops {
+                    match op {
+                        lt::DocumentChangeOperation::Edit(e) => files.push(doc_edit(e)),
+                        lt::DocumentChangeOperation::Op(_) => return Err("the edit creates, renames or deletes files, which Prowl does not do yet".into()),
+                    }
+                }
+            }
+            None => {}
+        }
+        let utf16 = self.lsp.clients[ci].utf16;
+        // All files load before any changes, so a file that fails to open leaves everything as it was.
+        let targets = files.iter().map(|(uri, _)| uri_path(uri.as_str()).ok_or(format!("not a file: {}", uri.as_str())).and_then(|p| self.buffer_for(&p))).collect::<Result<Vec<_>, _>>()?;
+        for (bi, (_, edits)) in targets.iter().zip(&files) {
+            let focused = self.views[self.focus].buf == *bi;
+            let head = if focused { self.view().sel.head } else { 0 };
+            let head = apply_edits(&mut self.buffers[*bi], edits, utf16, head);
+            if focused {
+                self.set_sel(Sel::at(head));
+                self.clamp_other_views();
+                self.clamp_cursor();
+            }
+        }
+        // Views on other changed buffers keep valid positions.
+        let lens: Vec<usize> = self.buffers.iter().map(|b| b.rope.len_chars()).collect();
+        for v in &mut self.views {
+            v.sel = Sel { anchor: v.sel.anchor.min(lens[v.buf]), head: v.sel.head.min(lens[v.buf]) };
+        }
+        Ok(files.len())
+    }
+
+    fn goto(&mut self, method: &str, what: &'static str) {
+        if let Some((ci, params)) = self.at_cursor() {
+            self.lsp.clients[ci].request(method, params, Pending::Jump(what));
+        }
+    }
+
+    fn hover(&mut self) {
+        let (buf, at) = (self.view().buf, self.view().sel.head);
+        self.request_hover(buf, at, false);
+    }
+
+    /// The mouse rested on char `at` of buffer `buf`: hover there, unless a hover for that place
+    /// is shown. Silent when the buffer has no ready server.
+    pub fn hover_at(&mut self, buf: usize, at: usize) {
+        if self.lsp.hover.as_ref().is_some_and(|h| h.range.0 == buf && (h.range.1..h.range.2).contains(&at)) {
+            return;
+        }
+        let ready = self.buffers[buf].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].ready && !self.lsp.clients[d.client].dead);
+        if ready {
+            self.request_hover(buf, at, true);
+        }
+    }
+
+    /// Ctrl is held with the pointer on char `at` of buffer `buf`: asks whether it has a
+    /// definition (once per word), and the answer draws it as a link.
+    pub fn link_at(&mut self, buf: usize, at: usize) {
+        let inside = |r: Option<(usize, usize, usize)>| r.is_some_and(|(b, s, e)| b == buf && (s..e).contains(&at));
+        if inside(self.lsp.link) || inside(self.lsp.link_asked) {
+            return;
+        }
+        self.clear_link();
+        let rope = &self.buffers[buf].rope;
+        let (s, e) = (word_start(rope, at), word_end(rope, at));
+        let ready = self.buffers[buf].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].ready && !self.lsp.clients[d.client].dead);
+        if s == e || !ready {
+            return;
+        }
+        if let Some((ci, params)) = self.at_char(buf, at) {
+            self.lsp.link_asked = Some((buf, s, e));
+            let seq = self.lsp.link_seq;
+            self.lsp.clients[ci].request("textDocument/definition", params, Pending::Link { buf, at, seq });
+        }
+    }
+
+    /// Ctrl released or the pointer left the text: no link, and pending answers no longer count.
+    pub fn clear_link(&mut self) {
+        self.lsp.link = None;
+        self.lsp.link_asked = None;
+        self.lsp.link_seq += 1;
+    }
+
+    fn request_hover(&mut self, buf: usize, at: usize, mouse: bool) {
+        if let Some((ci, params)) = self.at_char(buf, at) {
+            self.lsp.hover_seq += 1;
+            let seq = self.lsp.hover_seq;
+            self.lsp.clients[ci].request("textDocument/hover", params, Pending::Hover { buf, at, mouse, seq });
+        }
+    }
+
+    /// A hover answer for char `at` of buffer `buf`: the diagnostics there (in full), then the
+    /// server's documentation. Its range is the server's, else the word, widened by the diagnostics.
+    #[allow(clippy::too_many_arguments)]
+    fn show_hover(&mut self, h: Option<lt::Hover>, buf: usize, at: usize, mouse: bool, server: &'static str, utf16: bool, id: u64) {
+        let Some(b) = self.buffers.get(buf) else { return };
+        let rope = &b.rope;
+        let diags: Vec<&Diagnostic> = b.diagnostics.iter().filter(|d| d.start <= at && at < d.end.max(d.start + 1)).collect();
+        let (mut start, mut end) = match h.as_ref().and_then(|h| h.range) {
+            Some(r) => (to_char(rope, r.start, utf16), to_char(rope, r.end, utf16)),
+            None => (word_start(rope, at), word_end(rope, at).max(at + 1)),
+        };
+        let mut lines: Vec<(HoverLine, String)> = Vec::new();
+        for d in &diags {
+            (start, end) = (start.min(d.start), end.max(d.end));
+            lines.extend(d.message.lines().map(|l| (HoverLine::Diagnostic(d.severity), l.to_string())));
+        }
+        let docs = h.map(|h| hover_lines(h.contents)).unwrap_or_default();
+        if !lines.is_empty() && !docs.is_empty() {
+            lines.push((HoverLine::Rule, String::new()));
+        }
+        lines.extend(docs);
+        if lines.is_empty() {
+            if !mouse {
+                self.message = "no hover information".into();
+            }
+            return;
+        }
+        self.lsp.hover = Some(Hover { lines, server, mouse, range: (buf, start, end), id });
+    }
+
+    /// `grn`: asks for the new name, prefilled with the word under the cursor.
+    fn rename_prompt(&mut self) {
+        if self.at_cursor().is_none() {
+            return;
+        }
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let mut end = head;
+        while end < rope.len_chars() && is_word(rope.char(end)) {
+            end += 1;
+        }
+        let word: String = rope.slice(word_start(rope, head)..end).into();
+        self.palette = Some(Palette::new(PaletteKind::Rename, Vec::new(), word));
+    }
+
+    /// The rename prompt's Enter.
+    pub(crate) fn rename(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        if let Some((ci, mut params)) = self.at_cursor() {
+            params["newName"] = json!(name);
+            self.lsp.clients[ci].request("textDocument/rename", params, Pending::Rename);
+        }
+    }
+
+    /// `gra`: code actions for the selection (or the cursor) and the diagnostics touching it.
+    fn code_actions(&mut self) {
+        let Some((ci, params)) = self.at_cursor() else { return };
+        let r = self.view().sel.range();
+        let b = self.buf();
+        let utf16 = self.lsp.clients[ci].utf16;
+        let range = json!({ "start": to_pos(&b.rope, r.start, utf16), "end": to_pos(&b.rope, r.end, utf16) });
+        let diags: Vec<&Value> = b.diagnostics.iter().filter(|d| d.start <= r.end && d.end >= r.start).map(|d| &d.raw).collect();
+        let params = json!({ "textDocument": params["textDocument"], "range": range, "context": { "diagnostics": diags, "triggerKind": 1 } });
+        self.lsp.clients[ci].request("textDocument/codeAction", params, Pending::CodeActions);
+    }
+
+    /// The code action palette's Enter on item `i`.
+    pub(crate) fn run_code_action(&mut self, i: usize) {
+        let Some((ci, action)) = (i < self.lsp.actions.len()).then(|| self.lsp.actions.swap_remove(i)) else { return };
+        self.lsp.actions.clear();
+        let command = match action {
+            lt::CodeActionOrCommand::Command(c) => Some(c),
+            lt::CodeActionOrCommand::CodeAction(a) => {
+                if let Some(edit) = a.edit
+                    && let Err(e) = self.apply_workspace_edit(ci, edit)
+                {
+                    return self.message = e;
+                }
+                a.command
+            }
+        };
+        if let Some(c) = command {
+            self.lsp.clients[ci].request("workspace/executeCommand", json!({ "command": c.command, "arguments": c.arguments }), Pending::Ignore);
+        }
+    }
+
+    /// `[d` / `]d`: the cursor to the previous or next diagnostic's start, with its message shown.
+    fn diagnostic_jump(&mut self, next: bool) {
+        let head = self.view().sel.head;
+        let ds = &self.buf().diagnostics;
+        let d = if next { ds.iter().find(|d| d.start > head).or(ds.first()) } else { ds.iter().rev().find(|d| d.start < head).or(ds.last()) };
+        match d.cloned() {
+            Some(d) => {
+                self.set_sel(Sel::at(d.start));
+                self.clamp_cursor();
+                self.message = d.message.lines().next().unwrap_or_default().to_string();
+            }
+            None => self.message = "no diagnostics".into(),
+        }
+    }
+}
+
+pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
+    let cmds: [(&'static str, crate::editor::Command); 13] = [
+        ("diagnostic.next", |e| e.diagnostic_jump(true)),
+        ("diagnostic.prev", |e| e.diagnostic_jump(false)),
+        ("lsp.definition", |e| e.goto("textDocument/definition", "definition")),
+        ("lsp.implementation", |e| e.goto("textDocument/implementation", "implementation")),
+        ("lsp.type_definition", |e| e.goto("textDocument/typeDefinition", "type definition")),
+        ("lsp.hover", Editor::hover),
+        ("lsp.rename", Editor::rename_prompt),
+        ("lsp.code_action", Editor::code_actions),
+        ("completion.open", |e| {
+            e.lsp.completion = None;
+            e.request_completion();
+        }),
+        ("completion.next", |e| {
+            if let Some(c) = &mut e.lsp.completion {
+                c.menu.step(true);
+            }
+        }),
+        ("completion.prev", |e| {
+            if let Some(c) = &mut e.lsp.completion {
+                c.menu.step(false);
+            }
+        }),
+        ("completion.accept", Editor::completion_accept),
+        ("completion.close", |e| e.lsp.completion = None),
+    ];
+    m.extend(cmds);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_and_positions_roundtrip() {
+        let p = Path::new("/home/me/a b/ł+.rs");
+        let u = file_uri(p);
+        assert_eq!(u, "file:///home/me/a%20b/%C5%82%2B.rs");
+        assert_eq!(uri_path(&u).as_deref(), Some(p));
+        let rope = Rope::from_str("a😀b\nxy\n");
+        // 😀 is one char but two UTF-16 units: `b` is char 2, unit 3.
+        assert_eq!(to_char(&rope, lt::Position::new(0, 3), true), 2);
+        assert_eq!(to_char(&rope, lt::Position::new(0, 2), false), 2);
+        assert_eq!(to_pos(&rope, 2, true), lt::Position::new(0, 3));
+        assert_eq!(to_char(&rope, lt::Position::new(1, 99), false), 6, "clamped to the line end");
+        assert_eq!(to_char(&rope, lt::Position::new(9, 0), true), rope.len_chars(), "past the end");
+    }
+
+    #[test]
+    fn reads_framed_messages() {
+        let v = json!({ "jsonrpc": "2.0", "method": "x" });
+        let mut bytes = frame(&v);
+        bytes.extend(b"Content-Length: 2\r\nContent-Type: x\r\n\r\n{}");
+        let mut r = BufReader::new(bytes.as_slice());
+        assert_eq!(read_message(&mut r), Some(v));
+        assert_eq!(read_message(&mut r), Some(json!({})));
+        assert_eq!(read_message(&mut r), None);
+    }
+
+    #[test]
+    fn edits_apply_against_the_original_text_and_move_the_cursor() {
+        let mut b = Buffer::new("use a;\nfn f() { x }\n", None);
+        let e = |l1, c1, l2, c2, t: &str| lt::TextEdit { range: lt::Range::new(lt::Position::new(l1, c1), lt::Position::new(l2, c2)), new_text: t.into() };
+        // An import added above and `x` renamed: both ranges refer to the text before either.
+        let cursor = apply_edits(&mut b, &[e(1, 9, 1, 10, "yy"), e(0, 0, 0, 0, "use b;\n")], false, 17);
+        assert_eq!(b.rope.to_string(), "use b;\nuse a;\nfn f() { yy }\n");
+        assert_eq!(cursor, 7 + 18, "after the renamed word, shifted by both edits");
+        b.undo();
+        assert_eq!(b.rope.to_string(), "use a;\nfn f() { x }\n", "one undo step");
+    }
+
+    #[test]
+    fn hover_shows_diagnostics_first_and_covers_their_range() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(vec![Buffer::new("let x = foo(1);\n", None)], Box::new(NoClip));
+        let d = Diagnostic { start: 8, end: 14, severity: 2, message: "unused\nresult".into(), raw: Value::Null };
+        e.buffers[0].diagnostics = vec![d];
+        e.show_hover(None, 0, 9, true, "srv", false, 1);
+        let h = e.lsp.hover.as_ref().expect("diagnostics alone make a hover");
+        assert_eq!(h.lines, [(HoverLine::Diagnostic(2), "unused".into()), (HoverLine::Diagnostic(2), "result".into())]);
+        assert_eq!(h.range, (0, 8, 14), "the word `foo` widened to the diagnostic");
+        e.lsp.hover = None;
+        e.show_hover(None, 0, 4, true, "srv", false, 2);
+        assert!(e.lsp.hover.is_none() && e.message.is_empty(), "nothing to show: silent for the mouse");
+    }
+
+    #[test]
+    fn a_declaration_is_no_link_but_a_use_is() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let path = PathBuf::from("/tmp/a.rs");
+        let e = Editor::new(vec![Buffer::new("let v = 1;\nv + 1;\n", Some(path.clone()))], Box::new(NoClip));
+        let decl = lt::Range::new(lt::Position::new(0, 4), lt::Position::new(0, 5));
+        let here = [(path, decl)];
+        assert!(e.only_here(&here, 0, 4, false), "on `let v`: its own declaration");
+        assert!(!e.only_here(&here, 0, 11, false), "on the use of `v`: goes to the declaration");
+        assert!(!e.only_here(&[(PathBuf::from("/tmp/b.rs"), decl)], 0, 4, false), "a declaration elsewhere (a header)");
+        assert!(e.only_here(&[], 0, 11, false), "no answer: nothing to follow");
+    }
+
+    #[test]
+    fn inline_markdown() {
+        use Inline::*;
+        let s = |v: &[(Inline, &str)]| v.iter().map(|(k, t)| (*k, t.to_string())).collect::<Vec<_>>();
+        assert_eq!(inline("namespace `Something`"), s(&[(Plain, "namespace "), (Code, "Something")]));
+        assert_eq!(inline("a **b `c`** [d](http://x) e\\_f *const T"), s(&[(Plain, "a "), (Strong, "b "), (Code, "c"), (Plain, " d e_f *const T")]));
+        assert_eq!(inline("unclosed `tick"), s(&[(Plain, "unclosed `tick")]));
+        let md = lt::HoverContents::Markup(lt::MarkupContent { kind: lt::MarkupKind::Markdown, value: "### namespace `Something`\n\n```cpp\nnamespace Something {}\n```".into() });
+        assert_eq!(hover_lines(md), [(HoverLine::Heading, "namespace `Something`".into()), (HoverLine::Code, "namespace Something {}".into())]);
+    }
+
+    #[test]
+    fn hover_markdown_to_lines() {
+        let md = lt::HoverContents::Markup(lt::MarkupContent { kind: lt::MarkupKind::Markdown, value: "\n```rust\nfn f()\n```\n\n---\n\nDoes a thing.\n\n\nMore.\n".into() });
+        let lines = hover_lines(md);
+        use HoverLine::*;
+        assert_eq!(lines, [(Code, "fn f()".into()), (Rule, "---".into()), (Text, "Does a thing.".into()), (Text, String::new()), (Text, "More.".into())]);
+    }
+}

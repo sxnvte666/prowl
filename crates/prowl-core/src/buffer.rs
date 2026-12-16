@@ -29,6 +29,8 @@ pub enum Group {
     Insert,
     /// The replacements of one confirmed `:s///c`.
     Substitute,
+    /// The edits of one language server change (format, rename, code action).
+    Lsp,
 }
 
 #[derive(Debug)]
@@ -62,6 +64,10 @@ pub struct Buffer {
     pub syntax: Option<crate::syntax::Syntax>,
     /// Closed folds as (first, last) lines, by first line then outermost first (fold.rs).
     pub folds: Vec<(usize, usize)>,
+    /// Link to the language server, for files it handles.
+    pub lsp: Option<crate::lsp::Doc>,
+    /// The server's diagnostics, by start.
+    pub diagnostics: Vec<crate::lsp::Diagnostic>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -70,7 +76,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -157,6 +163,17 @@ impl Buffer {
             let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
             self.shift_folds(first, last, text.matches('\n').count() as isize);
         }
+        if !self.diagnostics.is_empty() {
+            // Positions after the edit move with the text, positions inside it go to its start, and
+            // a diagnostic whose text is all deleted goes.
+            let delta = text.chars().count() as isize - n as isize;
+            let shift = |p: usize| if p >= at + n { (p as isize + delta) as usize } else { p.min(at) };
+            self.diagnostics.retain_mut(|d| {
+                let gone = n > 0 && at <= d.start && d.end <= at + n;
+                (d.start, d.end) = (shift(d.start), shift(d.end));
+                !gone
+            });
+        }
         self.rope.remove(at..at + n);
         self.rope.insert(at, text);
     }
@@ -238,6 +255,19 @@ mod tests {
         b.redo(); // most recent branch
         assert_eq!(b.rope.to_string(), "hello!");
         assert_eq!(b.nodes.len(), 3, "old branch kept in the tree");
+    }
+
+    #[test]
+    fn edits_shift_diagnostics() {
+        let mut b = Buffer::new("let x = 1;\nlet y = 2;\n", None);
+        let d = |start, end| crate::lsp::Diagnostic { start, end, severity: 1, message: String::new(), raw: Default::default() };
+        b.diagnostics = vec![d(4, 6), d(15, 16)];
+        typed(&mut b, 0, "\n");
+        assert_eq!(b.diagnostics, [d(5, 7), d(16, 17)], "after the edit: moved");
+        b.edit(6..8, "", Sel::at(6), Sel::at(6), None);
+        assert_eq!(b.diagnostics, [d(5, 6), d(14, 15)], "partly deleted: cut at the deletion");
+        b.edit(14..15, "", Sel::at(14), Sel::at(14), None);
+        assert_eq!(b.diagnostics, [d(5, 6)], "all deleted: gone");
     }
 
     #[test]

@@ -19,6 +19,11 @@ pub enum Kind {
     /// The `/` and `?` search prompts: no list.
     Search,
     SearchBack,
+    /// The new name for `lsp.rename`: no list.
+    Rename,
+    CodeActions,
+    /// The completion menu's filter (not shown as a palette).
+    Completion,
 }
 
 pub struct Palette {
@@ -57,6 +62,9 @@ impl Palette {
             Kind::Ex => ":",
             Kind::Search => "/",
             Kind::SearchBack => "?",
+            Kind::Rename => "rename to",
+            Kind::CodeActions => "code action",
+            Kind::Completion => "",
         }
     }
 

@@ -33,12 +33,22 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("popup.border", "line"),
     ("popup.text", "text"),
     ("popup.muted", "text_muted"),
+    ("popup.doc", "popup.text"),
     ("popup.selected", "selection"),
     ("popup.match", "accent"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
     ("fold", "surface_alt"),
     ("fold_text", "text_muted"),
+    ("link", "accent"),
+    ("diagnostic.error", "error"),
+    ("diagnostic.warn", "warn"),
+    ("diagnostic.info", "info"),
+    ("diagnostic.hint", "text_muted"),
+    ("diagnostic.error_bg", "surface"),
+    ("diagnostic.warn_bg", "surface"),
+    ("diagnostic.info_bg", "surface"),
+    ("diagnostic.hint_bg", "surface"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +80,8 @@ pub struct Theme {
     pub popup_border: Rgb,
     pub popup_text: Rgb,
     pub popup_muted: Rgb,
+    /// Body text of documentation (hover), a little softer than headings and code.
+    pub popup_doc: Rgb,
     pub popup_selected: Rgb,
     pub popup_match: Rgb,
     /// Background of search matches, and of the one under the cursor.
@@ -78,12 +90,19 @@ pub struct Theme {
     /// Background of a closed fold's line, and the color of its `…}` marker.
     pub fold: Rgb,
     pub fold_text: Rgb,
+    /// Diagnostic text and underline, then the end-of-line label's background, by LSP severity - 1.
+    pub diagnostic: [Rgb; 4],
+    /// Text that Ctrl+click goes to the definition of, while Ctrl is held.
+    pub link: Rgb,
+    pub diagnostic_bg: [Rgb; 4],
     /// Drawn after a closed fold's first line, before its last line when that is short (`{…}`).
     pub fold_ellipsis: String,
     pub cursor_normal: CursorShape,
     pub cursor_insert: CursorShape,
     pub cursor_replace: CursorShape,
     pub font_family: String,
+    /// Font of the chrome (status line, palette, popups); code in popups uses `font_family`.
+    pub ui_font_family: String,
     /// Logical pixels.
     pub font_size: f32,
     pub line_height: f32,
@@ -97,6 +116,8 @@ pub struct Theme {
     pub row_height: f32,
     pub radius: f32,
     pub cursor_anim_ms: f32,
+    /// Fade of the hover card, in and out.
+    pub popup_anim_ms: f32,
     pub scroll_anim_ms: f32,
     /// `syntax.*` tokens by capture name (`keyword`, `function.method`); see `syntax_color`.
     pub syntax: HashMap<String, Rgb>,
@@ -164,12 +185,16 @@ impl Theme {
             popup_border: color(t, "popup.border")?,
             popup_text: color(t, "popup.text")?,
             popup_muted: color(t, "popup.muted")?,
+            popup_doc: color(t, "popup.doc")?,
             popup_selected: color(t, "popup.selected")?,
             popup_match: color(t, "popup.match")?,
             search_match: color(t, "search.match")?,
             search_current: color(t, "search.current")?,
             fold: color(t, "fold")?,
             fold_text: color(t, "fold_text")?,
+            link: color(t, "link")?,
+            diagnostic: [color(t, "diagnostic.error")?, color(t, "diagnostic.warn")?, color(t, "diagnostic.info")?, color(t, "diagnostic.hint")?],
+            diagnostic_bg: [color(t, "diagnostic.error_bg")?, color(t, "diagnostic.warn_bg")?, color(t, "diagnostic.info_bg")?, color(t, "diagnostic.hint_bg")?],
             fold_ellipsis: match t.get("ui.fold_ellipsis") {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("ui.fold_ellipsis: expected a string".into()),
@@ -180,6 +205,10 @@ impl Theme {
             font_family: match t.get("font.family") {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("font.family: expected a string".into()),
+            },
+            ui_font_family: match t.get("ui.font_family") {
+                Some(Token::Str(s)) => s.clone(),
+                _ => return Err("ui.font_family: expected a string".into()),
             },
             font_size: num(t, "font.size")?,
             line_height: num(t, "font.line_height")?,
@@ -193,6 +222,7 @@ impl Theme {
             row_height: num(t, "ui.row_height")?,
             radius: num(t, "ui.radius")?,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
+            popup_anim_ms: num(t, "anim.popup_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,
             syntax: t.keys().filter_map(|k| Some((k.strip_prefix("syntax.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
         })

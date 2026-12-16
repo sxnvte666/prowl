@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M3 (tree-sitter: highlighting, folding, text objects, indentation, autopairs).
+Status: M4 done (LSP: diagnostics, completion, go to definition, hover, rename, code actions, format on save, mouse hover and Ctrl+click). Next: M5 (search and files).
 
 ## Build and run
 
@@ -17,6 +17,12 @@ Syntax highlighting needs the tree-sitter grammars (rust c cpp css json lua nix)
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
 `tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/`. Grammars
 that were already loaded are replaced after a restart.
+
+Language servers come from the system and start when a file of their type opens: `rust-analyzer`
+(with clippy), `clangd`, `lua-language-server`, `bash-language-server`, `nil`, `qmlls`. A server
+that is not installed is reported once in the status line. Diagnostics show as an underline and
+as text at the end of the line. Saving formats the file first when the server can (up to 1 s,
+then it saves unformatted). See [decision 0006](docs/decisions/0006-m4-lsp.md).
 
 A missing file opens empty and is created on save. With no files you get a scratch buffer.
 Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
@@ -35,6 +41,8 @@ Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `:` command line |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
 | Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
+| LSP (Normal) | `K` hover, `gd` definition, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic |
+| Completion (Insert) | opens as you type a word or after `.`/`::`; Down/Up or Ctrl+N/P select, Tab, Enter or Ctrl+Y accept, Ctrl+E close, Ctrl+Space open; layer `completion` |
 | Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp buffers, Ctrl+W close buffer, Alt+V/Alt+S split, Alt+Q close window, Ctrl+Tab focus, F5 reload config and theme, Ctrl+Q quit |
 
 Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),
@@ -59,6 +67,11 @@ The status line shows the keys of an unfinished command (`"a2d`) left of the pos
 Keyboard trouble: `PROWL_KEYLOG=1 prowl ... 2> keys.txt` logs every key event and what the editor made of it.
 
 Mouse: click to place the cursor and focus a window, drag to select (Visual mode), wheel to scroll.
+Resting the pointer on code for half a second opens its hover card there: diagnostics under the
+pointer in full, then the server's documentation. The card stays while the pointer is on the word
+or the card, and the wheel scrolls it; it fades in and out (`anim.popup_ms`). Holding Ctrl over
+a name whose definition is elsewhere draws it as a link (not at the declaration itself) (`link` token) with a hand pointer; Ctrl+click goes
+there. Click a completion item to accept it.
 
 ## Configuration: `~/.config/prowl/init.lua`
 
@@ -76,7 +89,8 @@ prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passe
 ```
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
-(after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`, `palette`.
+(after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`,
+`completion` (Insert mode while the completion menu is open), `palette`.
 Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
 
 ## Theme

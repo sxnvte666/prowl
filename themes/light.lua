@@ -24,9 +24,10 @@ return {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent" },
+  popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C" },
   search = { match = "#F1E2C4", current = "#E6C48A" },
   fold = "#E6E2D8",
+  diagnostic = { error_bg = "#EFDEDC", warn_bg = "#EBE4D5", info_bg = "#DFE4E8", hint_bg = "surface" },
   syntax = {
     keyword = "#7A3FB0", ["function"] = "info", type = "warn", constructor = "warn",
     string = "ok", escape = "#A23C7A", comment = "text_muted", ["comment.documentation"] = "#6A6675",

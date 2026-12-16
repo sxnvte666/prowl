@@ -7,6 +7,7 @@ pub mod fold;
 pub mod keymap;
 pub mod latency;
 pub mod layout;
+pub mod lsp;
 pub mod modal;
 pub mod motion;
 pub mod palette;

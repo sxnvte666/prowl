@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
-/// Text buffer layers (`text` is shared by all its modes), then the palette buffer type and the
-/// `:s///c` confirm prompt.
-pub const LAYERS: [&str; 8] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "palette", "confirm"];
+/// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
+/// while the completion menu is open), then the palette buffer type and the `:s///c` confirm prompt.
+pub const LAYERS: [&str; 9] = ["text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "confirm"];
 
 pub struct Keymaps(pub(crate) HashMap<&'static str, HashMap<String, String>>);
 
@@ -118,6 +118,17 @@ impl Default for Keymaps {
             ("C-x", "edit.cut"),
             ("C-c", "edit.copy"),
             ("C-v", "edit.paste"),
+            ("C-space", "completion.open"),
+        ]);
+        bind("completion", &[
+            ("down", "completion.next"),
+            ("C-n", "completion.next"),
+            ("up", "completion.prev"),
+            ("C-p", "completion.prev"),
+            ("tab", "completion.accept"),
+            ("enter", "completion.accept"),
+            ("C-y", "completion.accept"),
+            ("C-e", "completion.close"),
         ]);
         bind("text.motion", &[
             ("h", "motion.left"),
@@ -197,6 +208,14 @@ impl Default for Keymaps {
             (".", "edit.repeat"),
             ("&", "edit.substitute_repeat"),
             ("z a", "fold.toggle"),
+            ("] d", "diagnostic.next"),
+            ("[ d", "diagnostic.prev"),
+            ("g d", "lsp.definition"),
+            ("g r i", "lsp.implementation"),
+            ("g r t", "lsp.type_definition"),
+            ("g r n", "lsp.rename"),
+            ("g r a", "lsp.code_action"),
+            ("K", "lsp.hover"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),
             ("z R", "fold.open_all"),
@@ -247,6 +266,7 @@ impl Default for Keymaps {
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank")]);
         bind("text.visual", objects);
         bind("text.visual", &[
+            ("g r a", "lsp.code_action"),
             ("escape", "mode.normal"),
             ("v", "mode.visual"),
             ("V", "mode.visual_line"),

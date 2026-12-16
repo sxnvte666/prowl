@@ -23,7 +23,7 @@ Non-goals: Elisp, "Emacs pinky" chord-heavy control as the main input model, a t
 - **Rendering:** `wgpu`. Text via `cosmic-text`, or `swash` + `rustybuzz`. Target: steady 60+ FPS and the lowest achievable key-to-screen latency.
 - **Text buffer:** rope (`ropey`), undo history as a tree.
 - **Syntax:** `tree-sitter` (Rust crate), grammars loaded dynamically, queries for highlight, fold and textobjects.
-- **LSP:** own client on `lsp-types`, asynchronous (`tokio` or a small executor).
+- **LSP:** own client on `lsp-types`, asynchronous: a reader and a writer thread per server, no async runtime (decision 0006).
 - **Configuration and extensions:** Lua via `mlua` (Lua 5.4 or LuaJIT, decide in M1).
 - **Platform:** Linux (Wayland, Hyprland) is the primary target. Do not tie code to one platform (winit + wgpu), so macOS can be added later.
 
@@ -111,7 +111,7 @@ Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
 - C/C++: `clangd --background-index --clang-tidy --header-insertion=iwyu --completion-style=detailed`, `fallbackFlags: -std=c++23`
 - Rust: `rust-analyzer` with `check.command = clippy`
 - Lua: `lua-language-server`; Bash: `bash-language-server`; Nix: `nil`; QML: `qmlls`
-- Diagnostics also shown as text at the end of the line; no inlay hints; format on save (no on-type formatting); semantic tokens without modifiers (token types only).
+- Diagnostics also shown as text at the end of the line; no inlay hints; format on save (no on-type formatting); semantic tokens without modifiers (token types only; not done yet, see decision 0006).
 
 **Other:** command palette with preview, code completion (blink.cmp / corfu style), snippets, debugger (DAP, like `dape`), offline docs (devdocs), highlighting of `TODO/FIX/NOTE/WARN/HACK/PERF` comments, color preview (`#rrggbb`), startup dashboard, status bar, buffer bar.
 
@@ -127,7 +127,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 - **M1, basic editing:** theme system from 3.5 (token loading, base palette, live reload, one dark default theme), rope buffer, open and save files, cursor, selection, undo/redo, clipboard, multiple buffers and splits, scrolling. Animated cursor and smooth scroll. Choose the Lua version and set up `mlua`. The command registry and a non-modal text-buffer keymap also start here, because rule 6 forbids binding keys directly (decision 0002).
 - **M2, modality and palette:** Normal/Insert/Visual/Command modes, motions and operators, basic text objects, registers and `.` repeat, command palette, keymap layers per buffer type, key configuration in Lua, a shipped light theme and `theme.set` (decision 0003), regex search and `:s` with a Vim-syntax layer (decision 0004).
 - **M3, tree-sitter:** highlighting, folding, text objects, indentation, autopairs (insert and skip over closing pairs, language-aware).
-- **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save.
+- **M4, LSP:** diagnostics, completion, go-to-definition, rename, hover, code actions, format on save, and the same through the mouse: hover by resting the pointer, Ctrl+click to the definition (decision 0006). Semantic tokens are left for later. References and the diagnostics list need the M5 picker.
 - **M5, search and files:** grep, fuzzy file finder, file manager with preview.
 - **M6, the rest:** git (hybrid), terminal, images, markdown, debugger, multiple cursors, macros, Claude Code integration, dashboard.
 

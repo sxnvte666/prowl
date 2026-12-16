@@ -141,6 +141,8 @@ pub struct TextRenderer {
     line_spans: Vec<(usize, usize, Rgb)>,
     capture_colors: HashMap<&'static str, Vec<Option<Rgb>>>,
     query_cursor: QueryCursor,
+    /// The focused cursor's top left in physical pixels, for popups anchored to it.
+    pub cursor: [f32; 2],
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -261,6 +263,7 @@ impl TextRenderer {
             line_spans: Vec::new(),
             capture_colors: HashMap::new(),
             query_cursor: QueryCursor::new(),
+            cursor: [0.0; 2],
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -291,15 +294,47 @@ impl TextRenderer {
         self.baseline = ((self.line_h - (l.max_ascent + l.max_descent)) / 2.0 + l.max_ascent).round();
     }
 
-    /// Char index under the physical point (x, y) in view `vi` drawn at `r`.
+    /// The font file (bytes, face index) of a family name or a generic one (`monospace`,
+    /// `sans-serif`, `serif`), from the system fonts the text view uses: the chrome draws with it.
+    pub fn font_file(&self, family: &str) -> Option<(Vec<u8>, u32)> {
+        use cosmic_text::fontdb::{Family as F, Query};
+        let db = self.shaper.fonts.db();
+        let family = match family {
+            "monospace" => F::Monospace,
+            "sans-serif" => F::SansSerif,
+            "serif" => F::Serif,
+            f => F::Name(f),
+        };
+        let id = db.query(&Query { families: &[family], ..Default::default() })?;
+        db.with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
+    /// Char index under the physical point (x, y) in view `vi` drawn at `r`: the nearest one.
     pub fn hit(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> usize {
+        self.locate(editor, vi, r, x, y).0
+    }
+
+    /// The char whose glyph is under the point; None over empty space (past a line's end, below
+    /// the last line, in the padding).
+    pub fn hit_text(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> Option<usize> {
+        let (c, inside) = self.locate(editor, vi, r, x, y);
+        inside.then_some(c)
+    }
+
+    fn locate(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> (usize, bool) {
         let v = &editor.views[vi];
         let rope = &editor.buffers[v.buf].rope;
-        let row = ((y - r.y - self.pad) / self.line_h + v.scroll_y.value).floor().max(0.0) as usize;
-        let line = editor.buffers[v.buf].line_of(row).min(rope.len_lines() - 1);
+        let rel_y = (y - r.y - self.pad) / self.line_h + v.scroll_y.value;
+        let row = rel_y.floor().max(0.0) as usize;
+        let raw_line = editor.buffers[v.buf].line_of(row);
+        let line = raw_line.min(rope.len_lines() - 1);
         line_text(rope, line, &mut self.scratch);
-        let byte = self.shaper.get(&self.scratch).byte_at(x - r.x - self.pad + v.scroll_x.value);
-        rope.byte_to_char(rope.line_to_byte(line) + byte)
+        let rel_x = x - r.x - self.pad + v.scroll_x.value;
+        let shaped = self.shaper.get(&self.scratch);
+        let inside = rel_y >= 0.0 && raw_line == line && (0.0..shaped.width).contains(&rel_x);
+        // Nearest char boundary for the cursor; the glyph under the point for hovering.
+        let byte = if inside { shaped.glyphs.iter().find(|g| rel_x < g.x + g.w).map_or(shaped.len, |g| g.start) } else { shaped.byte_at(rel_x) };
+        (rope.byte_to_char(rope.line_to_byte(line) + byte), inside)
     }
 
     /// Draws the panes into `target` (size in physical pixels), advancing view animations by `dt`.
@@ -356,6 +391,7 @@ impl TextRenderer {
             let ox = (r.x + pad - v.scroll_x.value).round();
             let oy = (r.y + pad - v.scroll_y.value * lh).round();
             let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
+            let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
             self.instances.push(solid([r.x, oy + cl_row as f32 * lh, r.w, lh], theme.cursorline));
 
@@ -372,6 +408,8 @@ impl TextRenderer {
                 self.hl.extend(re.find_iter(&self.hl_text).filter(|m| !m.is_empty()).map(|m| (base + m.start(), base + m.end())));
             }
             let head_b = rope.char_to_byte(v.sel.head);
+            // The Ctrl link, as bytes.
+            let link = editor.lsp.link.filter(|l| l.0 == v.buf).map(|(_, s, e)| (rope.char_to_byte(s.min(rope.len_chars())), rope.char_to_byte(e.min(rope.len_chars()))));
             let key = Some((vi, v.buf, version, generation, first, last));
             if self.spans_for != key {
                 self.spans_for = key;
@@ -428,43 +466,55 @@ impl TextRenderer {
                             let nl = if sel.end > le { cw } else { 0.0 };
                             self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], theme.selection));
                         }
+                        // shortcut: every diagnostic is checked on every visible line; index by line if a file has thousands.
+                        for d in b.diagnostics.iter().filter(|d| d.start <= le && d.end >= ls) {
+                            let b = |c: usize| rope.char_to_byte(c.clamp(ls, le)) - rope.line_to_byte(l);
+                            let xa = shaped.x_at(b(d.start));
+                            let xb = shaped.x_at(b(d.end)).max(xa + cw);
+                            self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.diagnostic[d.severity as usize - 1]));
+                        }
+                        if let Some((a, e)) = link.filter(|(a, e)| *a < leb && *e > lb) {
+                            let (xa, xb) = (shaped.x_at(a.max(lb) - lb), shaped.x_at(e.min(leb) - lb));
+                            self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.link));
+                        }
                         continue;
                     }
                     let lb = rope.line_to_byte(l);
                     let lend = lb + content;
                     self.line_spans.clear();
                     self.line_spans.extend(self.spans.iter().filter(|s| s.0 < lend && s.1 > lb).map(|s| (s.0, s.1, s.2)));
-                    for g in &shaped.glyphs {
+                    let line_spans = &self.line_spans;
+                    let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                    atlas.push(&shaped.glyphs, (ox, y + self.baseline), &mut self.instances, |g| {
                         // The innermost span (latest start, then earliest end) colors the glyph.
                         let at = lb + g.start;
-                        let fg = if g.start >= content {
+                        if block && l == cl && g.start == cursor_byte {
+                            theme.cursor_text
+                        } else if link.is_some_and(|(a, e)| a <= at && at < e) {
+                            theme.link
+                        } else if g.start >= content {
                             theme.fold_text
                         } else {
-                            self.line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2)
-                        };
-                        let p = g.physical((ox, y + self.baseline), 1.0);
-                        let glyph = match self.glyphs.get(&p.cache_key) {
-                            Some(g) => *g,
-                            None => {
-                                let g = rasterize(&mut self.swash, &mut self.shaper.fonts, queue, &self.atlas, &mut self.shelf, &mut self.atlas_full, p.cache_key);
-                                if !self.atlas_full {
-                                    self.glyphs.insert(p.cache_key, g);
-                                }
-                                g
-                            }
-                        };
-                        if let Some(gl) = glyph {
-                            self.instances.push(Instance {
-                                rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
-                                uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
-                                color: if gl.color { [1.0; 4] } else { linear(if block && l == cl && g.start == cursor_byte { theme.cursor_text } else { fg }) },
-                            });
+                            line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2)
                         }
+                    });
+                    // The most severe diagnostic starting on the line, as text after it.
+                    if let Some(d) = b.diagnostics.iter().filter(|d| (ls..=le).contains(&d.start)).min_by_key(|d| d.severity) {
+                        let msg = d.message.lines().next().unwrap_or_default();
+                        let x = ox + shaped.width + pad * 1.5;
+                        let shaped = self.shaper.get(msg);
+                        let width = shaped.width;
+                        let shaped = &self.shaper.lines[msg];
+                        let fg = theme.diagnostic[d.severity as usize - 1];
+                        let bg = theme.diagnostic_bg[d.severity as usize - 1];
+                        self.instances.push(solid([x - pad / 2.0, y + thin, width + pad, lh - 2.0 * thin], bg));
+                        let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                        atlas.push(&shaped.glyphs, (x, y + self.baseline), &mut self.instances, |_| fg);
                     }
                 }
                 if pass == 0 && focused {
-                    let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
                     let (x, y) = (ox + v.cursor_x.value, oy + v.cursor_y.value * lh);
+                    self.cursor = [x, y];
                     let rect = match (focused, shape) {
                         (true, CursorShape::Block) => [x, y, cw, lh],
                         (true, CursorShape::Underline) => [x, y + lh - thin, cw, thin],
@@ -534,6 +584,43 @@ fn write_atlas(queue: &wgpu::Queue, atlas: &wgpu::Texture, x: u32, y: u32, w: u3
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
+}
+
+/// The glyph atlas and what fills it, borrowed field by field so shaped lines can stay borrowed.
+struct Atlas<'a> {
+    swash: &'a mut SwashCache,
+    fonts: &'a mut FontSystem,
+    queue: &'a wgpu::Queue,
+    texture: &'a wgpu::Texture,
+    shelf: &'a mut (u32, u32, u32),
+    full: &'a mut bool,
+    glyphs: &'a mut HashMap<CacheKey, Option<Glyph>>,
+}
+
+impl Atlas<'_> {
+    /// Glyph quads of a shaped line at `origin` (x, baseline), colored by `color`.
+    fn push(&mut self, glyphs: &[LayoutGlyph], origin: (f32, f32), out: &mut Vec<Instance>, color: impl Fn(&LayoutGlyph) -> Rgb) {
+        for g in glyphs {
+            let p = g.physical(origin, 1.0);
+            let glyph = match self.glyphs.get(&p.cache_key) {
+                Some(g) => *g,
+                None => {
+                    let g = rasterize(self.swash, self.fonts, self.queue, self.texture, self.shelf, self.full, p.cache_key);
+                    if !*self.full {
+                        self.glyphs.insert(p.cache_key, g);
+                    }
+                    g
+                }
+            };
+            if let Some(gl) = glyph {
+                out.push(Instance {
+                    rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
+                    uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
+                    color: if gl.color { [1.0; 4] } else { linear(color(g)) },
+                });
+            }
+        }
+    }
 }
 
 /// Rasterizes into the atlas with a shelf packer (`shelf` = x, y, row height). When full, sets

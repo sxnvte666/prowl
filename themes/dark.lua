@@ -27,9 +27,15 @@ return {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent" },
+  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent", doc = "#B9B6C6" },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",
+  link = "accent", -- Ctrl held over something Ctrl+click can go to
+  -- LSP diagnostics: underline and end-of-line text, and that text's background
+  diagnostic = {
+    error = "error", warn = "warn", info = "info", hint = "text_muted",
+    error_bg = "#302229", warn_bg = "#312C27", info_bg = "#252936", hint_bg = "surface",
+  },
   -- syntax roles, by tree-sitter capture name; `function.method` falls back to `function`, and a
   -- capture with no role at all (like plain `variable`) is drawn in `text`.
   syntax = {
@@ -43,10 +49,10 @@ return {
   -- appearance (logical pixels, milliseconds)
   font = { family = "monospace", size = 15, line_height = 24 },
   ui = {
-    font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
+    font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
     cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
     popup_width = 640, popup_rows = 12, row_height = 26,
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
   },
-  anim = { cursor_ms = 80, scroll_ms = 120 },
+  anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140 },
 }
