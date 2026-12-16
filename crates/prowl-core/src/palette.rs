@@ -39,6 +39,8 @@ pub enum Kind {
     /// File manager prompts: a new entry's name, the selected entry's new name.
     FileNew,
     FileRename,
+    /// The bindings in effect (`help.keymap`): titles, their keys dimmed; no typing, `q` closes.
+    Keymap,
 }
 
 /// Where a picker row points: file, line and char column (from 0), the diagnostic severity
@@ -87,8 +89,10 @@ pub struct Palette {
     pub input: String,
     items: Vec<String>,
     /// Kind::Commands: each item's command name (items are titles, titles.rs); typing matches
-    /// either, the name is what runs, and rows show it dimmed.
-    pub ids: Vec<&'static str>,
+    /// either, the name is what runs, and rows show it dimmed. Kind::Keymap: each item's keys.
+    pub ids: Vec<String>,
+    /// Kind::Keymap: `/` was pressed, so typing goes to the filter until Enter or Esc.
+    pub searching: bool,
     /// Item index and matched char positions, best match first.
     pub matches: Vec<(usize, Vec<u32>)>,
     pub selected: usize,
@@ -131,6 +135,7 @@ impl Palette {
             input,
             items,
             ids: Vec::new(),
+            searching: false,
             matches: Vec::new(),
             selected: 0,
             matcher: Matcher::new(config),
@@ -186,7 +191,11 @@ impl Palette {
 
     /// Typed text goes to the input (else keys are commands only).
     pub fn typed(&self) -> bool {
-        !matches!(self.kind, Kind::Diagnostics | Kind::Locations(_))
+        match self.kind {
+            Kind::Diagnostics | Kind::Locations(_) => false,
+            Kind::Keymap => self.searching,
+            _ => true,
+        }
     }
 
     /// The selected row's location.
@@ -213,6 +222,9 @@ impl Palette {
             Kind::Buffers => "buffers",
             Kind::FileNew => "new (end with / for a folder)",
             Kind::FileRename => "rename to",
+            Kind::Keymap if self.searching => "keymap /",
+            Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",
+            Kind::Keymap => "keymap · j k move, / search, q closes",
         }
     }
 
@@ -222,7 +234,7 @@ impl Palette {
 
     /// The command palette, items titled (titles.rs) and sorted by title.
     pub fn commands(names: impl Iterator<Item = &'static str>) -> Self {
-        let mut rows: Vec<_> = names.map(|n| (crate::titles::title(n).into_owned(), n)).collect();
+        let mut rows: Vec<_> = names.map(|n| (crate::titles::title(n).into_owned(), n.to_string())).collect();
         rows.sort();
         let (items, ids) = rows.into_iter().unzip();
         let mut p = Self::new(Kind::Commands, items, String::new());
@@ -234,7 +246,18 @@ impl Palette {
     /// The selected command's name (Kind::Commands), else the selected item.
     pub fn selected_id(&self) -> Option<&str> {
         let i = self.matches.get(self.selected)?.0;
-        Some(self.ids.get(i).copied().unwrap_or(&self.items[i]))
+        Some(self.ids.get(i).unwrap_or(&self.items[i]))
+    }
+
+    /// `help.keymap`: (keys, command) rows as titled rows, by title then keys.
+    pub fn keymap(bindings: Vec<(String, String)>) -> Self {
+        let mut rows: Vec<_> = bindings.into_iter().map(|(keys, cmd)| (crate::titles::title(&cmd).into_owned(), keys)).collect();
+        rows.sort();
+        let (items, ids) = rows.into_iter().unzip();
+        let mut p = Self::new(Kind::Keymap, items, String::new());
+        p.ids = ids;
+        p.refresh();
+        p
     }
 
     pub fn selected_item(&self) -> Option<&str> {

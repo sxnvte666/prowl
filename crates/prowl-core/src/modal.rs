@@ -253,7 +253,13 @@ impl Editor {
             // Recorded too, so `.` repeats `d/foo<Enter>`.
             let typed = self.palette.as_ref().is_some_and(|p| p.typed());
             self.vim.mc_keys.clear(); // a command through the palette stays at the view's cursor
-            match self.find_command(if typed { &["palette"] } else { &["picker", "palette"] }, key) {
+            let layers: &[&str] = match self.palette.as_ref().map(|p| p.kind) {
+                Some(PaletteKind::Keymap) if typed => &["keymap.search", "palette"],
+                Some(PaletteKind::Keymap) => &["keymap", "palette"],
+                _ if typed => &["palette"],
+                _ => &["picker", "palette"],
+            };
+            match self.find_command(layers, key) {
                 Found::Run(cmd, _) => {
                     self.record(Input::Key(key.into()));
                     self.run(cmd);
@@ -1257,6 +1263,11 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("textobj.inner_parameter", |e| e.ts_object("parameter.inner")),
         ("command.line", |e| e.command_line("")),
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
+        ("help.keymap", |e| {
+            // The keys in effect here: the chain of the buffer and mode it was opened from.
+            let rows = e.keymaps.bindings(e.chain());
+            e.palette = Some(Palette::keymap(rows));
+        }),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
         ("palette.close", |e| {
@@ -1269,6 +1280,15 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),
         ("palette.backspace", Editor::palette_backspace),
+        // The keymap popup's search, like the file manager's: Enter keeps the filter, Esc clears it.
+        ("keymap.search", |e| e.palette.iter_mut().for_each(|p| p.searching = true)),
+        ("keymap.search_done", |e| e.palette.iter_mut().for_each(|p| p.searching = false)),
+        ("keymap.search_cancel", |e| {
+            if let Some(p) = &mut e.palette {
+                (p.searching, p.input) = (false, String::new());
+                p.refresh();
+            }
+        }),
     ];
     m.extend(cmds.iter().copied());
 }
@@ -1586,6 +1606,40 @@ mod tests {
         assert_eq!((e.view().sel.head, e.buf().cursors.clone()), (5, vec![crate::buffer::Cursor::at(0)]));
         e.mc_click(0, 0);
         assert!(e.buf().cursors.is_empty(), "again: off");
+    }
+
+    #[test]
+    fn keymap_popup_lists_bindings_and_q_closes() {
+        let mut e = ed("abc\n");
+        for k in ["space", "k", "m"] {
+            e.key(k, None);
+        }
+        let p = e.palette.as_ref().expect("SPC k m opened it");
+        assert_eq!(p.kind, PaletteKind::Keymap);
+        let row = |p: &Palette, title: &str| (0..p.matches.len()).map(|i| p.matches[i].0).find(|&i| p.item(i) == title).map(|i| p.ids[i].clone());
+        assert_eq!(row(p, "Split Window Right").as_deref(), Some("Ctrl+W v"));
+        assert_eq!(row(p, "Insert Mode").as_deref(), Some("i"), "Normal mode's own keys");
+        assert!(row(p, "Completion: Accept").is_none(), "not the keys of other modes");
+        e.key("j", Some("j"));
+        assert_eq!(e.palette.as_ref().unwrap().selected, 1, "j moves");
+        let title = |e: &Editor| e.palette.as_ref().and_then(|p| p.selected_item()).map(String::from);
+        let typed = |e: &mut Editor, t: &str| t.chars().for_each(|c| e.key(&c.to_string(), Some(&c.to_string())));
+        e.key("/", Some("/"));
+        typed(&mut e, "split right");
+        assert_eq!(title(&e).as_deref(), Some("Split Window Right"), "typing filters by title");
+        e.key("enter", None);
+        assert!(e.palette.as_ref().is_some_and(|p| !p.searching && p.input == "split right"), "Enter keeps the filter");
+        e.key("escape", None);
+        assert!(e.palette.is_none(), "then Esc closes");
+        for k in ["space", "k", "m", "/"] {
+            e.key(k, if k == "/" { Some("/") } else { None });
+        }
+        typed(&mut e, "ctrl+w v");
+        assert_eq!(title(&e).as_deref(), Some("Split Window Right"), "typing keys finds them too");
+        e.key("escape", None);
+        assert!(e.palette.as_ref().is_some_and(|p| p.input.is_empty() && p.matches.len() > 50), "Esc while searching clears the filter");
+        e.key("q", Some("q"));
+        assert!(e.palette.is_none() && text(&e) == "abc\n", "q closes and types nothing");
     }
 
     #[test]

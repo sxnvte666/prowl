@@ -519,6 +519,13 @@ impl ApplicationHandler<Wake> for App {
                 st.renderer.set_theme(&self.theme, scale_factor as f32);
                 st.window.request_redraw();
             }
+            // The keymap popup closes when the window loses focus.
+            WindowEvent::Focused(false) if st.editor.palette.as_ref().is_some_and(|p| p.kind == prowl_core::palette::Kind::Keymap) => {
+                if let Some(c) = st.editor.registry.get("palette.close") {
+                    st.editor.run(c);
+                }
+                st.window.request_redraw();
+            }
             WindowEvent::ModifiersChanged(m) => {
                 let ctrl = self.mods.control_key();
                 self.mods = m.state();

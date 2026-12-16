@@ -8,11 +8,12 @@ set -eu
 KEYS=${KEYS:-200}
 GAP=${GAP:-0.05}
 KEY=${KEY:-j}
-send() { hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"\", key = \"$1\", window = \"class:prowl\" })" >/dev/null; }
 extra=0
 [ "$KEY" = page ] || extra=1
 PROWL_BENCH_KEYS=$((KEYS + extra)) ./target/release/prowl "$@" &
 pid=$!
+# Keys go to this instance only, never to another open Prowl window.
+send() { hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"\", key = \"$1\", window = \"pid:$pid\" })" >/dev/null; }
 sleep 1.5
 [ $extra -eq 1 ] && send i && sleep "$GAP"
 i=0

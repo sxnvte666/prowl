@@ -10,7 +10,7 @@ use std::collections::HashMap;
 /// while the completion menu is open), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
 /// `files.search` while its search is typed) and context menus.
-pub const LAYERS: [&str; 14] = ["image", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 16] = ["image", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -66,36 +66,54 @@ impl Keymaps {
         };
         let rank = |k: &str| (k.contains(' '), class(k), k.to_string());
         let key = map.iter().filter(|(_, c)| *c == cmd).map(|(k, _)| k.as_str()).min_by_key(|k| rank(k))?;
-        Some(
-            key.split(' ')
-                .map(|k| {
-                    let (mods, name) = [("C-", "Ctrl+"), ("A-", "Alt+"), ("S-", "Shift+")].iter().fold((String::new(), k), |(m, k), (p, w)| match k.strip_prefix(p) {
-                        Some(rest) => (m + w, rest),
-                        None => (m, k),
-                    });
-                    let name = match name {
-                        "escape" => "Esc".into(),
-                        "enter" => "Enter".into(),
-                        "tab" => "Tab".into(),
-                        "space" => "Space".into(),
-                        "backspace" => "⌫".into(),
-                        "down" => "↓".into(),
-                        "up" => "↑".into(),
-                        "left" => "←".into(),
-                        "right" => "→".into(),
-                        n if !mods.is_empty() && n.chars().count() == 1 => n.to_uppercase(),
-                        n => n.to_string(),
-                    };
-                    mods + &name
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+        Some(display(key))
+    }
+
+    /// Every binding `chain` reaches, as (keys shown as hints show them, command): a key bound in
+    /// an earlier layer hides the same key in later ones, as `lookup` does.
+    pub fn bindings(&self, chain: &[&str]) -> Vec<(String, String)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for map in chain.iter().filter_map(|l| self.0.get(*l)) {
+            for (k, c) in map {
+                if seen.insert(k.as_str()) {
+                    out.push((display(k), c.clone()));
+                }
+            }
+        }
+        out
     }
 
     pub fn commands(&self) -> impl Iterator<Item = &str> {
         self.0.values().flat_map(|m| m.values().map(String::as_str))
     }
+}
+
+/// A key sequence as hints show it: `C-w v` reads `Ctrl+W v`, `space f f` reads `Space f f`.
+pub fn display(keys: &str) -> String {
+    keys.split(' ')
+        .map(|k| {
+            let (mods, name) = [("C-", "Ctrl+"), ("A-", "Alt+"), ("S-", "Shift+")].iter().fold((String::new(), k), |(m, k), (p, w)| match k.strip_prefix(p) {
+                Some(rest) => (m + w, rest),
+                None => (m, k),
+            });
+            let name = match name {
+                "escape" => "Esc".into(),
+                "enter" => "Enter".into(),
+                "tab" => "Tab".into(),
+                "space" => "Space".into(),
+                "backspace" => "⌫".into(),
+                "down" => "↓".into(),
+                "up" => "↑".into(),
+                "left" => "←".into(),
+                "right" => "→".into(),
+                n if !mods.is_empty() && n.chars().count() == 1 => n.to_uppercase(),
+                n => n.to_string(),
+            };
+            mods + &name
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Default for Keymaps {
@@ -133,6 +151,16 @@ impl Default for Keymaps {
             ("C-o", "buffer.open"),
             ("f5", "theme.reload"),
             ("C-q", "editor.quit"),
+        ]);
+        bind("keymap", &[
+            ("j", "palette.next"),
+            ("k", "palette.prev"),
+            ("q", "palette.close"),
+            ("/", "keymap.search"),
+        ]);
+        bind("keymap.search", &[
+            ("enter", "keymap.search_done"),
+            ("escape", "keymap.search_cancel"),
         ]);
         bind("image", &[
             ("+", "image.zoom_in"),
@@ -305,6 +333,7 @@ impl Default for Keymaps {
             ("space f o", "find.recent"),
             ("space b l", "buffer.list"),
             ("space b d", "buffer.close"),
+            ("space k m", "help.keymap"),
             ("space .", "files.open_here"),
             ("space c w", "files.open_cwd"),
             ("z o", "fold.open"),
