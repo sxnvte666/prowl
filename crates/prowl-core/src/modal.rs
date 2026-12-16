@@ -421,14 +421,42 @@ impl Editor {
 
     fn textobj(&mut self, f: fn(&Rope, usize) -> Option<Range<usize>>) {
         let Some(r) = f(&self.buf().rope, self.view().sel.head) else { return self.cancel() };
+        self.use_object(r, false);
+    }
+
+    /// Applies the pending operator to a text object, or selects it in Visual mode.
+    fn use_object(&mut self, r: Range<usize>, linewise: bool) {
         if let Some((op, _)) = self.vim.op.take() {
             self.vim.count = None;
-            return self.apply_op(op, r, false);
+            return self.apply_op(op, r, linewise);
         }
         if !self.vim.mode.is_typing() && !r.is_empty() {
-            self.vim.mode = Mode::Visual;
+            self.vim.mode = if linewise { Mode::VisualLine } else { Mode::Visual };
             self.set_sel(Sel { anchor: r.start, head: r.end - 1 });
         }
+    }
+
+    /// A tree-sitter text object (`function.outer`, ...). One that covers whole lines acts
+    /// linewise, like `dap`, so `daf` takes the function's lines.
+    fn ts_object(&mut self, name: &str) {
+        let (bi, head) = (self.view().buf, self.view().sel.head);
+        let b = &mut self.buffers[bi];
+        let r = b.syntax.as_mut().and_then(|s| {
+            s.parse(&b.rope);
+            s.object(&b.rope, name, head)
+        });
+        let Some(r) = r.filter(|r| !r.is_empty()) else {
+            self.message = format!("no {} here", name.split('.').next().unwrap_or(name));
+            return self.cancel();
+        };
+        let rope = &self.buf().rope;
+        let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end - 1));
+        let line_end = rope.line_to_char(last) + line_len(rope, last);
+        let whole = r.start <= motion::first_non_blank(rope, first) && rope.slice(r.end.min(line_end)..line_end).chars().all(char::is_whitespace);
+        if whole {
+            return self.use_object(line_range(rope, first, last), true);
+        }
+        self.use_object(r, false);
     }
 
     /// The selected range in Visual modes (inclusive of the cursor char), and whether it is linewise.
@@ -711,13 +739,15 @@ impl Editor {
     fn open_line(&mut self, below: bool) {
         let rope = &self.buf().rope;
         let l = rope.char_to_line(self.view().sel.head);
-        let ind = indent(rope, l);
+        let base = indent(rope, l);
         if below {
             let end = rope.line_to_char(l) + line_len(rope, l);
+            let ind = self.indent_for(end, l + 1, false, &base);
             self.enter_insert(Some(end));
             self.edit_at(end..end, &format!("\n{ind}"), end + 1 + ind.chars().count(), None);
         } else {
             let start = rope.line_to_char(l);
+            let ind = self.indent_for(motion::first_non_blank(rope, l), l, false, &base);
             self.enter_insert(Some(start));
             if let Some(i) = &mut self.vim.insert {
                 i.2 = true;
@@ -1054,6 +1084,12 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("textobj.a_brace", |e| e.textobj(|r, i| motion::pair_object(r, i, '{', '}', true))),
         ("textobj.inner_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', false))),
         ("textobj.a_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', true))),
+        ("textobj.a_function", |e| e.ts_object("function.outer")),
+        ("textobj.inner_function", |e| e.ts_object("function.inner")),
+        ("textobj.a_class", |e| e.ts_object("class.outer")),
+        ("textobj.inner_class", |e| e.ts_object("class.inner")),
+        ("textobj.a_parameter", |e| e.ts_object("parameter.outer")),
+        ("textobj.inner_parameter", |e| e.ts_object("parameter.inner")),
         ("command.line", |e| e.command_line("")),
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
@@ -1334,5 +1370,89 @@ mod tests {
         assert_eq!(text(&e), "a\n", "repeat from the palette");
         keys(&mut e, ":q!<cr>");
         assert!(e.quit);
+    }
+
+    /// Needs the built rust grammar; skipped when it is not there.
+    #[test]
+    fn tree_sitter_text_objects() {
+        let src = "fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\nstruct P { x: i32 }\n";
+        let mut e = Editor::new(vec![Buffer::new(src, Some("t.rs".into()))], Box::new(Mem(None)));
+        e.views[0].rows = 10;
+        e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+        e.attach_syntax(0);
+        if e.buf().syntax.is_none() {
+            return eprintln!("rust grammar not built, skipped");
+        }
+        keys(&mut e, "jdif");
+        assert_eq!(text(&e), "fn add(a: u32, b: u32) -> u32 {\n}\n\nstruct P { x: i32 }\n", "a body on whole lines goes linewise");
+        keys(&mut e, "udaf");
+        assert_eq!(text(&e), "\nstruct P { x: i32 }\n", "daf takes the function's lines");
+        keys(&mut e, "ugg0f(lciaq: i8<esc>");
+        assert_eq!(text(&e), "fn add(q: i8, b: u32) -> u32 {\n    a + b\n}\n\nstruct P { x: i32 }\n");
+        keys(&mut e, "fbdaa");
+        assert_eq!(text(&e), "fn add(q: i8) -> u32 {\n    a + b\n}\n\nstruct P { x: i32 }\n", "aa takes the comma too");
+        keys(&mut e, "3Gyac");
+        assert_eq!(e.vim.registers[&'0'], Reg { text: "struct P { x: i32 }\n".into(), linewise: true }, "looks ahead to the next one");
+        keys(&mut e, "ggvic");
+        assert_eq!(e.vim.mode, Mode::Visual, "the next class from the top: P's fields");
+        keys(&mut e, "<esc>Gdif");
+        assert_eq!(e.message, "no function here");
+    }
+
+    /// Needs the built rust and lua grammars; skipped when they are not there.
+    #[test]
+    fn tree_sitter_indentation() {
+        let ts = |src: &str, name: &str| {
+            let mut e = Editor::new(vec![Buffer::new(src, Some(name.into()))], Box::new(Mem(None)));
+            e.views[0].rows = 10;
+            e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+            e.attach_syntax(0);
+            e.buf().syntax.is_some().then_some(e)
+        };
+        let Some(mut e) = ts("fn f() {\n    let x = 1;\n}\n", "t.rs") else { return eprintln!("rust grammar not built, skipped") };
+        keys(&mut e, "oa<esc>");
+        assert_eq!(text(&e), "fn f() {\n    a\n    let x = 1;\n}\n", "o after an opening line");
+        keys(&mut e, "Gob<esc>");
+        assert_eq!(text(&e), "fn f() {\n    a\n    let x = 1;\n}\nb\n", "o after the closing line");
+        keys(&mut e, "kOc<esc>");
+        assert_eq!(text(&e), "fn f() {\n    a\n    let x = 1;\n    c\n}\nb\n", "O above a closer");
+        keys(&mut e, "ggA<cr>if y {}<esc>i<cr>z<esc>");
+        assert_eq!(text(&e), "fn f() {\n    if y {\n        z\n    }\n    a\n    let x = 1;\n    c\n}\nb\n", "Enter between a pair opens it");
+        keys(&mut e, "jA foo(1,<cr>2)<esc>");
+        assert_eq!(text(&e), "fn f() {\n    if y {\n        z\n    } foo(1,\n    2)\n    a\n    let x = 1;\n    c\n}\nb\n", "the autopaired ) moves down with Enter and keeps the call's level");
+        let Some(mut e) = ts("fn g() {\n    let v = 1;\n", "t.rs") else { return };
+        keys(&mut e, "jo}<esc>");
+        assert_eq!(text(&e), "fn g() {\n    let v = 1;\n}\n", "a closer typed on its own line dedents");
+        let Some(mut e) = ts("x\n", "t.rs") else { return };
+        keys(&mut e, "A<cr>y<esc>");
+        assert_eq!((text(&e).as_str(), cursor(&e)), ("x\ny\n", (1, 0)), "no indentation, cursor after the break");
+        let Some(mut e) = ts("if a then\n  b()\nend\n", "t.lua") else { return eprintln!("lua grammar not built, skipped") };
+        keys(&mut e, "oc()<esc>Go-- d<esc>");
+        assert_eq!(text(&e), "if a then\n    c()\n  b()\nend\n-- d\n");
+    }
+
+    /// Needs the built rust grammar; skipped when it is not there.
+    #[test]
+    fn autopairs() {
+        let mut e = ed("fn f() {\n    \n}\n");
+        e.buffers[0].path = Some("t.rs".into());
+        e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+        e.attach_syntax(0);
+        if e.buf().syntax.is_none() {
+            return eprintln!("rust grammar not built, skipped");
+        }
+        keys(&mut e, "jA");
+        keys(&mut e, "g(x)");
+        assert_eq!(text(&e), "fn f() {\n    g(x)\n}\n", "( pairs, ) steps over");
+        keys(&mut e, "; let s = \"ab\"; t(<bs>");
+        assert_eq!(text(&e), "fn f() {\n    g(x); let s = \"ab\"; t\n}\n", "quotes pair and step over, backspace takes the pair");
+        keys(&mut e, " &'a [y]z");
+        assert_eq!(text(&e), "fn f() {\n    g(x); let s = \"ab\"; t &'a [y]z\n}\n", "no ' pair in Rust");
+        keys(&mut e, " // (<esc>^i(<esc>");
+        assert_eq!(text(&e), "fn f() {\n    (g(x); let s = \"ab\"; t &'a [y]z // (\n}\n", "not in comments, not before text");
+        keys(&mut e, "u");
+        let mut e = ed("x\n");
+        keys(&mut e, "A (");
+        assert_eq!(text(&e), "x (\n", "no pairs without a language");
     }
 }

@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M3 in progress (tree-sitter highlighting and folding done; text objects, indentation, autopairs to come).
+Status: M3 (tree-sitter: highlighting, folding, text objects, indentation, autopairs).
 
 ## Build and run
 
@@ -29,12 +29,12 @@ Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P
 |---|---|
 | Normal motions (with counts) | `h j k l`, arrows, `w b e W B E`, `0 ^ $`, Home/End, `gg G` (`5G` = line 5), `f t F T ; ,`, `{ }`, `%` (matching bracket), Ctrl+D/U (half page), Ctrl+F/B, PageUp/PageDown |
 | Operators | `d c y` + motion or text object (`dw`, `c3e`, `yi(`), `dd cc yy`, `x X D C Y s S`, `r<char>`, `J`, `~` (toggle case), `p P` |
-| Text objects | `iw aw iW aW`, `i" a" i' a' i` a``, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<` |
+| Text objects | `iw aw iW aW`, `i" a" i' a' i` a``, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<`; tree-sitter: `af if` function, `ac ic` class/struct/impl, `aa ia` argument (at or after the cursor; one covering whole lines acts on lines) |
 | Registers | `"a`-`"z` (`"A` appends), `"0` last yank, `"1`-`"9` line deletes, `"-` small deletes, `"+` system clipboard, `"_` discard |
 | Folds (tree-sitter) | `za` toggle, `zo` open, `zc` close (again: the enclosing one), `zO`/`zC` open/close recursively, `zR` open all, `zM` close all; `j k` step over a closed fold |
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `:` command line |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
-| Insert | typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
+| Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
 | Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp buffers, Ctrl+W close buffer, Alt+V/Alt+S split, Alt+Q close window, Ctrl+Tab focus, F5 reload config and theme, Ctrl+Q quit |
 
 Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),

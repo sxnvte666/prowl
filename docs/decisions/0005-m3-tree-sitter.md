@@ -39,6 +39,23 @@ Date: 2026-12-16. Status: accepted (grammar source chosen by the owner).
   at the cursor, or the next one out when the cursor is on a closed fold, and puts the cursor on
   the fold's first line; `zo` opens one level. Not done: operators on a closed fold acting on all
   its lines (`dd` on a fold deletes only its first line here), a line count in the fold text. `zO` opens the fold at the cursor and all inside it; `zC` closes every fold around the cursor's line.
+- **Text objects** `af if ac ic aa ia` (`textobj.*_function`, `_class`, `_parameter`) come from
+  nvim-treesitter-textobjects' queries (`queries/<lang>/textobjects.scm`, Apache-2.0); several
+  captures of one name in a match form one object, `#offset!` is not applied. The smallest object
+  containing the cursor wins, else the next one after it anywhere in the buffer. An object that
+  covers whole lines (only blanks around it) acts linewise, so `daf` takes the function's lines.
+- **Indentation** for Enter, `o`, `O` and a closer typed first on a line uses nvim-treesitter's
+  `indents.scm` with an own, smaller rule: one step per `@indent.begin` node around the position
+  that started on an earlier row (one per row; an unclosed node with a MISSING closer counts), one
+  step less when the line starts with an `@indent.branch` (`}`, `end`, `else`). Inside
+  `@indent.ignore`/`@indent.auto` (strings, comments) or code that does not parse, the current
+  indentation is kept, plus a step after an opening bracket. Other captures and nvim-only
+  predicates are not applied. A step is 4 spaces, or a tab on a tab-indented line. Enter removes
+  spaces after the cursor; between a pair (`{|}`) it opens the pair onto three lines.
+- **Autopairs** only in buffers with a language: `( [ {` and quotes pair before whitespace, a line
+  end or a closer, not inside string or comment nodes (by node kind), quotes not after a word char;
+  in Rust `'` never pairs (lifetimes). A closer typed in front of the same char steps over it;
+  Backspace inside an empty pair deletes both. Not done: an option to turn it off.
 - **Later (finishing touches):** languages declared in init.lua (`prowl.language.add(name,
   { extensions, repo, rev })`), so a new language needs no Rust change; queries from
   `<config>/queries/<lang>/`, falling back to the grammar repo's own.

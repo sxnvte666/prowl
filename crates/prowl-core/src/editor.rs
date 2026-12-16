@@ -195,7 +195,98 @@ impl Editor {
     pub fn type_text(&mut self, text: &str) {
         self.message.clear();
         self.armed = None;
+        if self.vim.mode == Mode::Insert && self.autopair(text) {
+            return;
+        }
         self.insert(text, Some(Group::Typing));
+        if matches!(text, "}" | ")" | "]") {
+            self.reindent_closer();
+        }
+    }
+
+    /// Autopairs, in buffers with a language: an opener or quote typed before whitespace, a line
+    /// end or a closer gets its closer, outside strings and comments; a closer or quote typed in
+    /// front of the same char steps over it. True when it handled `text`.
+    fn autopair(&mut self, text: &str) -> bool {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+        let head = self.view().sel.head;
+        let bi = self.views[self.focus].buf;
+        let b = &mut self.buffers[bi];
+        let Some(syn) = &mut b.syntax else { return false };
+        if !self.views[self.focus].sel.range().is_empty() {
+            return false;
+        }
+        let rope = &b.rope;
+        let (prev, next) = (head.checked_sub(1).map(|i| rope.char(i)), rope.get_char(head));
+        if ")]}\"'`".contains(c) && next == Some(c) {
+            self.set_sel(Sel::at(head + 1));
+            return true;
+        }
+        let closer = match c {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            '"' | '\'' | '`' => c,
+            _ => return false,
+        };
+        let quote = closer == c;
+        let free_after = next.is_none_or(|n| n.is_whitespace() || ")]},;".contains(n));
+        // Not after a word (`don't`), and in Rust `'` starts lifetimes more often than char literals.
+        let word_before = prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == c);
+        if !free_after || (quote && word_before) || (c == '\'' && syn.lang.name == "rust") {
+            return false;
+        }
+        syn.parse(rope);
+        let p = rope.char_to_byte(head);
+        // From the char before the cursor: at the end of a `// comment` the node at the cursor is the block.
+        let mut node = syn.tree.as_ref().and_then(|t| t.root_node().descendant_for_byte_range(p.saturating_sub(1), p));
+        while let Some(n) = node {
+            let kind = n.kind();
+            let in_comment = kind.contains("comment") && n.start_byte() < p && p <= n.end_byte();
+            if in_comment || (kind.contains("string") && n.start_byte() < p && p < n.end_byte()) {
+                return false;
+            }
+            node = n.parent();
+        }
+        self.edit_at(head..head, &format!("{c}{closer}"), head + 1, Some(Group::Typing));
+        true
+    }
+
+    /// A closer typed as the first text of its line moves to its block's indentation.
+    fn reindent_closer(&mut self) {
+        let at = self.view().sel.head - 1;
+        let rope = &self.buf().rope;
+        let ls = rope.line_to_char(rope.char_to_line(at));
+        let base: String = rope.slice(ls..at).into();
+        if self.buf().syntax.is_none() || !base.chars().all(|c| c == ' ' || c == '\t') {
+            return;
+        }
+        let indent = self.indent_for(at, rope.char_to_line(at), true, &base);
+        if indent != base {
+            self.edit_at(ls..at, &indent, ls + indent.chars().count() + 1, Some(Group::Typing));
+        }
+    }
+
+    /// Indentation of a line at `row` whose text starts at char `at`, given the current line's
+    /// `base`: from the syntax tree when the buffer has one, else `base`. Where the tree gives none
+    /// (strings, comments, code that does not parse) it is `base`, one step more after an opening
+    /// bracket unless the line starts with a closer.
+    pub(crate) fn indent_for(&mut self, at: usize, row: usize, closing: bool, base: &str) -> String {
+        let bi = self.views[self.focus].buf;
+        let b = &mut self.buffers[bi];
+        let Some(s) = &mut b.syntax else { return base.to_string() };
+        s.parse(&b.rope);
+        // shortcut: a step is a tab when the line is tab-indented, else 4 spaces (spec 4); make it an option when other widths are needed.
+        let unit = if base.contains('\t') { "\t" } else { "    " };
+        if let Some(n) = s.indent_level(&b.rope, at, row, closing) {
+            return unit.repeat(n);
+        }
+        let rope = &b.rope;
+        let ls = rope.line_to_char(rope.char_to_line(at));
+        let opener = rope.slice(ls..at).chars().filter(|c| !c.is_whitespace()).last().is_some_and(|c| "([{".contains(c));
+        let closer = closing && rope.get_char(at).is_some_and(|c| ")]}".contains(c));
+        if opener && !closer { format!("{base}{unit}") } else { base.to_string() }
     }
 
     /// Asks once; returns true when `name` was the command armed by the previous run.
@@ -274,6 +365,14 @@ impl Editor {
         let v = &self.views[self.focus];
         let len = self.buffers[v.buf].rope.len_chars();
         let mut r = v.sel.range();
+        let b = &self.buffers[v.buf];
+        if !forward && r.is_empty() && r.start > 0 && self.vim.mode == Mode::Insert && b.syntax.is_some() {
+            // Backspace inside an empty pair, `(|)`, takes both.
+            let pair = (b.rope.char(r.start - 1), b.rope.get_char(r.start).unwrap_or('\0'));
+            if matches!(pair, ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\'', '\'') | ('`', '`')) {
+                r = r.start - 1..r.start + 1;
+            }
+        }
         if r.is_empty() {
             r = if forward { r.start..(r.end + 1).min(len) } else { r.start.saturating_sub(1)..r.end };
         }
@@ -283,12 +382,23 @@ impl Editor {
         self.edit_at(r.clone(), "", r.start, Some(Group::Deleting));
     }
 
-    /// Newline that keeps the current line's indentation.
+    /// Newline indented for the code around it (`indent_for`); spaces after the cursor go. Between
+    /// a bracket pair (`{|}`) the pair opens onto its own lines with the cursor indented inside.
     fn newline(&mut self) {
+        let r = self.view().sel.range();
         let rope = &self.buf().rope;
-        let (line, col) = motion::line_col(rope, self.view().sel.range().start);
-        let indent: String = rope.line(line).chars().take(col).take_while(|c| *c == ' ' || *c == '\t').collect();
-        self.insert(&format!("\n{indent}"), None);
+        let (line, col) = motion::line_col(rope, r.start);
+        let base: String = rope.line(line).chars().take(col).take_while(|c| *c == ' ' || *c == '\t').collect();
+        let end = rope.line_to_char(line) + motion::line_len(rope, line);
+        let at = (r.end..end).find(|&i| !rope.char(i).is_whitespace()).unwrap_or(end.max(r.end));
+        let prev = rope.slice(rope.line_to_char(line)..r.start).chars().filter(|c| !c.is_whitespace()).last();
+        let next = rope.get_char(at).filter(|_| at < end);
+        let pair = matches!((prev, next), (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')));
+        let indent = self.indent_for(at, line + 1, true, &base);
+        let unit = if base.contains('\t') || indent.contains('\t') { "\t" } else { "    " };
+        let first = if pair { format!("{indent}{unit}") } else { indent.clone() };
+        let text = if pair { format!("\n{first}\n{indent}") } else { format!("\n{first}") };
+        self.edit_at(r.start..at, &text, r.start + 1 + first.chars().count(), None);
     }
 
     /// Spaces to the next multiple of 4 (spec 4: 4-space indentation).

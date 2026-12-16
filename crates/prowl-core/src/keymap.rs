@@ -236,6 +236,12 @@ impl Default for Keymaps {
             ("i >", "textobj.inner_angle"),
             ("a <", "textobj.a_angle"),
             ("a >", "textobj.a_angle"),
+            ("a f", "textobj.a_function"),
+            ("i f", "textobj.inner_function"),
+            ("a c", "textobj.a_class"),
+            ("i c", "textobj.inner_class"),
+            ("a a", "textobj.a_parameter"),
+            ("i a", "textobj.inner_parameter"),
         ];
         bind("text.operator", objects);
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank")]);

@@ -1,6 +1,6 @@
 //! Tree-sitter (spec 2, M3). Grammars are loaded at runtime from `<config>/grammars/<lang>.so`
-//! (built by the `syntax.update_grammars` command); highlight and fold queries ship in `queries/`
-//! and can be replaced by `<config>/queries/<lang>/{highlights,folds}.scm`. Each buffer with a known language keeps a tree that
+//! (built by the `syntax.update_grammars` command); highlight, fold, text object and indent queries
+//! ship in `queries/` and can be replaced by `<config>/queries/<lang>/<kind>.scm`. Each buffer with a known language keeps a tree that
 //! edits shift at once and that is reparsed after the frame showing the edit (`Editor::parse_syntax`),
 //! so parsing stays off the key-to-screen path.
 
@@ -13,7 +13,7 @@ use std::{
 };
 
 use ropey::Rope;
-use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// File extension to language name.
 const EXTENSIONS: &[(&str, &str)] = &[
@@ -77,22 +77,36 @@ macro_rules! q {
     };
 }
 
-/// Shipped queries: (language, highlights, folds). C++ extends C's, which comes first so C++
-/// patterns win.
-const QUERIES: &[(&str, &str, &str)] = &[
-    ("rust", q!("rust", "highlights"), q!("rust", "folds")),
-    ("c", q!("c", "highlights"), q!("c", "folds")),
-    ("cpp", concat!(q!("c", "highlights"), q!("cpp", "highlights")), concat!(q!("c", "folds"), q!("cpp", "folds"))),
-    ("css", q!("css", "highlights"), q!("css", "folds")),
-    ("json", q!("json", "highlights"), q!("json", "folds")),
-    ("lua", q!("lua", "highlights"), q!("lua", "folds")),
-    ("nix", q!("nix", "highlights"), q!("nix", "folds")),
+macro_rules! lang {
+    ($lang:literal) => {
+        ($lang, q!($lang, "highlights"), q!($lang, "folds"), q!($lang, "textobjects"), q!($lang, "indents"))
+    };
+}
+
+/// Shipped queries: (language, highlights, folds, text objects, indents). C++ extends C's, which
+/// comes first so C++ patterns win.
+const QUERIES: &[(&str, &str, &str, &str, &str)] = &[
+    lang!("rust"),
+    lang!("c"),
+    (
+        "cpp",
+        concat!(q!("c", "highlights"), q!("cpp", "highlights")),
+        concat!(q!("c", "folds"), q!("cpp", "folds")),
+        concat!(q!("c", "textobjects"), q!("cpp", "textobjects")),
+        concat!(q!("c", "indents"), q!("cpp", "indents")),
+    ),
+    lang!("css"),
+    lang!("json"),
+    lang!("lua"),
+    lang!("nix"),
 ];
 
 pub struct Lang {
     pub name: &'static str,
     pub highlights: Query,
     folds: Query,
+    textobjects: Query,
+    indents: Query,
     language: Language,
     // Dropped last: the language and query point into it.
     _lib: libloading::Library,
@@ -143,7 +157,9 @@ fn load(dir: Option<&Path>, name: &'static str) -> Result<Lang, String> {
     };
     let highlights = query("highlights", shipped.map(|q| q.1))?;
     let folds = query("folds", shipped.map(|q| q.2))?;
-    Ok(Lang { name, highlights, folds, language, _lib: lib })
+    let textobjects = query("textobjects", shipped.map(|q| q.3))?;
+    let indents = query("indents", shipped.map(|q| q.4))?;
+    Ok(Lang { name, highlights, folds, textobjects, indents, language, _lib: lib })
 }
 
 pub struct Syntax {
@@ -213,6 +229,85 @@ impl Syntax {
         out
     }
 
+    /// The text object `name` (`function.outer`, `parameter.inner`, ...) around char `at`: the
+    /// smallest one containing it, else the first one after it. Several captures of the name in one
+    /// match form one object (a parameter and its comma).
+    pub fn object(&self, rope: &Rope, name: &str, at: usize) -> Option<std::ops::Range<usize>> {
+        let (tree, q) = (self.tree.as_ref()?, &self.lang.textobjects);
+        let idx = q.capture_index_for_name(name)?;
+        let at = rope.char_to_byte(at);
+        let mut cursor = QueryCursor::new();
+        let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
+        let mut matches = cursor.matches(q, tree.root_node(), text);
+        let (mut inside, mut after): (Option<std::ops::Range<usize>>, Option<std::ops::Range<usize>>) = (None, None);
+        while let Some(m) = matches.next() {
+            let Some(r) = m.captures().iter().filter(|c| c.index == idx).map(|c| c.node.byte_range()).reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) else { continue };
+            if r.start <= at && at < r.end {
+                if inside.as_ref().is_none_or(|i| r.len() < i.len()) {
+                    inside = Some(r);
+                }
+            } else if r.start > at && after.as_ref().is_none_or(|a| r.start < a.start) {
+                after = Some(r);
+            }
+        }
+        inside.or(after).map(|r| rope.byte_to_char(r.start)..rope.byte_to_char(r.end))
+    }
+
+    /// Indent level (in steps) of a line at `row` whose text starts at char `at`: one step for each
+    /// `@indent.begin` node around `at` that started on an earlier row (one per row). `closing`:
+    /// the line's text is there, so an `@indent.branch` at `at` (`}`, `end`, `else`) takes one off.
+    /// None inside `@indent.ignore`/`@indent.auto` (strings, comments) or code that does not parse:
+    /// the caller keeps the indentation it has.
+    pub fn indent_level(&self, rope: &Rope, at: usize, row: usize, closing: bool) -> Option<usize> {
+        let (tree, q) = (self.tree.as_ref()?, &self.lang.indents);
+        let p = rope.char_to_byte(at);
+        // Start from the last text before `at` on its line (a `{` or `then`), else from `at`.
+        let line_start = rope.line_to_byte(rope.byte_to_line(p));
+        let (mut from, mut b) = (p, line_start);
+        for c in rope.byte_slice(line_start..p).chars() {
+            if !c.is_whitespace() {
+                from = b;
+            }
+            b += c.len_utf8();
+        }
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(from..p + 1);
+        let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
+        let mut caps = cursor.captures(q, tree.root_node(), text);
+        let mut tagged = Vec::new();
+        while let Some((m, i)) = caps.next() {
+            let c = m.captures()[*i];
+            tagged.push((c.node.id(), c.index));
+        }
+        let is = |n: Node, name: &str| q.capture_index_for_name(name).is_some_and(|i| tagged.contains(&(n.id(), i)));
+        let (mut level, mut counted_row) = (0usize, None);
+        let mut node = tree.root_node().descendant_for_byte_range(from, from);
+        while let Some(n) = node {
+            let inside = n.start_byte() < p && p < n.end_byte();
+            if n.is_error() || (inside && (is(n, "indent.ignore") || is(n, "indent.auto"))) {
+                return None;
+            }
+            // An unclosed node (its closer is MISSING) still contains what is typed after it.
+            let open = inside || (n.start_byte() < p && n.end_byte() == p && n.child(n.child_count().saturating_sub(1)).is_some_and(|c| c.is_missing()));
+            let row_of = n.start_position().row;
+            if open && row_of < row && counted_row != Some(row_of) && is(n, "indent.begin") {
+                level += 1;
+                counted_row = Some(row_of);
+            }
+            node = n.parent();
+        }
+        if closing && let Some(first) = tree.root_node().descendant_for_byte_range(p, p + 1).filter(|n| n.start_byte() == p) {
+            let mut n = Some(first);
+            while let Some(x) = n.filter(|x| x.start_byte() == p) {
+                if is(x, "indent.branch") {
+                    return Some(level.saturating_sub(1));
+                }
+                n = x.parent();
+            }
+        }
+        Some(level)
+    }
+
     /// Reparses after edits, reusing the old tree. False when nothing changed since the last parse.
     pub fn parse(&mut self, rope: &Rope) -> bool {
         if !std::mem::take(&mut self.stale) {
@@ -238,7 +333,7 @@ mod tests {
     #[test]
     fn extensions_have_queries_and_grammars() {
         for (_, lang) in EXTENSIONS {
-            assert!(QUERIES.iter().any(|q| q.0 == *lang && !q.1.is_empty() && !q.2.is_empty()), "{lang}");
+            assert!(QUERIES.iter().any(|q| q.0 == *lang && !q.1.is_empty() && !q.2.is_empty() && !q.3.is_empty() && !q.4.is_empty()), "{lang}");
             assert!(GRAMMARS.iter().any(|g| g.0 == *lang), "{lang}");
         }
         assert!(build_grammar("nope", Path::new("/nonexistent"), Path::new("/nonexistent")).unwrap_err().contains("unknown"));
