@@ -132,7 +132,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 25] = [
+        let cmds: [(&'static str, Command); 29] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -164,6 +164,10 @@ impl Registry {
             ("view.center", Editor::center),
             ("window.focus_next", |e| e.cycle_focus(1)),
             ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
+            ("window.focus_left", |e| e.focus_toward(-1.0, 0.0)),
+            ("window.focus_right", |e| e.focus_toward(1.0, 0.0)),
+            ("window.focus_up", |e| e.focus_toward(0.0, -1.0)),
+            ("window.focus_down", |e| e.focus_toward(0.0, 1.0)),
             ("theme.reload", |e| e.reload_theme = true),
             ("syntax.update_grammars", |e| e.update_grammars = true),
             ("editor.quit", Editor::request_quit),
@@ -633,6 +637,27 @@ impl Editor {
         self.focus = order[(i + step) % order.len()];
     }
 
+    /// Ctrl+W h/j/k/l: the nearest window on that side, one overlapping this one's rows (or
+    /// columns) first, as in Vim.
+    fn focus_toward(&mut self, dx: f32, dy: f32) {
+        let mut rects = Vec::new();
+        self.layout.rects(crate::layout::Rect { x: 0.0, y: 0.0, w: 1000.0, h: 1000.0 }, 0.0, &mut rects);
+        let Some(&(_, f)) = rects.iter().find(|(v, _)| *v == self.focus) else { return };
+        let best = rects
+            .iter()
+            .filter_map(|&(v, r)| {
+                // Distance to it along the direction (it must lie wholly that way), then how far apart sideways.
+                let gap = if dx < 0.0 { f.x - (r.x + r.w) } else if dx > 0.0 { r.x - (f.x + f.w) } else if dy < 0.0 { f.y - (r.y + r.h) } else { r.y - (f.y + f.h) };
+                let side = if dx != 0.0 { (r.y + r.h / 2.0 - (f.y + f.h / 2.0)).abs() } else { (r.x + r.w / 2.0 - (f.x + f.w / 2.0)).abs() };
+                (v != self.focus && gap >= 0.0).then_some((gap, side, v))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if let Some((.., v)) = best {
+            self.lsp.hover = None;
+            self.focus = v;
+        }
+    }
+
     pub(crate) fn dirty_names(&self) -> Vec<String> {
         self.buffers.iter().filter(|b| b.dirty()).map(|b| b.name()).collect()
     }
@@ -731,6 +756,29 @@ mod tests {
         assert!(!e.quit);
         run(&mut e, &r, "editor.quit");
         assert!(e.quit);
+    }
+
+    #[test]
+    fn focus_moves_by_direction() {
+        // 0 | 1, then 1 split down: 0 | (1 over 2).
+        let (mut e, r) = ed("x\n");
+        run(&mut e, &r, "window.split_right");
+        run(&mut e, &r, "window.split_down");
+        let at = |e: &Editor| e.focus;
+        let start = at(&e);
+        run(&mut e, &r, "window.focus_up");
+        let top = at(&e);
+        assert_ne!(top, start, "up from the bottom right window");
+        run(&mut e, &r, "window.focus_up");
+        assert_eq!(at(&e), top, "nothing above: stays");
+        run(&mut e, &r, "window.focus_left");
+        let left = at(&e);
+        run(&mut e, &r, "window.focus_left");
+        assert_eq!(at(&e), left, "nothing further left");
+        run(&mut e, &r, "window.focus_down");
+        assert_eq!(at(&e), left, "the left window spans the height");
+        run(&mut e, &r, "window.focus_right");
+        assert!(at(&e) == top || at(&e) == start, "right goes back to a right-hand window");
     }
 
     #[test]

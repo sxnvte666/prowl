@@ -245,8 +245,12 @@ const TITLES: &[(&str, &str)] = &[
     ("view.center", "Center Cursor Line"),
     ("visual.swap_ends", "Visual: Swap Selection Ends"),
     ("window.close", "Close Window"),
+    ("window.focus_down", "Focus Window Below"),
+    ("window.focus_left", "Focus Window Left"),
     ("window.focus_next", "Focus Next Window"),
     ("window.focus_prev", "Focus Previous Window"),
+    ("window.focus_right", "Focus Window Right"),
+    ("window.focus_up", "Focus Window Above"),
     ("window.split_down", "Split Window Down"),
     ("window.split_right", "Split Window Right"),
 ];
