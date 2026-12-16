@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M2 (modal editing, palette, Lua keys, search and substitute).
+Status: M3 in progress (tree-sitter highlighting done; folding, text objects, indentation, autopairs to come).
 
 ## Build and run
 
@@ -12,6 +12,11 @@ cargo build --release
 cargo test
 ./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
 ```
+
+Syntax highlighting needs the tree-sitter grammars (rust c cpp css json lua nix). Build or update
+them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
+`tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/`. Grammars
+that were already loaded are replaced after a restart.
 
 A missing file opens empty and is created on save. With no files you get a scratch buffer.
 Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
@@ -79,7 +84,10 @@ Built in: [themes/dark.lua](themes/dark.lua) and [themes/light.lua](themes/light
 `theme.set` in the palette or `:theme light`. Your own themes go in `~/.config/prowl/themes/<name>.lua`
 (copy a built-in one; any token you leave out comes from the dark theme). Small tweaks go in
 `~/.config/prowl/theme.lua` (or `PROWL_THEME`), which layers on whichever theme is active. All of
-these apply while Prowl runs. Set `font.family` to your font, for example `"JetBrainsMono Nerd Font"`.
+these apply while Prowl runs. Syntax colors are `syntax.<capture>` tokens (`syntax.keyword`,
+`syntax["function.method"]`); a capture without its own token uses its parent's (`function`).
+To change a language's highlight query, put your own in `~/.config/prowl/queries/<lang>/highlights.scm`
+(start from [queries/](queries/)). Set `font.family` to your font, for example `"JetBrainsMono Nerd Font"`.
 
 ## Measuring latency (Hyprland)
 

@@ -91,6 +91,8 @@ pub struct Theme {
     pub radius: f32,
     pub cursor_anim_ms: f32,
     pub scroll_anim_ms: f32,
+    /// `syntax.*` tokens by capture name (`keyword`, `function.method`); see `syntax_color`.
+    pub syntax: HashMap<String, Rgb>,
 }
 
 fn parse_hex(s: &str) -> Option<Rgb> {
@@ -179,7 +181,20 @@ impl Theme {
             radius: num(t, "ui.radius")?,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,
+            syntax: t.keys().filter_map(|k| Some((k.strip_prefix("syntax.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
         })
+    }
+
+    /// Color of a tree-sitter capture: `function.method.call` falls back to `function.method`, then
+    /// `function`. None: drawn in the text color.
+    pub fn syntax_color(&self, capture: &str) -> Option<Rgb> {
+        let mut name = capture;
+        loop {
+            if let Some(c) = self.syntax.get(name) {
+                return Some(*c);
+            }
+            name = name.rsplit_once('.')?.0;
+        }
     }
 }
 

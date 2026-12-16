@@ -26,4 +26,11 @@ return {
   },
   popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent" },
   search = { match = "#F1E2C4", current = "#E6C48A" },
+  syntax = {
+    keyword = "#7A3FB0", ["function"] = "info", type = "warn", constructor = "warn",
+    string = "ok", escape = "#A23C7A", comment = "text_muted", ["comment.documentation"] = "#6A6675",
+    constant = "accent", number = "accent", boolean = "accent", operator = "#5A5663",
+    punctuation = "text_muted", property = "#1F7A86", attribute = "warn", label = "accent",
+    tag = "error", module = "#1F7A86", ["variable.builtin"] = "error", ["variable.parameter"] = "#8A5A1E",
+  },
 }

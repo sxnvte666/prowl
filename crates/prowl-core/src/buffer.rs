@@ -58,6 +58,8 @@ pub struct Buffer {
     pub version: u64,
     /// Every line break in the file was "\r\n": edited as "\n", written back as "\r\n".
     pub crlf: bool,
+    /// The tree-sitter tree, for files in a known language.
+    pub syntax: Option<crate::syntax::Syntax>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -66,7 +68,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -130,8 +132,7 @@ impl Buffer {
     pub fn edit(&mut self, range: std::ops::Range<usize>, text: &str, before: Sel, after: Sel, group: Option<Group>) {
         self.version += 1;
         let removed: String = self.rope.slice(range.clone()).into();
-        self.rope.remove(range.clone());
-        self.rope.insert(range.start, text);
+        self.splice(range.start, range.len(), text);
         let edit = Edit { at: range.start, removed, inserted: text.into() };
         let cur = &mut self.nodes[self.current];
         if group.is_some() && cur.open == group && self.current != 0 && cur.redo.is_none() && self.current != self.saved {
@@ -145,6 +146,15 @@ impl Buffer {
         self.current = id;
     }
 
+    /// Replaces `n` chars at `at`, keeping the syntax tree in step.
+    fn splice(&mut self, at: usize, n: usize, text: &str) {
+        if let Some(s) = &mut self.syntax {
+            s.edit(&self.rope, at, n, text);
+        }
+        self.rope.remove(at..at + n);
+        self.rope.insert(at, text);
+    }
+
     /// Ends the current undo group, so the next edit starts a new step.
     pub fn seal(&mut self) {
         self.nodes[self.current].open = None;
@@ -155,12 +165,14 @@ impl Buffer {
             return None;
         }
         self.version += 1;
-        let node = &self.nodes[self.current];
-        for e in node.edits.iter().rev() {
-            self.rope.remove(e.at..e.at + e.inserted.chars().count());
-            self.rope.insert(e.at, &e.removed);
+        let id = self.current;
+        let edits = std::mem::take(&mut self.nodes[id].edits);
+        for e in edits.iter().rev() {
+            self.splice(e.at, e.inserted.chars().count(), &e.removed);
         }
-        let (parent, before, id) = (node.parent, node.before, self.current);
+        let node = &mut self.nodes[id];
+        node.edits = edits;
+        let (parent, before) = (node.parent, node.before);
         self.nodes[id].open = None;
         self.nodes[parent].redo = Some(id);
         self.current = parent;
@@ -170,10 +182,11 @@ impl Buffer {
     pub fn redo(&mut self) -> Option<Sel> {
         let id = self.nodes[self.current].redo?;
         self.version += 1;
-        for e in &self.nodes[id].edits {
-            self.rope.remove(e.at..e.at + e.removed.chars().count());
-            self.rope.insert(e.at, &e.inserted);
+        let edits = std::mem::take(&mut self.nodes[id].edits);
+        for e in &edits {
+            self.splice(e.at, e.removed.chars().count(), &e.inserted);
         }
+        self.nodes[id].edits = edits;
         self.current = id;
         Some(self.nodes[id].after)
     }

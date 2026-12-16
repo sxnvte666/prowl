@@ -11,6 +11,7 @@ use crate::{
     motion::{self, Motion},
     palette::Palette,
     search::Search,
+    syntax::{Languages, Syntax},
     theme::Theme,
 };
 
@@ -72,6 +73,8 @@ pub struct Editor {
     pub reload_theme: bool,
     /// Theme to switch to, by name (`theme.set`); the app loads it.
     pub theme_request: Option<String>,
+    /// `syntax.update_grammars` was run; the app builds them on a thread.
+    pub update_grammars: bool,
     /// Theme names offered by `theme.set`, filled by the app.
     pub themes: Vec<String>,
     pub registry: Registry,
@@ -80,6 +83,7 @@ pub struct Editor {
     /// The open palette, which takes all keys while it is open.
     pub palette: Option<Palette>,
     pub search: Search,
+    pub languages: Languages,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -114,7 +118,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 22] = [
+        let cmds: [(&'static str, Command); 23] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -142,6 +146,7 @@ impl Registry {
             ("window.focus_next", |e| e.cycle_focus(1)),
             ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
             ("theme.reload", |e| e.reload_theme = true),
+            ("syntax.update_grammars", |e| e.update_grammars = true),
             ("editor.quit", Editor::request_quit),
             ("editor.noop", |_| {}),
         ];
@@ -166,12 +171,14 @@ impl Editor {
             quit: false,
             reload_theme: false,
             theme_request: None,
+            update_grammars: false,
             themes: Vec::new(),
             registry: Registry::builtin(),
             keymaps: Keymaps::default(),
             vim: Vim::default(),
             palette: None,
             search: Search::default(),
+            languages: Languages::default(),
             armed: None,
             was_armed: None,
         }
@@ -330,6 +337,43 @@ impl Editor {
         // shortcut: other views on the same buffer are clamped, not shifted by the edit; shift them when it bothers.
         for v in self.views.iter_mut().filter(|v| v.buf == buf) {
             v.sel = Sel { anchor: v.sel.anchor.min(len), head: v.sel.head.min(len) };
+        }
+    }
+
+    /// Gives buffer `i` a syntax tree when its file is in a known language; reports a missing grammar.
+    pub fn attach_syntax(&mut self, i: usize) {
+        let Some(path) = self.buffers[i].path.clone() else { return };
+        match self.languages.for_path(&path).map(|l| l.and_then(Syntax::new)) {
+            Some(Ok(s)) => self.buffers[i].syntax = Some(s),
+            Some(Err(e)) => self.message = e,
+            None => {}
+        }
+    }
+
+    /// Reparses the shown buffers that changed; true when any did (draw again).
+    /// shortcut: parses on the UI thread between frames; move it to a thread if big files make keys wait.
+    pub fn parse_syntax(&mut self) -> bool {
+        let mut any = false;
+        for v in &self.views {
+            let b = &mut self.buffers[v.buf];
+            if let Some(s) = &mut b.syntax {
+                any |= s.parse(&b.rope);
+            }
+        }
+        any
+    }
+
+    /// Called when a grammar build finished with `msg`: buffers without syntax try again.
+    pub fn grammars_built(&mut self, msg: String) {
+        let restart = self.languages.retry_failed();
+        self.message = msg;
+        for i in 0..self.buffers.len() {
+            if self.buffers[i].syntax.is_none() {
+                self.attach_syntax(i);
+            }
+        }
+        if restart {
+            self.message.push_str("; restart Prowl to load the updated ones");
         }
     }
 

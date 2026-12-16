@@ -18,6 +18,10 @@ cosmic-text = "0.19"
 ropey = "1"
 nucleo-matcher = "0.3"
 regex = "1.10"
+tree-sitter = "0.27"
+tree-sitter-language = "0.1"
+streaming-iterator = "0.1"
+libloading = "0.9"
 mlua = { version = "0.11", features = ["lua54", "vendored"] }
 wgpu = "30"
 

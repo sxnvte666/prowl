@@ -923,6 +923,9 @@ impl Editor {
         };
         self.vim.mode = Mode::Normal;
         self.show_buffer(i);
+        if open.is_none() {
+            self.attach_syntax(i); // after show_buffer, so a missing grammar's message stays
+        }
     }
 
     pub fn mode_name(&self) -> &'static str {

@@ -25,6 +25,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - Build: `cargo build`
 - Test: `cargo test`
 - Run: `cargo run -p prowl -- [files...]`
+- Build tree-sitter grammars into ~/.config/prowl/grammars: run `syntax.update_grammars` in Prowl's palette (needs git, a C compiler, the tree-sitter CLI)
 - Latency bench (Hyprland, needs `cargo build --release`, window must stay visible): `scripts/bench.sh [files...]`
 
 Keep this section up to date.

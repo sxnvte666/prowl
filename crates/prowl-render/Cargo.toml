@@ -8,3 +8,4 @@ prowl-core.workspace = true
 ropey.workspace = true
 wgpu.workspace = true
 cosmic-text.workspace = true
+tree-sitter.workspace = true

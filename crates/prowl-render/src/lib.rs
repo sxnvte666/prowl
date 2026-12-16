@@ -11,6 +11,7 @@ use prowl_core::{
     theme::{CursorShape, Rgb, Theme, linear},
 };
 use ropey::Rope;
+use tree_sitter::{Node, QueryCursor, StreamingIterator};
 
 const ATLAS: u32 = 1024;
 const TAB_WIDTH: u16 = 4;
@@ -107,6 +108,15 @@ pub struct TextRenderer {
     /// Visible text of a pane and the search matches in it (byte ranges in the rope), reused.
     hl_text: String,
     hl: Vec<(usize, usize)>,
+    /// Syntax colors of the visible text: (start byte, end byte, color, node id), by start; the
+    /// subset touching the current line; each language's capture colors (cleared by `set_theme`).
+    spans: Vec<(usize, usize, Rgb, usize)>,
+    /// What `spans` was computed for: view, buffer, its version, tree generation, first and last line.
+    /// shortcut: one cache for all views, so split windows recompute every frame; key it per view if that shows.
+    spans_for: Option<(usize, usize, u64, u64, usize, usize)>,
+    line_spans: Vec<(usize, usize, Rgb)>,
+    capture_colors: HashMap<&'static str, Vec<Option<Rgb>>>,
+    query_cursor: QueryCursor,
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -222,6 +232,11 @@ impl TextRenderer {
             scratch: String::new(),
             hl_text: String::new(),
             hl: Vec::new(),
+            spans: Vec::new(),
+            spans_for: None,
+            line_spans: Vec::new(),
+            capture_colors: HashMap::new(),
+            query_cursor: QueryCursor::new(),
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -241,6 +256,8 @@ impl TextRenderer {
         self.shaper.size = theme.font_size * scale;
         self.shaper.lines.clear();
         self.glyphs.clear();
+        self.capture_colors.clear();
+        self.spans_for = None;
         self.shelf = (1, 0, 1);
         self.line_h = (theme.line_height * scale).round();
         self.pad = (theme.padding * scale).round();
@@ -286,7 +303,11 @@ impl TextRenderer {
             };
             let block = focused && shape == CursorShape::Block;
             let v = &mut editor.views[vi];
-            let rope = &editor.buffers[v.buf].rope;
+            // An edited tree that is not reparsed yet still has the right offsets: the edit shows now,
+            // with the edited token's old colors until the reparse after this frame.
+            let b = &editor.buffers[v.buf];
+            let (rope, syntax, version) = (&b.rope, &b.syntax, b.version);
+            let generation = syntax.as_ref().map_or(0, |s| s.generation);
             v.rows = ((r.h - pad) / lh).floor().max(1.0) as usize;
 
             let (cl, _) = line_col(rope, v.sel.head);
@@ -323,6 +344,31 @@ impl TextRenderer {
                 self.hl.extend(re.find_iter(&self.hl_text).filter(|m| !m.is_empty()).map(|m| (base + m.start(), base + m.end())));
             }
             let head_b = rope.char_to_byte(v.sel.head);
+            let key = Some((vi, v.buf, version, generation, first, last));
+            if self.spans_for != key {
+                self.spans_for = key;
+                self.spans.clear();
+            }
+            if self.spans.is_empty()
+                && let Some(syn) = syntax
+                && let Some(tree) = &syn.tree
+            {
+                let q = &syn.lang.highlights;
+                let colors = self.capture_colors.entry(syn.lang.name).or_insert_with(|| q.capture_names().iter().map(|n| theme.syntax_color(n)).collect());
+                self.query_cursor.set_byte_range(rope.line_to_byte(first)..rope.line_to_byte(last));
+                let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
+                let mut caps = self.query_cursor.captures(q, tree.root_node(), text);
+                while let Some((m, i)) = caps.next() {
+                    let c = m.captures()[*i];
+                    let Some(color) = colors[c.index as usize] else { continue };
+                    let (r, id) = (c.node.byte_range(), c.node.id());
+                    // The last pattern that captures a node wins (as in tree-sitter's own highlighter).
+                    match self.spans.iter_mut().rev().take_while(|s| s.0 == r.start).find(|s| s.3 == id) {
+                        Some(s) => s.2 = color,
+                        None => self.spans.push((r.start, r.end, color, id)),
+                    }
+                }
+            }
             for pass in 0..2 {
                 // Pass 0: selection rects, then the cursor; pass 1: glyphs on top.
                 for l in first..last {
@@ -349,7 +395,14 @@ impl TextRenderer {
                         }
                         continue;
                     }
+                    let lb = rope.line_to_byte(l);
+                    let lend = lb + text.len();
+                    self.line_spans.clear();
+                    self.line_spans.extend(self.spans.iter().filter(|s| s.0 < lend && s.1 > lb).map(|s| (s.0, s.1, s.2)));
                     for g in &shaped.glyphs {
+                        // The innermost span (latest start, then earliest end) colors the glyph.
+                        let at = lb + g.start;
+                        let fg = self.line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2);
                         let p = g.physical((ox, y + self.baseline), 1.0);
                         let glyph = match self.glyphs.get(&p.cache_key) {
                             Some(g) => *g,
@@ -365,7 +418,7 @@ impl TextRenderer {
                             self.instances.push(Instance {
                                 rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
                                 uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
-                                color: if gl.color { [1.0; 4] } else { linear(if block && l == cl && g.start == cursor_byte { theme.cursor_text } else { theme.text }) },
+                                color: if gl.color { [1.0; 4] } else { linear(if block && l == cl && g.start == cursor_byte { theme.cursor_text } else { fg }) },
                             });
                         }
                     }

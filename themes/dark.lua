@@ -29,6 +29,15 @@ return {
   },
   popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent" },
   search = { match = "#3D3326", current = "#6A4B24" },
+  -- syntax roles, by tree-sitter capture name; `function.method` falls back to `function`, and a
+  -- capture with no role at all (like plain `variable`) is drawn in `text`.
+  syntax = {
+    keyword = "#C49BE8", ["function"] = "info", type = "warn", constructor = "warn",
+    string = "ok", escape = "#E5A0C8", comment = "text_muted", ["comment.documentation"] = "#A19DB3",
+    constant = "accent", number = "accent", boolean = "accent", operator = "#A9A5B8",
+    punctuation = "text_muted", property = "#9DCBD6", attribute = "warn", label = "accent",
+    tag = "error", module = "#9DCBD6", ["variable.builtin"] = "error", ["variable.parameter"] = "#E3CDA8",
+  },
 
   -- appearance (logical pixels, milliseconds)
   font = { family = "monospace", size = 15, line_height = 24 },

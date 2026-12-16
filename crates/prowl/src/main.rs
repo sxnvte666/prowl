@@ -1,7 +1,8 @@
 //! Prowl: `prowl [files...]`. Owns the winit event loop; the text view is drawn by prowl-render,
 //! the status line by egui (prowl-ui).
 //!
-//! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme.
+//! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme;
+//! grammars/<lang>.so are tree-sitter grammars (the syntax.update_grammars command builds them).
 //! Theme: themes/dark.lua, then the active theme by name (built-in light, or themes/<name>.lua in the
 //! config dir), then theme.lua (or $PROWL_THEME) as overrides. All of them reload when they change.
 //! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
@@ -12,7 +13,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, mpsc},
     task::{Context, Poll, Waker},
     time::{Duration, Instant, SystemTime},
 };
@@ -24,6 +25,7 @@ use prowl_core::{
     latency::Samples,
     layout::Rect,
     motion::line_col,
+    syntax,
     theme::{Theme, Tokens},
 };
 use prowl_render::TextRenderer;
@@ -132,7 +134,7 @@ fn apply_config(config: &prowl_lua::Config, editor: &mut Editor) -> Option<Strin
 
 /// Polls the config files' mtimes and wakes the event loop when any changes: one stat per file
 /// every 300 ms. The themes directory is listed each time, so new theme files count too.
-fn watch(files: Vec<PathBuf>, themes: Option<PathBuf>, proxy: EventLoopProxy<()>) {
+fn watch(files: Vec<PathBuf>, themes: Option<PathBuf>, proxy: EventLoopProxy<Wake>) {
     std::thread::spawn(move || {
         let stamp = || {
             let mut paths = files.clone();
@@ -148,12 +150,43 @@ fn watch(files: Vec<PathBuf>, themes: Option<PathBuf>, proxy: EventLoopProxy<()>
             let now = stamp();
             if now != last {
                 last = now;
-                if proxy.send_event(()).is_err() {
+                if proxy.send_event(Wake::Files).is_err() {
                     return;
                 }
             }
         }
     });
+}
+
+/// Why a background thread woke the event loop.
+enum Wake {
+    /// A config or theme file changed.
+    Files,
+    /// The grammar build has news.
+    Grammars,
+}
+
+/// Builds every grammar on a thread, reporting each step; the last message is marked finished.
+fn build_grammars(config: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receiver<(String, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
+    std::thread::spawn(move || {
+        let send = |msg: String, done: bool| {
+            let _ = tx.send((msg, done));
+            let _ = proxy.send_event(Wake::Grammars);
+        };
+        let Some(cache) = cache.map(|c| c.join("prowl/grammars")) else { return send("no cache dir (HOME unset)".into(), true) };
+        let n = syntax::GRAMMARS.len();
+        let mut failed = Vec::new();
+        for (i, (name, ..)) in syntax::GRAMMARS.iter().enumerate() {
+            send(format!("building {name} grammar ({}/{n})", i + 1), false);
+            if let Err(e) = syntax::build_grammar(name, &config, &cache) {
+                failed.push(format!("{name}: {e}"));
+            }
+        }
+        send(if failed.is_empty() { format!("{n} grammars built") } else { format!("grammar build failed: {}", failed.join("; ")) }, true);
+    });
+    rx
 }
 
 struct SystemClipboard(prowl_ui::Clipboard);
@@ -209,7 +242,9 @@ struct App {
     config: prowl_lua::Config,
     config_error: Option<String>,
     st: Option<State>,
-    proxy: EventLoopProxy<()>,
+    proxy: EventLoopProxy<Wake>,
+    /// Progress of a running grammar build: (message, finished).
+    grammar_job: Option<mpsc::Receiver<(String, bool)>>,
     mods: ModifiersState,
     pointer: (f32, f32),
     dragging: bool,
@@ -293,7 +328,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.st.is_some() {
             return;
@@ -319,7 +354,13 @@ impl ApplicationHandler for App {
         let mut errors = Vec::new();
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
-        editor.message = errors.join("; ");
+        editor.languages.dir = config_dir();
+        for i in 0..editor.buffers.len() {
+            editor.attach_syntax(i);
+        }
+        if !errors.is_empty() {
+            editor.message = errors.join("; ");
+        }
         editor.themes = theme_names();
         self.config_error = apply_config(&self.config, &mut editor);
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
@@ -329,9 +370,25 @@ impl ApplicationHandler for App {
         self.st = Some(State { editor, renderer, status, surface, device, queue, config, window });
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
-        self.reload_config();
-        self.reload_theme();
+    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+        match wake {
+            Wake::Files => {
+                self.reload_config();
+                self.reload_theme();
+            }
+            Wake::Grammars => {
+                let Some(st) = &mut self.st else { return };
+                while let Some((msg, done)) = self.grammar_job.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                    if done {
+                        self.grammar_job = None;
+                        st.editor.grammars_built(msg);
+                    } else {
+                        st.editor.message = msg;
+                    }
+                }
+                st.window.request_redraw();
+            }
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -376,6 +433,14 @@ impl ApplicationHandler for App {
                 let st = self.st.as_mut().unwrap();
                 if let Some(name) = st.editor.theme_request.take() {
                     self.set_theme(name);
+                }
+                let st = self.st.as_mut().unwrap();
+                if std::mem::take(&mut st.editor.update_grammars) {
+                    match (&self.grammar_job, config_dir()) {
+                        (Some(_), _) => st.editor.message = "grammars are already being built".into(),
+                        (None, None) => st.editor.message = "no config dir for grammars".into(),
+                        (None, Some(dir)) => self.grammar_job = Some(build_grammars(dir, self.proxy.clone())),
+                    }
                 }
                 let Some(st) = self.st.as_mut() else { return };
                 st.window.request_redraw();
@@ -460,7 +525,8 @@ impl ApplicationHandler for App {
                     self.key_to_present.0.push((now - k).as_secs_f32() * 1000.0);
                 }
                 self.was_animating = animating;
-                if animating {
+                let reparsed = st.editor.parse_syntax(); // after present: off the key-to-screen path
+                if animating || reparsed {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
@@ -474,7 +540,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::<()>::with_user_event().build().unwrap();
+    let event_loop = EventLoop::<Wake>::with_user_event().build().unwrap();
     let theme_path = user_theme_path();
     let init_path = config_dir().map(|d| d.join("init.lua"));
     let (config, config_error) = match read_config(init_path.as_deref()) {
@@ -499,6 +565,7 @@ fn main() {
         config_error,
         st: None,
         proxy: event_loop.create_proxy(),
+        grammar_job: None,
         mods: ModifiersState::empty(),
         pointer: (0.0, 0.0),
         dragging: false,

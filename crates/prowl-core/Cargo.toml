@@ -7,3 +7,7 @@ edition.workspace = true
 ropey.workspace = true
 nucleo-matcher.workspace = true
 regex.workspace = true
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+streaming-iterator.workspace = true
+libloading.workspace = true

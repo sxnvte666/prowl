@@ -96,6 +96,9 @@ mod tests {
         assert_eq!(user.cursor, 0x010203, "cursor role follows the overridden accent");
         assert_eq!(user.font_size, 20.5);
         assert_eq!(user.bg, dark.bg);
+        assert!(dark.syntax_color("keyword").is_some());
+        assert_eq!(dark.syntax_color("function.method.call"), dark.syntax_color("function"), "falls back by dots");
+        assert_eq!(dark.syntax_color("no.such.role"), None);
     }
 
     #[test]

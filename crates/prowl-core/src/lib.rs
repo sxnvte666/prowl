@@ -10,5 +10,6 @@ pub mod modal;
 pub mod motion;
 pub mod palette;
 pub mod search;
+pub mod syntax;
 pub mod theme;
 pub mod vimregex;
