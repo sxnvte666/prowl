@@ -37,7 +37,7 @@ return {
     javascript = "warn", typescript = "info", json = "warn", config = "text_muted", markdown = "text",
     shell = "ok", nix = "info", qml = "ok", go = "info", html = "error", css = "info", scheme = "error",
     image = "syntax.keyword", pdf = "error", archive = "warn", text = "text_muted", binary = "text_muted",
-    build = "text_muted", lock = "text_muted", git = "error", file = "text_muted",
+    build = "text_muted", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
   },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",
@@ -46,6 +46,16 @@ return {
   diagnostic = {
     error = "error", warn = "warn", info = "info", hint = "text_muted",
     error_bg = "#302229", warn_bg = "#312C27", info_bg = "#252936", hint_bg = "surface",
+  },
+  -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
+  -- default text, background and cursor
+  terminal = {
+    black = "surface_alt", red = "error", green = "ok", yellow = "warn", blue = "info",
+    magenta = "syntax.keyword", cyan = "syntax.property", white = "text", bright_black = "text_muted",
+    fg = "text", bg = "bg", cursor = "cursor",
+    -- text this close to its background (contrast ratio, 1 = off) is pushed toward readable, so a
+    -- prompt with its own colors made for dark terminals still reads in a light theme
+    min_contrast = 3,
   },
   -- syntax roles, by tree-sitter capture name; `function.method` falls back to `function`, and a
   -- capture with no role at all (like plain `variable`) is drawn in `text`.
@@ -58,7 +68,9 @@ return {
   },
 
   -- appearance (logical pixels, milliseconds)
-  font = { family = "monospace", size = 15, line_height = 24 },
+  -- code font: a font with ligatures (`->`, `!=`) shows them; one not installed falls back to the
+  -- system's monospace (which may have none)
+  font = { family = "JetBrainsMono Nerd Font", size = 15, line_height = 24 },
   ui = {
     font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
     cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",

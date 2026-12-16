@@ -244,7 +244,7 @@ impl Editor {
     pub(crate) fn picker_accept(&mut self, p: &Palette) {
         let Some(&(i, _)) = p.matches.get(p.selected) else { return };
         if p.kind == Kind::Buffers {
-            return self.show_buffer(i);
+            return self.go_to_buffer(i);
         }
         let loc = &p.locs[i];
         self.jump_to(&loc.path, loc.line, loc.col);

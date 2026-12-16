@@ -2,14 +2,15 @@
 
 use std::{collections::HashMap, fmt::Write};
 
-use cosmic_text::{Attrs, AttrsList, BufferLine, CacheKey, Ellipsize, Family, FontSystem, Hinting, LayoutGlyph, LineEnding, Shaping, SwashCache, SwashContent, Wrap};
+use cosmic_text::{Attrs, AttrsList, BufferLine, CacheKey, Ellipsize, Family, FontSystem, Hinting, LayoutGlyph, LineEnding, Shaping, Style, SwashCache, SwashContent, Weight, Wrap};
 use prowl_core::{
     anim::Smooth,
-    editor::Editor,
+    editor::{Editor, View},
     layout::Rect,
     motion::{line_col, line_len},
     modal::Mode,
     picture::Picture,
+    terminal::{self, Terminal},
     theme::{CursorShape, LineNumbers, Rgb, Theme, linear},
 };
 use ropey::Rope;
@@ -59,26 +60,44 @@ impl Shaped {
 struct Shaper {
     fonts: FontSystem,
     lines: HashMap<String, Shaped>,
+    /// Terminal text in bold, italic, and bold italic.
+    styled: [HashMap<String, Shaped>; 3],
     family: String,
     size: f32,
 }
 
 impl Shaper {
     fn get(&mut self, text: &str) -> &Shaped {
-        if !self.lines.contains_key(text) {
-            if self.lines.len() >= MAX_CACHED_LINES {
-                self.lines.clear();
+        self.get_styled(text, 0)
+    }
+
+    /// `style`: 0 regular, 1 bold, 2 italic, 3 bold italic.
+    fn get_styled(&mut self, text: &str, style: usize) -> &Shaped {
+        let map = match style {
+            0 => &mut self.lines,
+            s => &mut self.styled[s - 1],
+        };
+        if !map.contains_key(text) {
+            if map.len() >= MAX_CACHED_LINES {
+                map.clear();
             }
-            let mut line = BufferLine::new(text, LineEnding::None, AttrsList::new(&Attrs::new().family(Family::Name(&self.family))), Shaping::Advanced);
+            let mut attrs = Attrs::new().family(Family::Name(&self.family));
+            if style & 1 != 0 {
+                attrs = attrs.weight(Weight::BOLD);
+            }
+            if style & 2 != 0 {
+                attrs = attrs.style(Style::Italic);
+            }
+            let mut line = BufferLine::new(text, LineEnding::None, AttrsList::new(&attrs), Shaping::Advanced);
             let layout = line.layout(&mut self.fonts, self.size, None, Wrap::None, Ellipsize::None, None, TAB_WIDTH, Hinting::default());
             let shaped = Shaped {
                 glyphs: layout.first().map(|l| l.glyphs.clone()).unwrap_or_default(),
                 width: layout.first().map_or(0.0, |l| l.w),
                 len: text.len(),
             };
-            self.lines.insert(text.to_string(), shaped);
+            map.insert(text.to_string(), shaped);
         }
-        &self.lines[text]
+        &map[text]
     }
 }
 
@@ -155,6 +174,10 @@ pub struct TextRenderer {
     /// The focused view's extra cursors gliding like the main one. Placed at once when their
     /// number changes or they come into view.
     extras: Vec<Extra>,
+    /// A terminal row's text, and each char's byte in it, column, color and style (as
+    /// `Shaper::get_styled`); reused.
+    term_text: String,
+    term_cells: Vec<(usize, u16, Rgb, u8)>,
     /// Physical pixels.
     pub line_h: f32,
     pub cell_w: f32,
@@ -320,7 +343,7 @@ impl TextRenderer {
             glyphs: HashMap::new(),
             instances: Vec::with_capacity(4096),
             draws: Vec::new(),
-            shaper: Shaper { fonts: FontSystem::new(), lines: HashMap::new(), family: String::new(), size: 0.0 },
+            shaper: Shaper { fonts: FontSystem::new(), lines: HashMap::new(), styled: Default::default(), family: String::new(), size: 0.0 },
             swash: SwashCache::new(),
             scratch: String::new(),
             hl_text: String::new(),
@@ -333,6 +356,8 @@ impl TextRenderer {
             cursor: [0.0; 2],
             numbers: LineNumbers::Off,
             extras: Vec::new(),
+            term_text: String::new(),
+            term_cells: Vec::new(),
             line_h: 0.0,
             cell_w: 0.0,
             baseline: 0.0,
@@ -345,12 +370,16 @@ impl TextRenderer {
     /// Applies font and size changes from a (re)loaded theme or a new scale factor.
     pub fn set_theme(&mut self, theme: &Theme, scale: f32) {
         // Generic "monospace" shapes ~100x slower in cosmic-text (measured: ~100 ms vs ~1 ms per page), so resolve it once.
+        // A family that is not installed would shape with whatever font comes first: use monospace.
+        let db = self.shaper.fonts.db();
+        let installed = |f: &str| db.faces().any(|face| face.families.iter().any(|(n, _)| n == f));
         self.shaper.family = match theme.font_family.as_str() {
-            "monospace" => self.shaper.fonts.db().family_name(&cosmic_text::fontdb::Family::Monospace).to_string(),
-            f => f.to_string(),
+            f if f != "monospace" && installed(f) => f.to_string(),
+            _ => db.family_name(&cosmic_text::fontdb::Family::Monospace).to_string(),
         };
         self.shaper.size = theme.font_size * scale;
         self.shaper.lines.clear();
+        self.shaper.styled.iter_mut().for_each(HashMap::clear);
         self.glyphs.clear();
         self.capture_colors.clear();
         self.spans_for = None;
@@ -403,6 +432,15 @@ impl TextRenderer {
         inside.then_some(c)
     }
 
+    /// The terminal cell under the physical point (x, y) in view `vi` drawn at `r`: its line
+    /// (from the top of the screen; negative in the scrollback), column, and whether the point is
+    /// on its right half.
+    pub fn term_cell(&self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> (i32, usize, bool) {
+        let oy = (r.y + self.pad + editor.views[vi].scroll_y.value * self.line_h).round();
+        let fx = ((x - r.x - self.pad) / self.cell_w).max(0.0);
+        (((y - oy) / self.line_h).floor() as i32, fx as usize, fx.fract() >= 0.5)
+    }
+
     /// Width of the line numbers before the text's padding: the digits of the last line (at
     /// least two) and a padding before them.
     fn gutter(&self, rope: &Rope) -> f32 {
@@ -452,8 +490,14 @@ impl TextRenderer {
                 animating |= self.draw_picture(device, queue, p, r, clip, theme, dt);
                 continue;
             }
-            let start = self.instances.len() as u32;
             let focused = vi == editor.focus;
+            // The focused view of a terminal sizes it, else its first one: two would fight.
+            let sizes = focused || editor.views[editor.focus].buf != bi && editor.views.iter().position(|v| v.buf == bi) == Some(vi);
+            if let Some(t) = editor.buffers[bi].term.as_deref_mut() {
+                animating |= self.draw_terminal(queue, t, &mut editor.views[vi], focused, sizes, r, clip, theme, dt);
+                continue;
+            }
+            let start = self.instances.len() as u32;
             let sel = editor.sel_range(vi);
             let shape = match editor.vim.mode {
                 Mode::Insert => theme.cursor_insert,
@@ -808,6 +852,155 @@ impl TextRenderer {
     }
 }
 
+impl TextRenderer {
+    /// A terminal pane: the grid fitted to the pane and drawn at the view's scroll into the
+    /// scrollback, which glides to the terminal's, as the cursor does. True while either moves.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_terminal(&mut self, queue: &wgpu::Queue, t: &mut Terminal, v: &mut View, focused: bool, sizes: bool, r: Rect, clip: [u32; 4], theme: &Theme, dt: f32) -> bool {
+        use terminal::alacritty::{
+            grid::Dimensions,
+            index::{Column, Line, Point},
+            term::cell::{Cell, Flags},
+            vte::ansi::{Color, CursorShape as Shape},
+        };
+        let (lh, cw, pad) = (self.line_h, self.cell_w, self.pad);
+        let cols = ((r.w - 2.0 * pad) / cw).floor().max(2.0) as u16;
+        let rows = ((r.h - 2.0 * pad) / lh).floor().max(1.0) as u16;
+        if sizes {
+            t.resize(cols, rows, [cw.round() as u16, lh as u16]);
+            t.set_palette(theme.terminal, theme.terminal_fg, theme.terminal_bg, theme.terminal_cursor);
+        }
+        v.rows = rows as usize;
+        let term = t.term.lock();
+        let content = term.renderable_content();
+        let (cursor, colors, selection) = (content.cursor, content.colors, content.selection);
+        let grid = term.grid();
+        v.scroll_y.target = grid.display_offset() as f32;
+        v.cursor_x.target = cursor.point.column.0 as f32 * cw;
+        v.cursor_y.target = cursor.point.line.0 as f32;
+        let animating = v.tick(dt, theme);
+
+        let start = self.instances.len() as u32;
+        let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
+        let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
+        // Bold text in one of the 8 plain colors shows in its bright one, as in xterm.
+        let memo = std::cell::Cell::new(None);
+        let cell_colors = |cell: &Cell| {
+            let fg = match cell.fg {
+                Color::Named(n) if cell.flags.contains(Flags::BOLD) && (n as usize) < 8 => Color::Indexed(n as u8 + 8),
+                Color::Indexed(n) if cell.flags.contains(Flags::BOLD) && n < 8 => Color::Indexed(n + 8),
+                c => c,
+            };
+            let color = |c| terminal::color(c, colors, &theme.terminal, theme.terminal_fg, theme.terminal_bg);
+            let (mut fg, mut bg) = (color(fg), color(cell.bg));
+            if cell.flags.contains(Flags::INVERSE) {
+                (fg, bg) = (bg, fg);
+            }
+            if cell.flags.contains(Flags::DIM) {
+                fg = terminal::dim(fg, bg);
+            }
+            // Runs of cells share colors: the contrast check runs once per change.
+            match memo.get() {
+                Some((f, b, shown)) if (f, b) == (fg, bg) => (shown, bg),
+                _ => {
+                    let shown = terminal::readable(fg, bg, theme.terminal_fg, theme.terminal_bg, theme.terminal_min_contrast);
+                    memo.set(Some((fg, bg, shown)));
+                    (shown, bg)
+                }
+            }
+        };
+        self.instances.push(solid([r.x, r.y, r.w, r.h], theme.terminal_bg));
+        let ox = r.x + pad;
+        // A pane smaller than the grid (another pane sizes it) shows its bottom, where the prompt is.
+        let below = grid.screen_lines().saturating_sub(rows as usize) as f32;
+        let oy = (r.y + pad + (v.scroll_y.value - below) * lh).round();
+        // Lines on screen, from the scrollback (negative) to the last screen line.
+        let top = (((r.y + pad - oy) / lh).floor() as i32).max(-(grid.history_size() as i32));
+        let bottom = (((r.y + r.h - oy) / lh).ceil() as i32).min(grid.screen_lines() as i32 - 1);
+        for l in top..=bottom {
+            let y = oy + l as f32 * lh;
+            for (c, cell) in grid[Line(l)].into_iter().take(grid.columns()).enumerate() {
+                let (fg, mut bg) = cell_colors(cell);
+                if selection.is_some_and(|s| s.contains(Point::new(Line(l), Column(c)))) {
+                    bg = theme.selection;
+                }
+                let x = ox + c as f32 * cw;
+                if bg != theme.terminal_bg {
+                    // A run of cells of one color is one rect.
+                    match self.instances.last_mut() {
+                        Some(i) if i.color == linear(bg) && i.rect[1] == y && (i.rect[0] + i.rect[2] - x).abs() < 0.5 => i.rect[2] += cw,
+                        _ => self.instances.push(solid([x, y, cw, lh], bg)),
+                    }
+                }
+                if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+                    self.instances.push(solid([x, y + lh - thin, cw, thin], fg));
+                }
+                if cell.flags.contains(Flags::STRIKEOUT) {
+                    self.instances.push(solid([x, y + (lh - thin) / 2.0, cw, thin], fg));
+                }
+            }
+        }
+        let (cx, cy) = (ox + v.cursor_x.value, oy + v.cursor_y.value * lh);
+        if focused {
+            self.cursor = [cx, cy];
+        }
+        let c = theme.terminal_cursor;
+        match (focused, cursor.shape) {
+            (_, Shape::Hidden) => {}
+            (true, Shape::Block) => self.instances.push(solid([cx, cy, cw, lh], c)),
+            (true, Shape::Underline) => self.instances.push(solid([cx, cy + lh - thin, cw, thin], c)),
+            (true, Shape::Beam) => self.instances.push(solid([cx, cy, thin, lh], c)),
+            // Without focus (or asked for): a hollow box.
+            _ => {
+                for rect in [[cx, cy, cw, thin], [cx, cy + lh - thin, cw, thin], [cx, cy, thin, lh], [cx + cw - thin, cy, thin, lh]] {
+                    self.instances.push(solid(rect, c));
+                }
+            }
+        }
+        let block = focused && cursor.shape == Shape::Block;
+        let (mut text, mut cells) = (std::mem::take(&mut self.term_text), std::mem::take(&mut self.term_cells));
+        for l in top..=bottom {
+            text.clear();
+            cells.clear();
+            for (c, cell) in grid[Line(l)].into_iter().take(grid.columns()).enumerate() {
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let on_cursor = block && l == cursor.point.line.0 && c == cursor.point.column.0;
+                let fg = if on_cursor { theme.cursor_text } else { cell_colors(cell).0 };
+                let style = cell.flags.contains(Flags::BOLD) as u8 | (cell.flags.contains(Flags::ITALIC) as u8) << 1;
+                cells.push((text.len(), c as u16, fg, style));
+                text.push(if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c });
+            }
+            // Trailing blanks shape to nothing; without them more rows share a cached shaping.
+            let len = text.trim_end_matches(' ').len();
+            // Shaped in runs of one style (bold, italic), each glyph at its cell, whatever width
+            // the font gave it (fallback fonts, wide chars).
+            let mut i = 0;
+            while i < cells.len() && cells[i].0 < len {
+                let style = cells[i].3;
+                let n = cells[i..].iter().take_while(|e| e.3 == style && e.0 < len).count();
+                let (a, b) = (cells[i].0, cells.get(i + n).map_or(len, |e| e.0.min(len)));
+                let run = &cells[i..i + n];
+                i += n;
+                if text[a..b].trim().is_empty() {
+                    continue;
+                }
+                self.shaper.get_styled(&text[a..b], style as usize);
+                let shaped = if style == 0 { &self.shaper.lines[&text[a..b]] } else { &self.shaper.styled[style as usize - 1][&text[a..b]] };
+                let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                atlas.push_with(&shaped.glyphs, oy + l as f32 * lh + self.baseline, &mut self.instances, |g| {
+                    let (_, c, fg, _) = run[run.partition_point(|e| e.0 <= a + g.start).saturating_sub(1)];
+                    (ox + c as f32 * cw - g.x, fg)
+                });
+            }
+        }
+        (self.term_text, self.term_cells) = (text, cells);
+        self.draws.push((clip, start..self.instances.len() as u32, None));
+        animating
+    }
+}
+
 /// A cursor of `shape` with its top left at (x, y).
 fn cursor_rect(shape: CursorShape, x: f32, y: f32, cw: f32, lh: f32, thin: f32) -> [f32; 4] {
     match shape {
@@ -849,8 +1042,15 @@ struct Atlas<'a> {
 impl Atlas<'_> {
     /// Glyph quads of a shaped line at `origin` (x, baseline), colored by `color`.
     fn push(&mut self, glyphs: &[LayoutGlyph], origin: (f32, f32), out: &mut Vec<Instance>, color: impl Fn(&LayoutGlyph) -> Rgb) {
+        self.push_with(glyphs, origin.1, out, |g| (origin.0, color(g)));
+    }
+
+    /// Like `push`, with each glyph's line origin x and color from `place` (a terminal puts
+    /// every glyph at its cell).
+    fn push_with(&mut self, glyphs: &[LayoutGlyph], baseline: f32, out: &mut Vec<Instance>, place: impl Fn(&LayoutGlyph) -> (f32, Rgb)) {
         for g in glyphs {
-            let p = g.physical(origin, 1.0);
+            let (x, c) = place(g);
+            let p = g.physical((x, baseline), 1.0);
             let glyph = match self.glyphs.get(&p.cache_key) {
                 Some(g) => *g,
                 None => {
@@ -865,7 +1065,7 @@ impl Atlas<'_> {
                 out.push(Instance {
                     rect: [p.x as f32 + gl.left, p.y as f32 - gl.top, gl.w, gl.h],
                     uv: [gl.uv[0], gl.uv[1], gl.w, gl.h],
-                    color: if gl.color { [1.0; 4] } else { linear(color(g)) },
+                    color: if gl.color { [1.0; 4] } else { linear(c) },
                 });
             }
         }

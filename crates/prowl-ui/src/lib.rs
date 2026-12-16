@@ -53,8 +53,10 @@ pub struct StatusBar {
     menu_hits: Hits,
     /// Each pane's tab underline, gliding: x and width (points). Where each tab was drawn, with
     /// its view and buffer.
-    tab_glide: Vec<[Smooth; 3]>,
-    tab_hits: Vec<(Rect, usize, usize)>,
+    /// Per pane also the close button's fade and the buffer whose tab shows it.
+    tab_glide: Vec<([Smooth; 4], usize)>,
+    /// Each tab (rect, view, buffer) and its close button.
+    tab_hits: Vec<(Rect, usize, usize, Rect)>,
 }
 
 /// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
@@ -62,10 +64,15 @@ pub struct StatusBar {
 pub struct Tabs<'a> {
     /// Buffer names, and whether each has unsaved changes.
     pub names: &'a [(String, bool)],
-    /// Each pane: its view, the buffer it shows, and its strip (physical pixels: x, y, w, h).
-    pub panes: &'a [(usize, usize, [f32; 4])],
+    /// Each pane: its view, the buffer it shows, its strip (physical pixels: x, y, w, h), and
+    /// where its tabs (buffer numbers) are in `bufs`.
+    pub panes: &'a [(usize, usize, [f32; 4], std::ops::Range<usize>)],
+    pub bufs: &'a [usize],
     /// The focused view: the other panes' underlines are `tabbar.unfocused`.
     pub focus: usize,
+    /// The mouse pointer (physical pixels): the tab under it shows its close button. egui is
+    /// not given pointer events, so the app passes it.
+    pub pointer: [f32; 2],
 }
 
 /// An overlay's card and rows for the mouse: the card, then the rows' area with the row height
@@ -253,6 +260,12 @@ impl StatusBar {
     pub fn tab_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         let p = self.point(x, y);
         self.tab_hits.iter().find(|t| t.0.contains(p)).map(|t| (t.1, t.2))
+    }
+
+    /// The view and buffer of the tab whose close button is at the physical point (x, y).
+    pub fn tab_close_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let p = Pos2::new(x, y) / self.ctx.pixels_per_point();
+        self.tab_hits.iter().find(|t| t.0.contains(p) && t.3.contains(p)).map(|t| (t.1, t.2))
     }
 
     /// The physical point (x, y) is on the hover card.
@@ -1014,31 +1027,63 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
 
 /// Each pane's tab bar (design: Main), the shown buffer's tab scrolled into view, its
 /// underline gliding to it. True while an underline moves.
-fn draw_tabs(glides: &mut Vec<[Smooth; 3]>, hits: &mut Vec<(Rect, usize, usize)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
+fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize, usize, Rect)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
     hits.clear();
     glides.resize(tabs.panes.len(), Default::default());
+    let pointer = Some(Pos2::new(tabs.pointer[0], tabs.pointer[1]) / ppp);
     let font = FontId::proportional(theme.ui_font_size);
     let pad = theme.padding;
     let mut moving = false;
-    for (&(vi, shown, r), glide) in tabs.panes.iter().zip(glides) {
+    for ((vi, buf, r, range), (glide, closing)) in tabs.panes.iter().zip(glides) {
+        let (vi, r, list) = (*vi, *r, &tabs.bufs[range.clone()]);
+        let shown = list.iter().position(|b| b == buf).unwrap_or(0);
         let strip = Rect::from_min_size(Pos2::new(r[0], r[1]) / ppp, Vec2::new(r[2], r[3]) / ppp);
         p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
         let p = p.with_clip_rect(strip);
-        let galleys: Vec<_> = tabs.names.iter().enumerate().map(|(i, (name, dirty))| {
+        // Each tab: its file's icon (as in the file manager) and its name.
+        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty))| {
             let c = if i == shown { theme.tabbar_active_text } else { theme.tabbar_text };
-            p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c))
+            let (glyph, kind) = prowl_core::fm::icon(name, false);
+            let icon = p.layout_no_wrap(glyph.into(), font.clone(), color(theme.icons.get(kind).copied().unwrap_or(c)));
+            (icon, p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c)))
         }).collect();
-        let right = |i: usize| galleys[..=i].iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>();
+        // The icon in a square cell (icon fonts differ in width), as `draw_icon` does.
+        let icon_w = |g: &egui::Galley| g.size().x.max(g.size().y) + pad / 3.0;
+        let width = |(icon, text): &(std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>)| icon_w(icon) + text.size().x + 2.0 * pad;
+        let mut hovered = false;
+        let right = |i: usize| galleys[..=i].iter().map(width).sum::<f32>();
         // Scrolled left just enough that the shown tab ends inside the strip.
         let mut x = strip.left() - (right(shown.min(galleys.len().saturating_sub(1))) - strip.width()).max(0.0);
         for (i, g) in galleys.into_iter().enumerate() {
-            let tab = Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(g.size().x + 2.0 * pad, strip.height()));
+            let tab = Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(width(&g), strip.height()));
             if i == shown {
                 p.rect_filled(tab, 0.0, color(theme.tabbar_active));
                 [glide[0].target, glide[1].target] = [tab.left(), tab.width()];
             }
-            p.galley(Pos2::new(tab.left() + pad, tab.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
-            hits.push((tab.intersect(strip), vi, i));
+            let (icon, g) = g;
+            let text_x = tab.left() + pad + icon_w(&icon);
+            // The close button takes the icon's square on the tab under the pointer: the icon
+            // fades out as the × fades in, so tabs need no room of their own for it.
+            let side = icon.size().x.max(icon.size().y);
+            let close = Rect::from_min_size(Pos2::new(tab.left() + pad, tab.center().y - side / 2.0), Vec2::splat(side));
+            if pointer.is_some_and(|pt| tab.intersect(strip).contains(pt)) {
+                (hovered, *closing) = (true, list[i]);
+            }
+            let a = if *closing == list[i] { glide[3].value } else { 0.0 };
+            let icon_pos = Pos2::new(close.left(), tab.center().y - icon.size().y / 2.0);
+            // Where the icon's ink is: the × is centered on it (fonts differ in where glyphs sit in the line).
+            let ink = icon.mesh_bounds.translate(icon_pos.to_vec2());
+            p.add(egui::epaint::TextShape::new(icon_pos, icon, Color32::PLACEHOLDER).with_opacity_factor(1.0 - a));
+            if a > 0.0 {
+                if pointer.is_some_and(|pt| close.contains(pt)) {
+                    p.rect_filled(Rect::from_center_size(ink.center(), Vec2::splat(side)).expand(2.0), theme.radius, color(theme.tabbar_close_hover).gamma_multiply(a));
+                }
+                let x = p.layout_no_wrap("×".into(), FontId::proportional(theme.ui_font_size * 1.2), color(theme.tabbar_close).gamma_multiply(a));
+                let at = ink.center() - x.mesh_bounds.center().to_vec2();
+                p.galley(at, x, Color32::PLACEHOLDER);
+            }
+            p.galley(Pos2::new(text_x, tab.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            hits.push((tab.intersect(strip), vi, list[i], close));
             x = tab.right();
         }
         // glide[2]: 1 in the focused pane, 0 elsewhere; the underline's color fades between them.
@@ -1046,7 +1091,8 @@ fn draw_tabs(glides: &mut Vec<[Smooth; 3]>, hits: &mut Vec<(Rect, usize, usize)>
         if glide[1].value == 0.0 {
             [glide[0].value, glide[1].value, glide[2].value] = [glide[0].target, glide[1].target, glide[2].target];
         }
-        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms) | glide[2].step(dt, theme.popup_anim_ms);
+        glide[3].target = if hovered { 1.0 } else { 0.0 };
+        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms) | glide[2].step(dt, theme.popup_anim_ms) | glide[3].step(dt, theme.popup_anim_ms);
         let accent = color(theme.tabbar_unfocused).lerp_to_gamma(color(theme.tabbar_accent), glide[2].value);
         let line = 2.0 * theme.border_width;
         p.rect_filled(Rect::from_min_size(Pos2::new(glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, accent);

@@ -17,6 +17,7 @@ pub mod palette;
 pub mod picture;
 pub mod search;
 pub mod syntax;
+pub mod terminal;
 pub mod theme;
 pub mod titles;
 pub mod vimregex;

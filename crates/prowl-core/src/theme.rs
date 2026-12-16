@@ -49,6 +49,8 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("tabbar.active_text", "text"),
     ("tabbar.accent", "accent"),
     ("tabbar.unfocused", "text_muted"),
+    ("tabbar.close", "tabbar.text"),
+    ("tabbar.close_hover", "surface_alt"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
     ("fold", "surface_alt"),
@@ -64,7 +66,29 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("diagnostic.warn_bg", "surface"),
     ("diagnostic.info_bg", "surface"),
     ("diagnostic.hint_bg", "surface"),
+    ("terminal.bg", "bg"),
+    ("terminal.fg", "text"),
+    ("terminal.cursor", "cursor"),
+    ("terminal.black", "surface_alt"),
+    ("terminal.red", "error"),
+    ("terminal.green", "ok"),
+    ("terminal.yellow", "warn"),
+    ("terminal.blue", "info"),
+    ("terminal.magenta", "accent"),
+    ("terminal.cyan", "info"),
+    ("terminal.white", "text"),
+    ("terminal.bright_black", "text_muted"),
+    ("terminal.bright_red", "terminal.red"),
+    ("terminal.bright_green", "terminal.green"),
+    ("terminal.bright_yellow", "terminal.yellow"),
+    ("terminal.bright_blue", "terminal.blue"),
+    ("terminal.bright_magenta", "terminal.magenta"),
+    ("terminal.bright_cyan", "terminal.cyan"),
+    ("terminal.bright_white", "terminal.white"),
 ];
+
+/// The 16 ANSI colors' token names, in their order (`terminal.black` is color 0).
+const ANSI: [&str; 16] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "bright_black", "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan", "bright_white"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CursorShape {
@@ -128,6 +152,9 @@ pub struct Theme {
     pub tabbar_accent: Rgb,
     /// The underline in panes without focus.
     pub tabbar_unfocused: Rgb,
+    /// The × on the tab under the pointer, and behind it while the pointer is on it.
+    pub tabbar_close: Rgb,
+    pub tabbar_close_hover: Rgb,
     /// Background of search matches, and of the one under the cursor.
     pub search_match: Rgb,
     pub search_current: Rgb,
@@ -143,6 +170,14 @@ pub struct Theme {
     pub gutter_number_current: Rgb,
     pub line_numbers: LineNumbers,
     pub diagnostic_bg: [Rgb; 4],
+    /// Terminal buffers: the 16 ANSI colors (programs pick from them), default text and background, cursor.
+    pub terminal: [Rgb; 16],
+    pub terminal_fg: Rgb,
+    pub terminal_bg: Rgb,
+    pub terminal_cursor: Rgb,
+    /// Text whose contrast with its background is under this (WCAG ratio; 1 is off) is pushed
+    /// toward readable, for programs that bring their own colors.
+    pub terminal_min_contrast: f32,
     /// Drawn after a closed fold's first line, before its last line when that is short (`{…}`).
     pub fold_ellipsis: String,
     pub cursor_normal: CursorShape,
@@ -260,6 +295,8 @@ impl Theme {
             tabbar_active_text: color(t, "tabbar.active_text")?,
             tabbar_accent: color(t, "tabbar.accent")?,
             tabbar_unfocused: color(t, "tabbar.unfocused")?,
+            tabbar_close: color(t, "tabbar.close")?,
+            tabbar_close_hover: color(t, "tabbar.close_hover")?,
             search_match: color(t, "search.match")?,
             search_current: color(t, "search.current")?,
             fold: color(t, "fold")?,
@@ -275,6 +312,17 @@ impl Theme {
             },
             diagnostic: [color(t, "diagnostic.error")?, color(t, "diagnostic.warn")?, color(t, "diagnostic.info")?, color(t, "diagnostic.hint")?],
             diagnostic_bg: [color(t, "diagnostic.error_bg")?, color(t, "diagnostic.warn_bg")?, color(t, "diagnostic.info_bg")?, color(t, "diagnostic.hint_bg")?],
+            terminal: {
+                let mut c = [0; 16];
+                for (c, name) in c.iter_mut().zip(ANSI) {
+                    *c = color(t, &format!("terminal.{name}"))?;
+                }
+                c
+            },
+            terminal_fg: color(t, "terminal.fg")?,
+            terminal_bg: color(t, "terminal.bg")?,
+            terminal_cursor: color(t, "terminal.cursor")?,
+            terminal_min_contrast: num(t, "terminal.min_contrast")?,
             fold_ellipsis: match t.get("ui.fold_ellipsis") {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("ui.fold_ellipsis: expected a string".into()),

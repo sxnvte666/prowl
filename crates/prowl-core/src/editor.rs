@@ -34,6 +34,8 @@ pub struct View {
     pub follow: bool,
     /// Fully visible rows, set by the renderer.
     pub rows: usize,
+    /// The buffers in this pane's tab bar, in order; `buf` is always one of them.
+    pub tabs: Vec<usize>,
 }
 
 impl View {
@@ -48,6 +50,7 @@ impl View {
             cursor_y: Smooth::default(),
             follow: true,
             rows: 1,
+            tabs: vec![buf],
         }
     }
 
@@ -151,8 +154,8 @@ impl Registry {
                 }
             }),
             ("buffer.save", Editor::save),
-            ("buffer.next", |e| e.cycle_buffer(1)),
-            ("buffer.prev", |e| e.cycle_buffer(e.buffers.len() - 1)),
+            ("buffer.next", |e| e.cycle_buffer(true)),
+            ("buffer.prev", |e| e.cycle_buffer(false)),
             ("buffer.close", Editor::close_buffer),
             ("buffer.new", |e| {
                 e.buffers.push(Buffer::new("", None));
@@ -182,6 +185,7 @@ impl Registry {
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
         crate::picture::commands(&mut m);
+        crate::terminal::commands(&mut m);
         Self(m)
     }
 }
@@ -190,9 +194,10 @@ impl Editor {
     /// Opens the given files, or a scratch buffer when there are none.
     pub fn new(buffers: Vec<Buffer>, clipboard: Box<dyn Clipboard>) -> Self {
         let buffers = if buffers.is_empty() { vec![Buffer::new("", None)] } else { buffers };
+        let n = buffers.len();
         Self {
             buffers,
-            views: vec![View::new(0)],
+            views: vec![View { tabs: (0..n).collect(), ..View::new(0) }],
             layout: Layout::View(0),
             focus: 0,
             clipboard,
@@ -498,8 +503,8 @@ impl Editor {
         }
         let bi = self.views[self.focus].buf;
         let b = &self.buffers[bi];
-        if b.picture.is_some() {
-            self.message = "an image is not saved".into();
+        if b.picture.is_some() || b.term.is_some() {
+            self.message = "an image or terminal is not saved".into();
             return false;
         }
         if b.path.is_some() {
@@ -579,24 +584,66 @@ impl Editor {
     pub(crate) fn show_buffer(&mut self, buf: usize) {
         let v = &mut self.views[self.focus];
         self.buffers[v.buf].last_sel = v.sel;
-        *v = View { rows: v.rows, ..View::new(buf) };
+        let mut tabs = std::mem::take(&mut v.tabs);
+        if !tabs.contains(&buf) {
+            tabs.push(buf);
+        }
+        *v = View { rows: v.rows, tabs, ..View::new(buf) };
         let len = self.buffers[buf].rope.len_chars();
         let s = self.buffers[buf].last_sel;
         self.set_sel(Sel { anchor: s.anchor.min(len), head: s.head.min(len) });
         self.message = self.buffers[buf].name();
     }
 
-    fn cycle_buffer(&mut self, step: usize) {
-        let n = self.buffers.len();
-        self.show_buffer((self.views[self.focus].buf + step) % n);
+    /// The buffer picker's choice: the pane already showing `buf` takes the focus; else this
+    /// pane when it has a tab for it, else another pane that has one; else it opens here.
+    pub(crate) fn go_to_buffer(&mut self, buf: usize) {
+        let other = |f: &dyn Fn(&View) -> bool| (0..self.views.len()).find(|&i| i != self.focus && f(&self.views[i]));
+        let here = &self.views[self.focus];
+        let target = if here.buf == buf || here.tabs.contains(&buf) { None } else { other(&|v| v.buf == buf).or_else(|| other(&|v| v.tabs.contains(&buf))) };
+        if let Some(vi) = target {
+            self.lsp.hover = None;
+            self.focus = vi;
+        }
+        if self.views[self.focus].buf != buf {
+            self.show_buffer(buf);
+        }
     }
 
+    /// The next (or previous) tab of this pane.
+    fn cycle_buffer(&mut self, forward: bool) {
+        let v = &self.views[self.focus];
+        let n = v.tabs.len();
+        let i = v.tabs.iter().position(|b| *b == v.buf).unwrap_or(0);
+        self.show_buffer(v.tabs[if forward { (i + 1) % n } else { (i + n - 1) % n }]);
+    }
+
+    /// Closes this pane's tab. A buffer no other pane has a tab for closes with it (asking
+    /// when it has unsaved changes); one another pane has stays open there.
     fn close_buffer(&mut self) {
         let buf = self.views[self.focus].buf;
+        if self.views.iter().enumerate().any(|(i, v)| i != self.focus && v.tabs.contains(&buf)) {
+            let v = &mut self.views[self.focus];
+            if v.tabs.len() == 1 {
+                self.message = "the last tab of this pane (Ctrl+W q closes the pane)".into();
+                return;
+            }
+            let i = v.tabs.iter().position(|b| *b == buf).unwrap_or(0);
+            v.tabs.remove(i);
+            let next = v.tabs[i.min(v.tabs.len() - 1)];
+            self.show_buffer(next);
+            return;
+        }
         let name = self.buffers[buf].name();
         if self.buffers[buf].dirty() && !self.confirm("buffer.close", format!("{name} has unsaved changes: buffer.close again to discard")) {
             return;
         }
+        self.remove_buffer(buf);
+    }
+
+    /// Closes buffer `buf` without asking; views showing it show a neighbour.
+    pub(crate) fn remove_buffer(&mut self, buf: usize) {
+        let name = self.buffers[buf].name();
         self.lsp_closed(buf);
         if self.buffers.len() == 1 {
             self.buffers[0] = Buffer::new("", None);
@@ -605,8 +652,17 @@ impl Editor {
         }
         let n = self.buffers.len();
         for v in &mut self.views {
+            let at = v.tabs.iter().position(|b| *b == buf);
+            v.tabs.retain(|b| *b != buf);
+            v.tabs.iter_mut().filter(|b| **b > buf).for_each(|b| *b -= 1);
             if v.buf == buf {
-                *v = View { rows: v.rows, ..View::new(buf.min(n - 1)) };
+                // The tab that took its place, else the one before it, else any buffer.
+                let next = at.and_then(|i| v.tabs.get(i).or(v.tabs.last())).copied().unwrap_or(buf.min(n - 1));
+                let mut tabs = std::mem::take(&mut v.tabs);
+                if !tabs.contains(&next) {
+                    tabs.push(next);
+                }
+                *v = View { rows: v.rows, tabs, ..View::new(next) };
             } else if v.buf > buf {
                 v.buf -= 1;
             }
@@ -675,6 +731,29 @@ impl Editor {
         self.focus = view;
         if self.views[view].buf != buf {
             self.show_buffer(buf);
+        }
+    }
+
+    /// A click on a tab's ×: closes that tab of that pane as `SPC b d` does (asking again for
+    /// unsaved changes, showing the tab meanwhile); the pane keeps showing what it showed.
+    pub fn close_tab(&mut self, view: usize, buf: usize) {
+        self.lsp.hover = None;
+        self.focus = view;
+        let shown = self.views[view].buf;
+        if shown != buf {
+            self.show_buffer(buf);
+        }
+        let n = self.buffers.len();
+        self.run(Editor::close_buffer);
+        let removed = self.buffers.len() < n;
+        if shown != buf && (removed || !self.views[view].tabs.contains(&buf)) {
+            // A closed buffer shifted the ones after it down.
+            let shown = if removed && shown > buf { shown - 1 } else { shown };
+            let msg = std::mem::take(&mut self.message);
+            if self.views[view].tabs.contains(&shown) {
+                self.show_buffer(shown);
+            }
+            self.message = msg;
         }
     }
 
@@ -782,6 +861,62 @@ mod tests {
     }
 
     #[test]
+    fn each_pane_has_its_own_tabs() {
+        let (mut e, r) = ed("a");
+        e.buffers.push(Buffer::new("b", None));
+        e.buffers.push(Buffer::new("c", None));
+        e.views[0].tabs = vec![0];
+        run(&mut e, &r, "window.split_right");
+        e.show_buffer(1);
+        assert_eq!((&e.views[0].tabs, &e.views[1].tabs), (&vec![0], &vec![0, 1]), "a split starts with its pane's tabs");
+        run(&mut e, &r, "buffer.next");
+        assert_eq!(e.view().buf, 0, "cycles this pane's tabs only");
+        run(&mut e, &r, "buffer.close");
+        assert_eq!((e.buffers.len(), &e.views[1].tabs, e.view().buf), (3, &vec![1], 1), "a buffer another pane has only loses this tab");
+        e.focus = 0;
+        e.show_buffer(1);
+        e.focus = 1;
+        run(&mut e, &r, "buffer.close");
+        assert_eq!((e.buffers.len(), &e.views[1].tabs), (3, &vec![1]), "the pane's last tab stays");
+        e.focus = 0;
+        e.show_buffer(2);
+        run(&mut e, &r, "buffer.close"); // c: only here, so it closes
+        assert_eq!((e.buffers.len(), &e.views[0].tabs, e.views[0].buf, &e.views[1].tabs), (2, &vec![0, 1], 1, &vec![1]));
+    }
+
+    #[test]
+    fn picking_a_buffer_goes_to_the_pane_that_has_it() {
+        let (mut e, r) = ed("a");
+        e.buffers.push(Buffer::new("b", None));
+        e.buffers.push(Buffer::new("c", None));
+        run(&mut e, &r, "window.split_right");
+        e.show_buffer(1);
+        e.focus = 0;
+        e.go_to_buffer(1);
+        assert_eq!((e.focus, e.views[0].buf), (1, 0), "shown in the other pane: focus moves there");
+        e.go_to_buffer(2);
+        assert_eq!((e.focus, e.view().buf), (1, 2), "in no pane: opens here");
+        e.go_to_buffer(1);
+        assert_eq!((e.focus, e.view().buf), (1, 1), "this pane has a tab for it: here");
+    }
+
+    #[test]
+    fn closing_a_background_tab_keeps_the_shown_one() {
+        let (mut e, _) = ed("a");
+        e.buffers.push(Buffer::new("b", None));
+        e.buffers.push(Buffer::new("c", None));
+        e.views[0].tabs = vec![0, 1, 2];
+        e.show_buffer(2);
+        e.close_tab(0, 0);
+        assert_eq!((e.buffers.len(), &e.views[0].tabs, e.view().buf), (2, &vec![0, 1], 1), "c is still shown, now number 1");
+        e.type_text("x");
+        e.close_tab(0, 1);
+        assert_eq!(e.buffers.len(), 2, "unsaved: asks first");
+        e.close_tab(0, 1);
+        assert_eq!(e.buffers.len(), 1, "the second click closes it");
+    }
+
+    #[test]
     fn center_scrolls_the_cursor_line_to_the_middle() {
         let (mut e, r) = ed(&"x\n".repeat(100));
         e.views[0].rows = 10;
@@ -797,6 +932,7 @@ mod tests {
     fn splits_buffers_and_scroll_follow() {
         let (mut e, r) = ed(&"line\n".repeat(50));
         e.buffers.push(Buffer::new("other", None));
+        e.views[0].tabs.push(1);
         e.views[0].rows = 10;
         run(&mut e, &r, "cursor.page_down");
         run(&mut e, &r, "cursor.page_down");
@@ -806,7 +942,7 @@ mod tests {
         run(&mut e, &r, "buffer.next");
         assert_eq!((e.views[1].buf, e.views[0].buf), (1, 0));
         run(&mut e, &r, "buffer.close");
-        assert_eq!((e.buffers.len(), e.views[1].buf), (1, 0));
+        assert_eq!((e.buffers.len(), e.views[1].buf), (2, 0), "the other pane still has a tab for it");
         run(&mut e, &r, "window.close");
         assert_eq!((e.focus, e.views.len()), (0, 1));
         run(&mut e, &r, "window.close");

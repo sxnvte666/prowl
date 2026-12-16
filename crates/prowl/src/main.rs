@@ -20,6 +20,7 @@ use std::{
 
 use prowl_core::{
     buffer::Buffer,
+    terminal::Mouse,
     editor::{Clipboard, Editor},
     keymap::Keymaps,
     latency::Samples,
@@ -44,6 +45,8 @@ const DEFAULT_THEME: &str = include_str!("../../../themes/dark.lua");
 const BUILTIN_THEMES: [(&str, &str); 2] = [("dark", DEFAULT_THEME), ("light", include_str!("../../../themes/light.lua"))];
 /// How long the mouse rests on text before its hover opens.
 const HOVER_DELAY: Duration = Duration::from_millis(500);
+/// Two presses on one cell closer than this are a double click (terminal word selection).
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// After idle, time since the last frame is not animation time: cap it so the first step stays one frame long.
 const MAX_DT: f32 = 1.0 / 30.0;
 
@@ -166,7 +169,7 @@ enum Wake {
     Files,
     /// The grammar build has news.
     Grammars,
-    /// A language server or the picker's `rg` sent something.
+    /// A language server, the picker's `rg` or a terminal's shell sent something.
     Lsp,
 }
 
@@ -263,6 +266,10 @@ struct App {
     mods: ModifiersState,
     pointer: (f32, f32),
     dragging: bool,
+    /// The last terminal press (when, button, cell), the click count it made, and the button held.
+    last_click: Option<(Instant, u8, i32, usize)>,
+    clicks: u8,
+    term_button: u8,
     /// When the resting mouse asks for a hover, and where it was when it did.
     hover_due: Option<Instant>,
     hover_pointer: [f32; 2],
@@ -270,8 +277,16 @@ struct App {
     hand: bool,
     panes: Vec<(usize, Rect)>,
     /// Each pane's tab strip (view, buffer, rect) and every buffer's name and dirty flag.
-    tab_panes: Vec<(usize, usize, [f32; 4])>,
+    tab_panes: Vec<(usize, usize, [f32; 4], std::ops::Range<usize>)>,
     tab_names: Vec<(String, bool)>,
+    tab_bufs: Vec<usize>,
+    /// Each split's divider (gap, split number, side by side, the rect it divides), and the one
+    /// being dragged; the pointer shows a resize arrow over one.
+    dividers: Vec<(Rect, usize, bool, Rect)>,
+    resizing: Option<(usize, bool, Rect)>,
+    resize_cursor: bool,
+    /// The tab under the pointer (view, buffer).
+    hover_tab: Option<(usize, usize)>,
     position: String,
     last_frame: Instant,
     was_animating: bool,
@@ -345,6 +360,38 @@ impl App {
             }
             Err(e) => self.config_error = Some(e),
         }
+    }
+
+    /// Shift, Alt, Ctrl, as terminal mouse reports carry them.
+    fn mods3(&self) -> [bool; 3] {
+        [self.mods.shift_key(), self.mods.alt_key(), self.mods.control_key()]
+    }
+
+    /// A mouse button event over the focused terminal (when it shows one), at the pointer. A
+    /// press on the cell of the last one, soon after it, counts as a double (then triple) click.
+    fn term_mouse(&mut self, ev: Mouse, button: u8) -> bool {
+        let mods = self.mods3();
+        let (x, y) = self.pointer;
+        let Some(st) = self.st.as_mut() else { return false };
+        let vi = st.editor.focus;
+        let Some(&(_, r)) = self.panes.iter().find(|(v, _)| *v == vi) else { return false };
+        let Some(t) = &st.editor.buffers[st.editor.views[vi].buf].term else { return false };
+        let (line, col, right) = st.renderer.term_cell(&st.editor, vi, r, x, y);
+        if ev == Mouse::Press {
+            let again = self.last_click.is_some_and(|(at, b, l, c)| at.elapsed() < DOUBLE_CLICK && (b, l, c) == (button, line, col));
+            self.clicks = if again { self.clicks % 3 + 1 } else { 1 };
+            self.last_click = Some((Instant::now(), button, line, col));
+            self.term_button = button;
+        }
+        t.mouse(ev, self.term_button, self.clicks, line, col, right, mods);
+        st.window.request_redraw();
+        true
+    }
+
+    /// The divider under the physical point, grabbed a few pixels either side of its thin gap.
+    fn divider_at(&self, x: f32, y: f32) -> Option<(usize, bool, Rect)> {
+        let grab = 4.0 * self.st.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32);
+        self.dividers.iter().find(|(d, ..)| Rect { x: d.x - grab, y: d.y - grab, w: d.w + 2.0 * grab, h: d.h + 2.0 * grab }.contains(x, y)).map(|&(_, i, v, r)| (i, v, r))
     }
 
     fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
@@ -471,7 +518,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() {
                     st.window.request_redraw();
                 }
             }
@@ -577,22 +624,51 @@ impl ApplicationHandler<Wake> for App {
                     m.selected = i;
                     st.window.request_redraw();
                 }
+                // The tab under the pointer shows its close button: draw when that changes.
+                let tab = st.status.tab_at(self.pointer.0, self.pointer.1);
+                if tab != self.hover_tab {
+                    self.hover_tab = tab;
+                    st.window.request_redraw();
+                }
+                // Dragging a divider resizes the panes on both sides of it.
+                if let Some((i, vertical, r)) = self.resizing {
+                    let to = if vertical { (self.pointer.0 - r.x) / r.w } else { (self.pointer.1 - r.y) / r.h };
+                    st.editor.layout.set_ratio(i, to);
+                    st.window.request_redraw();
+                    return;
+                }
                 // Dragging an image pans it.
                 let bi = st.editor.view().buf;
                 if self.dragging && let Some(p) = st.editor.buffers[bi].picture.as_deref_mut() {
                     p.pan([self.pointer.0 - last.0, self.pointer.1 - last.1]);
                     st.window.request_redraw();
+                } else if self.dragging && st.editor.buffers[bi].term.is_some() {
+                    self.term_mouse(Mouse::Drag, self.term_button);
                 } else if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
                     let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
                     st.editor.click(vi, at, true);
                     st.window.request_redraw();
                 } else if !self.dragging {
+                    let over = self.divider_at(self.pointer.0, self.pointer.1);
+                    if over.is_some() != self.resize_cursor || over.is_some() {
+                        let st = self.st.as_mut().unwrap();
+                        self.resize_cursor = over.is_some();
+                        st.window.set_cursor(match over {
+                            Some((_, true, _)) => CursorIcon::ColResize,
+                            Some(_) => CursorIcon::RowResize,
+                            None if self.hand => CursorIcon::Pointer,
+                            None => CursorIcon::Default,
+                        });
+                    }
                     self.mouse_moved();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.hover_due = None;
                 self.pointer = (-1.0, -1.0); // over no pane, so Ctrl alone lights no link
+                if self.hover_tab.take().is_some() {
+                    st.window.request_redraw(); // the close button fades out
+                }
                 self.update_link();
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -660,6 +736,11 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
+                if pressed && let Some((vi, buf)) = st.status.tab_close_at(x, y) {
+                    st.editor.close_tab(vi, buf);
+                    st.window.request_redraw();
+                    return;
+                }
                 if pressed && let Some((vi, buf)) = st.status.tab_at(x, y) {
                     st.editor.click_tab(vi, buf);
                     st.window.request_redraw();
@@ -675,10 +756,27 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
+                if !pressed && self.resizing.take().is_some() {
+                    return;
+                }
+                if pressed && let Some(d) = self.divider_at(x, y) {
+                    self.resizing = Some(d);
+                    return;
+                }
+                if !pressed && self.dragging && self.term_mouse(Mouse::Release, 0) {
+                    self.dragging = false;
+                    return;
+                }
                 self.dragging = pressed;
                 if pressed && let Some((vi, r)) = self.pane_at(x, y) {
                     let st = self.st.as_mut().unwrap();
-                    if st.editor.buffers[st.editor.views[vi].buf].picture.is_some() {
+                    let b = &st.editor.buffers[st.editor.views[vi].buf];
+                    if b.term.is_some() {
+                        st.editor.focus = vi; // and the drag selects, or goes to the program
+                        self.term_mouse(Mouse::Press, 0);
+                        return;
+                    }
+                    if b.picture.is_some() {
                         st.editor.focus = vi; // and the drag pans it
                         st.window.request_redraw();
                         return;
@@ -699,6 +797,22 @@ impl ApplicationHandler<Wake> for App {
                     }
                     st.window.request_redraw();
                 }
+            }
+            // Middle and right buttons over a terminal go to a program that asks for the mouse.
+            WindowEvent::MouseInput { state, button: button @ (MouseButton::Middle | MouseButton::Right), .. }
+                if st.editor.files.is_none()
+                    && st.editor.palette.is_none()
+                    // A release anywhere ends a press that started over a terminal.
+                    && (state == ElementState::Released && self.dragging && self.term_button != 0
+                        || self.panes.iter().find(|(_, r)| r.contains(self.pointer.0, self.pointer.1)).is_some_and(|&(vi, _)| st.editor.buffers[st.editor.views[vi].buf].term.is_some())) =>
+            {
+                let pressed = state == ElementState::Pressed;
+                if pressed {
+                    st.editor.focus = self.panes.iter().find(|(_, r)| r.contains(self.pointer.0, self.pointer.1)).map_or(st.editor.focus, |&(vi, _)| vi);
+                }
+                self.dragging = pressed;
+                let b = if button == MouseButton::Middle { 1 } else { 2 };
+                self.term_mouse(if pressed { Mouse::Press } else { Mouse::Release }, b);
             }
             // Right click: the file manager's context menu, at the entry under the pointer.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
@@ -750,6 +864,18 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a terminal scrolls its scrollback (or sends arrows to less, vim).
+                    if let Some(t) = &st.editor.buffers[bi].term {
+                        // shortcut: a touchpad's small pixel deltas round to no line; sum them if touchpad scrolling feels dead.
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => (y * 3.0).round(),
+                            MouseScrollDelta::PixelDelta(p) => (p.y as f32 / st.renderer.line_h).round(),
+                        };
+                        let (line, col, _) = st.renderer.term_cell(&st.editor, vi, r, self.pointer.0, self.pointer.1);
+                        t.wheel(lines as i32, line, col, [self.mods.shift_key(), self.mods.alt_key(), self.mods.control_key()]);
+                        st.window.request_redraw();
+                        return;
+                    }
                     st.editor.lsp.hover = None; // it would float over other text
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => (x * 3.0 * st.renderer.cell_w, y * 3.0),
@@ -789,9 +915,15 @@ impl ApplicationHandler<Wake> for App {
                 let th = (self.theme.tabbar_height * scale).round();
                 self.tab_panes.clear();
                 self.tab_names.clear();
+                self.tab_bufs.clear();
+                self.dividers.clear();
+                st.editor.layout.dividers(area, (self.theme.border_width * scale).round(), &mut self.dividers);
                 if th > 0.0 {
                     for (vi, r) in &mut self.panes {
-                        self.tab_panes.push((*vi, st.editor.views[*vi].buf, [r.x, r.y, r.w, th.min(r.h)]));
+                        let v = &st.editor.views[*vi];
+                        let start = self.tab_bufs.len();
+                        self.tab_bufs.extend(&v.tabs);
+                        self.tab_panes.push((*vi, v.buf, [r.x, r.y, r.w, th.min(r.h)], start..self.tab_bufs.len()));
                         (r.y, r.h) = (r.y + th, (r.h - th).max(0.0));
                     }
                     self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty())));
@@ -804,6 +936,7 @@ impl ApplicationHandler<Wake> for App {
                 use std::fmt::Write;
                 match &st.editor.buf().picture {
                     Some(p) => p.describe(&mut self.position),
+                    None if let Some(t) = &st.editor.buf().term => self.position.push_str(&t.title()),
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
@@ -813,7 +946,7 @@ impl ApplicationHandler<Wake> for App {
                 let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
                 let mode = st.editor.mode_name();
                 let mode_color = match mode {
-                    "INSERT" => self.theme.mode_insert,
+                    "INSERT" | "TERMINAL" => self.theme.mode_insert,
                     "VISUAL" | "V-LINE" => self.theme.mode_visual,
                     "COMMAND" => self.theme.mode_command,
                     "REPLACE" => self.theme.mode_replace,
@@ -821,7 +954,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, focus: st.editor.focus }, errors, warnings };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
                 let e = &st.editor;
                 let overlays = Overlays { palette: e.palette.as_ref(), closing: e.closing.as_ref(), files: e.files.as_ref(), files_closing: e.files_closing.as_ref(), menu: e.menu.as_ref(), menu_closing: e.menu_closing.as_ref() };
                 let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, dt);
@@ -892,12 +1025,20 @@ fn main() {
         mods: ModifiersState::empty(),
         pointer: (0.0, 0.0),
         dragging: false,
+        last_click: None,
+        clicks: 1,
+        term_button: 0,
         hover_due: None,
         hover_pointer: [0.0; 2],
         hand: false,
         panes: Vec::new(),
         tab_panes: Vec::new(),
         tab_names: Vec::new(),
+        tab_bufs: Vec::new(),
+        dividers: Vec::new(),
+        resizing: None,
+        resize_cursor: false,
+        hover_tab: None,
         position: String::new(),
         last_frame: Instant::now(),
         was_animating: false,

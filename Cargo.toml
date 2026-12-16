@@ -29,6 +29,8 @@ wgpu = "30"
 # Image buffers: `image` is already built for the clipboard; resvg renders SVG (decision 0008).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+# Terminal buffers: Alacritty's emulator core, PTY and screen grid (decision 0008).
+alacritty_terminal = "0.26"
 
 [profile.dev]
 opt-level = 1

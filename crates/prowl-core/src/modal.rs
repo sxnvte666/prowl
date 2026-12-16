@@ -197,6 +197,9 @@ impl Editor {
         if self.buf().picture.is_some() {
             return &["image", "text"]; // ordinary shortcuts, no modes (spec 3.2)
         }
+        if self.buf().term.is_some() {
+            return &["terminal.normal", "text"]; // after Esc; before it keys go to the shell
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
@@ -274,6 +277,8 @@ impl Editor {
                     }
                 }
             }
+        } else if self.buf().term.as_ref().is_some_and(|t| t.input) {
+            self.terminal_key(key, text);
         } else {
             if self.vim.rec.is_none() && !self.vim.replaying && !self.vim.mc_replaying && self.vim.mode == Mode::Normal && self.idle() {
                 self.vim.rec = Some((Vec::new(), self.view().buf, self.buf().version));
@@ -342,9 +347,10 @@ impl Editor {
             self.vim.register = key_char(key).filter(|c| c.is_ascii_alphanumeric() || "\"-+*_".contains(*c));
             return;
         }
-        let modal = !self.vim.mode.is_typing();
-        // An image buffer takes digits and `"` as keys: no counts or registers there.
-        if modal && self.vim.seq.is_empty() && self.buf().picture.is_none() {
+        let special = self.buf().picture.is_some() || self.buf().term.is_some();
+        let modal = !self.vim.mode.is_typing() || special;
+        // Image and terminal buffers take digits and `"` as keys: no counts or registers there.
+        if modal && self.vim.seq.is_empty() && !special {
             if let Some(d) = key_char(key).and_then(|c| c.to_digit(10)).filter(|d| *d != 0 || self.vim.count.is_some()) {
                 self.vim.count = Some(self.vim.count.unwrap_or(0).saturating_mul(10).saturating_add(d as usize));
                 self.record(Input::Key(key.into()));
@@ -358,7 +364,7 @@ impl Editor {
         }
         let seq = if self.vim.seq.is_empty() { key.to_string() } else { format!("{} {key}", self.vim.seq) };
         // The leader works on images too: `SPC` sequences come from Normal mode's bindings.
-        let chain = if self.buf().picture.is_some() && seq.starts_with("space") { &["text.normal"] } else { self.chain() };
+        let chain = if special && seq.starts_with("space") { &["text.normal"] } else { self.chain() };
         match self.find_command(chain, &seq) {
             Found::Run(cmd, every) => {
                 self.vim.mc_local |= !every;
@@ -1129,6 +1135,9 @@ impl Editor {
         }
         if self.buf().picture.is_some() {
             return "IMAGE";
+        }
+        if let Some(t) = &self.buf().term {
+            return if t.input { "TERMINAL" } else { "NORMAL" };
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

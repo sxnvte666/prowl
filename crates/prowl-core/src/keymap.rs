@@ -9,8 +9,9 @@ use std::collections::HashMap;
 /// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
 /// while the completion menu is open), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
-/// `files.search` while its search is typed) and context menus.
-pub const LAYERS: [&str; 16] = ["image", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+/// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
+/// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc.
+pub const LAYERS: [&str; 18] = ["image", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -179,6 +180,37 @@ impl Default for Keymaps {
             (":", "command.line"),
             ("q", "buffer.close"),
         ]);
+        bind("terminal", &[
+            ("escape", "terminal.normal"),
+            ("C-V", "terminal.paste"),
+            ("C-C", "terminal.copy"),
+            ("S-insert", "terminal.paste"),
+        ]);
+        bind("terminal.normal", &[
+            ("i", "terminal.input"),
+            ("a", "terminal.input"),
+            ("I", "terminal.input"),
+            ("A", "terminal.input"),
+            ("enter", "terminal.input"),
+            ("insert", "terminal.input"),
+            ("escape", "terminal.send_escape"),
+            ("j", "terminal.scroll_down"),
+            ("down", "terminal.scroll_down"),
+            ("k", "terminal.scroll_up"),
+            ("up", "terminal.scroll_up"),
+            ("C-d", "terminal.half_page_down"),
+            ("C-u", "terminal.half_page_up"),
+            ("C-f", "terminal.page_down"),
+            ("pagedown", "terminal.page_down"),
+            ("C-b", "terminal.page_up"),
+            ("pageup", "terminal.page_up"),
+            ("g g", "terminal.scroll_top"),
+            ("G", "terminal.scroll_bottom"),
+            ("y", "terminal.copy"),
+            ("p", "terminal.paste"),
+            ("P", "terminal.paste"),
+            (":", "command.line"),
+        ]);
         bind("text.insert", &[
             ("escape", "mode.normal"),
             ("insert", "mode.toggle_replace"),
@@ -336,6 +368,8 @@ impl Default for Keymaps {
             ("space k m", "help.keymap"),
             ("space .", "files.open_here"),
             ("space c w", "files.open_cwd"),
+            ("space t", "terminal.open"),
+            ("g s", "terminal.send"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),
             ("z R", "fold.open_all"),
@@ -391,6 +425,7 @@ impl Default for Keymaps {
             ("g z m", "mc.add_all"),
             ("g z I", "mc.add_line_starts"),
             ("g z A", "mc.add_line_ends"),
+            ("g s", "terminal.send"),
             ("g r a", "lsp.code_action"),
             ("escape", "mode.normal"),
             ("v", "mode.visual"),
