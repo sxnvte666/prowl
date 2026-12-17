@@ -95,15 +95,21 @@ pub struct Buffer {
     pub git: Option<Box<crate::git::Git>>,
     /// A commit message buffer's commit (git.rs): an ordinary text buffer otherwise.
     pub commit: Option<crate::git::Message>,
+    /// The file's modification time when it was read or saved (`check_disk`).
+    pub disk: Option<std::time::SystemTime>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
 }
 
+fn mtime(p: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, build: None, git: None, commit: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, build: None, git: None, commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -119,6 +125,7 @@ impl Buffer {
                 let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
                 let mut b = Self::new(&if crlf { text.replace("\r\n", "\n") } else { text }, Some(path.to_path_buf()));
                 b.crlf = crlf;
+                b.disk = mtime(path);
                 Ok(b)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::new("", Some(path.to_path_buf()))),
@@ -158,8 +165,35 @@ impl Buffer {
         }
         res?;
         self.saved = self.current;
+        self.disk = mtime(&target);
         self.seal();
         Ok(())
+    }
+
+    /// When the file changed on disk since it was read or saved: reloads it as one undo step,
+    /// unless this buffer has unsaved changes. `Some(reloaded)` when it changed.
+    pub fn check_disk(&mut self) -> Option<bool> {
+        if self.special() {
+            return None;
+        }
+        let path = self.path.clone()?;
+        let m = mtime(&path)?;
+        if self.disk == Some(m) {
+            return None;
+        }
+        self.disk = Some(m);
+        if self.dirty() {
+            return Some(false);
+        }
+        let text = fs::read_to_string(&path).ok()?;
+        let text = if self.crlf { text.replace("\r\n", "\n") } else { text };
+        if self.rope == text.as_str() {
+            return None;
+        }
+        let n = self.rope.len_chars();
+        self.edit(0..n, &text, Sel::default(), Sel::default(), None);
+        self.saved = self.current;
+        Some(true)
     }
 
     pub fn dirty(&self) -> bool {
@@ -173,7 +207,8 @@ impl Buffer {
 
     pub fn name(&self) -> String {
         if self.term.is_some() {
-            return "terminal".into(); // the shell's title is in the status line
+            // the shell's title is in the status line
+            return self.term.as_ref().and_then(|t| t.agent.as_ref()).map_or("terminal", |a| a.0).into();
         }
         if let Some(p) = &self.md {
             return p.title.clone();
@@ -357,6 +392,24 @@ mod tests {
         assert_eq!(b.rope.to_string(), "ab", "one step");
         assert_eq!(b.redo(), Some(Sel::at(3)));
         assert_eq!(b.rope.to_string(), "xayb");
+    }
+
+    #[test]
+    fn reloads_files_changed_on_disk_unless_edited_here() {
+        let f = std::env::temp_dir().join(format!("prowl-disk-{}.txt", std::process::id()));
+        std::fs::write(&f, "one\n").unwrap();
+        let mut b = Buffer::open(&f).unwrap();
+        assert_eq!(b.check_disk(), None);
+        let later = |b: &Buffer| std::fs::File::options().write(true).open(&f).unwrap().set_modified(b.disk.unwrap() + std::time::Duration::from_secs(1)).unwrap();
+        std::fs::write(&f, "two\n").unwrap();
+        later(&b);
+        assert_eq!((b.check_disk(), b.rope.to_string(), b.dirty()), (Some(true), "two\n".into(), false));
+        b.undo();
+        assert_eq!((b.rope.to_string(), b.dirty()), ("one\n".into(), true)); // the reload is one undo step
+        std::fs::write(&f, "three\n").unwrap();
+        later(&b);
+        assert_eq!((b.check_disk(), b.rope.to_string()), (Some(false), "one\n".into()));
+        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]

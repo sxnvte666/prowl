@@ -186,6 +186,7 @@ impl Registry {
         crate::mc::commands(&mut m);
         crate::build::commands(&mut m);
         crate::git::commands(&mut m);
+        crate::ai::commands(&mut m);
         crate::picture::commands(&mut m);
         crate::terminal::commands(&mut m);
         crate::markdown::commands(&mut m);
@@ -538,6 +539,34 @@ impl Editor {
         v.scroll_y.target = row.saturating_sub(v.rows.max(1) / 2) as f32;
     }
 
+    /// Reloads open files changed on disk (by an agent, git, a formatter) that have no unsaved
+    /// changes here; says which changed and which were kept.
+    pub(crate) fn check_disk(&mut self) {
+        let (mut reloaded, mut kept) = (Vec::new(), Vec::new());
+        for b in &mut self.buffers {
+            match b.check_disk() {
+                Some(true) => reloaded.push(b.name()),
+                Some(false) => kept.push(b.name()),
+                None => {}
+            }
+        }
+        if reloaded.is_empty() && kept.is_empty() {
+            return;
+        }
+        for v in &mut self.views {
+            let len = self.buffers[v.buf].rope.len_chars();
+            v.sel = Sel { anchor: v.sel.anchor.min(len), head: v.sel.head.min(len) };
+        }
+        let mut m = Vec::new();
+        if !reloaded.is_empty() {
+            m.push(format!("reloaded {}", reloaded.join(", ")));
+        }
+        if !kept.is_empty() {
+            m.push(format!("changed on disk, unsaved changes kept: {}", kept.join(", ")));
+        }
+        self.message = m.join("; ");
+    }
+
     pub(crate) fn clamp_other_views(&mut self) {
         let buf = self.views[self.focus].buf;
         let len = self.buffers[buf].rope.len_chars();
@@ -602,6 +631,7 @@ impl Editor {
         if let Some(b) = self.buffers[buf].build.as_deref_mut() {
             b.check_stale();
         }
+        self.check_disk();
     }
 
     /// The buffer picker's choice: the pane already showing `buf` takes the focus; else this
@@ -629,7 +659,7 @@ impl Editor {
 
     /// Closes this pane's tab. A buffer no other pane has a tab for closes with it (asking
     /// when it has unsaved changes); one another pane has stays open there.
-    fn close_buffer(&mut self) {
+    pub(crate) fn close_buffer(&mut self) {
         let buf = self.views[self.focus].buf;
         if self.views.iter().enumerate().any(|(i, v)| i != self.focus && v.tabs.contains(&buf)) {
             let v = &mut self.views[self.focus];

@@ -22,6 +22,7 @@ pub fn icon(name: &str, dir: bool) -> (&'static str, &'static str) {
     match (lower.as_str(), ext) {
         // shortcut: a terminal buffer is known by its name, so a file named `terminal` gets its icon too; pass the buffer kind if that matters.
         ("terminal", "") => ("\u{f489}", "terminal"),
+        ("claude" | "codex", "") => ("\u{f06a9}", "terminal"),
         ("makefile" | "cmakelists.txt" | "meson.build" | "justfile", _) => ("\u{e779}", "build"),
         ("cargo.lock" | "flake.lock", _) | (_, "lock") => ("\u{f023}", "lock"),
         (".gitignore" | ".gitmodules" | ".gitattributes", _) => ("\u{e702}", "git"),

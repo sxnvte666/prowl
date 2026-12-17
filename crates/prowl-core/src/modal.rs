@@ -1019,6 +1019,11 @@ impl Editor {
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
             PaletteKind::Branch => self.git_branch_new(&p.input),
+            PaletteKind::Agent => {
+                if let Some(row) = item {
+                    self.ai_start(&row);
+                }
+            },
             _ => {} // pickers, above
         }
     }
@@ -1085,6 +1090,12 @@ impl Editor {
                     // `!`: quit even when other buffers have unsaved changes.
                     if self.views.len() > 1 { self.close_window() } else if cmd.ends_with('!') { self.quit = true } else { quit(self) }
                 }
+            }
+            "bd" | "bdelete" => self.close_buffer(),
+            // `!`: unsaved changes are dropped without asking.
+            "bd!" | "bdelete!" => {
+                let bi = self.view().buf;
+                if self.buf().dirty() { self.remove_buffer(bi) } else { self.close_buffer() }
             }
             "enew" => {
                 if let Some(c) = self.registry.get("buffer.new") {
@@ -1708,6 +1719,17 @@ mod tests {
         keys(&mut e, ":wq!<cr>");
         assert!(e.quit);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bd_closes_the_buffer() {
+        let mut e = ed("a\n");
+        keys(&mut e, ":enew<cr>ix<esc>:bd<cr>");
+        assert_eq!((e.buffers.len(), e.message.contains("unsaved")), (2, true), "asks first");
+        keys(&mut e, ":bd!<cr>");
+        assert_eq!((e.buffers.len(), e.buf().rope.to_string().as_str()), (1, "a\n"));
+        keys(&mut e, ":bd<cr>");
+        assert_eq!(e.buffers.len(), 1, "the last buffer is replaced by a scratch one");
     }
 
     #[test]

@@ -96,23 +96,25 @@ pub struct Terminal {
     pub input: bool,
     /// Columns and rows of the grid, set by the renderer from its pane.
     size: (u16, u16),
+    /// An agent's terminal (ai.rs): its program and the directory it runs in.
+    pub agent: Option<(&'static str, PathBuf)>,
 }
 
 impl Terminal {
-    /// Starts the user's shell in `cwd` (None: Prowl's own directory).
-    pub fn spawn(cwd: Option<PathBuf>, wake: Option<Wake>) -> std::io::Result<Self> {
+    /// Starts the user's shell (or `program` with its arguments) in `cwd` (None: Prowl's own directory).
+    pub fn spawn(cwd: Option<PathBuf>, program: Option<(String, Vec<String>)>, wake: Option<Wake>) -> std::io::Result<Self> {
         let (cols, rows) = (80, 24);
         let shared = Arc::new(Shared::default());
         let listener = Listener { wake, shared: shared.clone() };
         let term = Arc::new(FairMutex::new(Term::new(term::Config::default(), &TermSize::new(cols as usize, rows as usize), listener.clone())));
         let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-        let options = tty::Options { working_directory: cwd, env, ..Default::default() };
+        let options = tty::Options { working_directory: cwd, env, shell: program.map(|(p, a)| tty::Shell::new(p, a)), ..Default::default() };
         let pty = tty::new(&options, WindowSize { num_lines: rows, num_cols: cols, cell_width: 1, cell_height: 1 }, 0)?;
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let tx = event_loop.channel();
         let _ = shared.tx.set(tx.clone());
         event_loop.spawn();
-        Ok(Self { term, tx, shared, input: true, size: (cols, rows) })
+        Ok(Self { term, tx, shared, input: true, size: (cols, rows), agent: None })
     }
 
     pub fn title(&self) -> String {
@@ -222,7 +224,7 @@ impl Terminal {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
-    fn paste(&self, text: &str) {
+    pub(crate) fn paste(&self, text: &str) {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         // An Esc inside the text would end bracketed paste early.
         let text = if bracketed { format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")) } else { text.replace("\r\n", "\r").replace('\n', "\r") };
@@ -451,24 +453,33 @@ impl Editor {
     pub fn terminal_poll(&mut self) -> bool {
         let mut redraw = false;
         while let Some(i) = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.exited())) {
+            let name = self.buffers[i].name();
+            if self.buffers[i].term.as_ref().is_some_and(|t| t.agent.is_some()) {
+                self.close_panes(i); // an agent's pane goes with it
+            }
             self.remove_buffer(i);
-            self.message = "shell exited".into();
+            self.message = if name == "terminal" { "shell exited".into() } else { format!("{name} exited") };
             redraw = true;
         }
+        let mut output = false;
         for t in self.buffers.iter().filter_map(|b| b.term.as_ref()) {
-            redraw |= t.take_dirty();
+            output |= t.take_dirty();
             if let Some(text) = t.shared.copied.lock().unwrap().take() {
                 self.clipboard.set(text);
             }
         }
-        redraw
+        // What runs in a terminal (an agent, git, a formatter) may have changed open files.
+        if output {
+            self.check_disk();
+        }
+        redraw | output
     }
 
     fn open_terminal(&mut self, new: bool) {
-        let existing = self.buffers.iter().position(|b| b.term.is_some()).filter(|_| !new);
+        let existing = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.agent.is_none())).filter(|_| !new);
         let i = match existing {
             Some(i) => i,
-            None => match Terminal::spawn(None, self.lsp.wake.clone()) {
+            None => match Terminal::spawn(None, None, self.lsp.wake.clone()) {
                 Ok(t) => {
                     let mut b = crate::buffer::Buffer::new("", None);
                     b.term = Some(Box::new(t));

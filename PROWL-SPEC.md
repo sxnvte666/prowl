@@ -91,7 +91,7 @@ Ricing is a first-class feature. The owner cares about customizing how the edito
 - **Optional, later:** follow a system or external theme source (for example a file or command that provides a palette), so the editor can sync with the rest of a rice.
 
 ### 3.6 Extensions in Lua
-Lua is for configuration and light extensions. The Rust core does everything that must be fast or heavy (rendering, buffer, tree-sitter, LSP, git). Lua can: register commands, map keys, set options, define themes, hook events (file open, save), and add simple buffer types. Configuration reloads without restarting. Example own extensions to port: `playtime` (a Steam-style hours counter, per file and global) and the yazi integration.
+Lua is for configuration and light extensions. The Rust core does everything that must be fast or heavy (rendering, buffer, tree-sitter, LSP, git). Lua can: register commands, map keys, set options, define themes, hook events (file open, save), add simple buffer types, and declare languages with their grammars and language servers (M8). Configuration reloads without restarting. Example own extensions to port: `playtime` (a Steam-style hours counter, per file and global) and the yazi integration.
 
 ## 4. Features to port from the existing configurations
 
@@ -103,7 +103,7 @@ Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
 - `SPC f f` files, `SPC f g` grep (ripgrep), `SPC f h` help, `SPC f o` recent files, `SPC b l` buffers, `SPC k m` keymaps
 - `SPC e` diagnostics, `SPC .` file manager at the current file, `SPC c w` file manager in cwd
 - `SPC l g` git, `SPC g b` open in browser (browse at remote)
-- `SPC a *` Claude Code (toggle, focus, resume, continue, add buffer, send selection, accept/deny diff)
+- `SPC a *` Claude Code or Codex (toggle with an agent picker that also resumes or continues, focus, model, add buffer, send line or selection; accept/deny diff later, with the IDE protocol: decision 0008)
 - `SPC t` terminal, `SPC <arrows>` resize splits
 - `gr n/a/r/i/t` (rename, code action, references, implementation, type definition), `gd`, `gO` document symbols, `K` documentation, `[d` / `]d` diagnostics, `zR zM za zo zc` fold
 - Esc in a terminal returns to Normal mode

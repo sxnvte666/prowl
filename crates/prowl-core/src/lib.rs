@@ -1,5 +1,6 @@
 //! Editor core: buffers, views, layout, commands, keymaps, theme. No GPU or windowing here.
 
+pub mod ai;
 pub mod anim;
 pub mod buffer;
 pub mod build;
