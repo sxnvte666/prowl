@@ -63,6 +63,14 @@ return {
     accent = "accent", on_accent = "bg", link = "info", ok = "ok", warn = "warn", error = "error",
     problem_bg = "diagnostic.error_bg", executable = "syntax.property", library = "syntax.keyword", test = "warn",
   },
+  -- git buffer: background, panels, borders, key caps, text, dim text, accent, the selected file's row, the key
+  -- menu, staged and unstaged status letters, added and removed diff lines, commit hashes; in code buffers:
+  -- the cursor line's blame, and tab names and file manager entries by state (staged as above; ignored greyed out)
+  git = {
+    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
+    selected = "surface_alt", popup = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
+    hash = "syntax.property", blame = "text_muted", modified = "warn", untracked = "info", ignored = "text_muted",
+  },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor
   terminal = {

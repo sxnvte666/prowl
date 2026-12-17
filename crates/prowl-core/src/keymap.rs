@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers).
-pub const LAYERS: [&str; 20] = ["image", "markdown", "build", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 22] = ["image", "markdown", "build", "git", "git.message", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -200,6 +200,64 @@ impl Default for Keymaps {
             ("q", "markdown.preview"),
             ("tab", "markdown.toggle_details"),
             (":", "command.line"),
+        ]);
+        bind("git", &[
+            ("j", "git.next"),
+            ("down", "git.next"),
+            ("k", "git.previous"),
+            ("up", "git.previous"),
+            ("h", "git.panel_previous"),
+            ("left", "git.panel_previous"),
+            ("l", "git.panel_next"),
+            ("right", "git.panel_next"),
+            ("s", "git.stage"),
+            ("u", "git.unstage"),
+            ("S", "git.stage_all"),
+            ("U", "git.unstage_all"),
+            ("v", "git.select_lines"),
+            ("escape", "git.select_lines_end"),
+            ("n", "git.next_hunk"),
+            ("p", "git.previous_hunk"),
+            ("d s", "git.stage_hunk"),
+            ("d u", "git.unstage_hunk"),
+            ("d r", "git.reset_hunk"),
+            ("d t", "git.toggle_staged"),
+            ("c c", "git.commit"),
+            ("c a", "git.amend"),
+            ("c e", "git.extend"),
+            ("c w", "git.reword"),
+            ("c f", "git.fixup"),
+            ("c s", "git.squash"),
+            ("c F", "git.instant_fixup"),
+            ("R i", "git.rebase_interactive"),
+            ("R b", "git.rebase_branch"),
+            ("R u", "git.rebase_upstream"),
+            ("R c", "git.rebase_continue"),
+            ("R s", "git.rebase_skip"),
+            ("R a", "git.rebase_abort"),
+            ("b b", "git.checkout"),
+            ("b c", "git.branch_new"),
+            ("b d", "git.branch_delete"),
+            ("b D", "git.branch_delete_force"),
+            ("z z", "git.stash"),
+            ("z p", "git.stash_pop"),
+            ("z a", "git.stash_apply"),
+            ("z d", "git.stash_drop"),
+            ("P p", "git.push"),
+            ("P u", "git.push_upstream"),
+            ("F p", "git.pull"),
+            ("F f", "git.fetch"),
+            ("enter", "git.open"),
+            ("r", "git.refresh"),
+            ("o", "git.browse"),
+            ("C-e", "git.scroll_down"),
+            ("C-y", "git.scroll_up"),
+            ("C-d", "git.half_page_down"),
+            ("C-u", "git.half_page_up"),
+        ]);
+        bind("git.message", &[
+            ("C-c C-c", "git.commit_finish"),
+            ("C-c C-k", "git.commit_abort"),
         ]);
         bind("build", &[
             ("c", "build.configure"),
@@ -417,6 +475,7 @@ impl Default for Keymaps {
             ("space m p", "markdown.preview"),
             ("space m d", "markdown.toggle_details"),
             ("space c b", "build.open"),
+            ("space l g", "git.status"),
             ("g s", "terminal.send"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),

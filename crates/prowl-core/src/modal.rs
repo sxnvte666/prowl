@@ -65,7 +65,7 @@ type Keys = Vec<(String, Option<String>)>;
 pub struct Vim {
     pub mode: Mode,
     /// Keys of an unfinished sequence ("g" waiting for "g").
-    seq: String,
+    pub(crate) seq: String,
     count: Option<usize>,
     op: Option<(Op, Option<usize>)>,
     reg_prefix: bool,
@@ -206,13 +206,21 @@ impl Editor {
         if self.buf().build.is_some() {
             return &["build", "text"];
         }
+        if self.buf().git.is_some() {
+            return &["git", "text"];
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
+        // A commit message buffer's keys (C-c C-c, C-c C-k) come first in every mode.
+        let msg = self.buf().commit.is_some();
         match self.vim.mode {
+            Mode::Normal if msg => &["git.message", "text.normal", "text.motion", "text"],
             Mode::Normal => &["text.normal", "text.motion", "text"],
             Mode::Insert | Mode::Replace if self.lsp.completion.is_some() => &["completion", "text.insert", "text"],
+            Mode::Insert | Mode::Replace if msg => &["git.message", "text.insert", "text"],
             Mode::Insert | Mode::Replace => &["text.insert", "text"],
+            Mode::Visual | Mode::VisualLine if msg => &["git.message", "text.visual", "text.motion", "text"],
             Mode::Visual | Mode::VisualLine => &["text.visual", "text.motion", "text"],
         }
     }
@@ -766,7 +774,7 @@ impl Editor {
         self.edit_at(at..at, &text, cursor, None);
     }
 
-    fn enter_insert(&mut self, to: Option<usize>) {
+    pub(crate) fn enter_insert(&mut self, to: Option<usize>) {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         self.vim.mode = Mode::Insert;
@@ -775,7 +783,7 @@ impl Editor {
         self.vim.insert = self.vim.count.take().filter(|n| *n > 1).map(|n| (n, to, false));
     }
 
-    fn escape(&mut self) {
+    pub(crate) fn escape(&mut self) {
         // `3ix<Esc>`: repeat what was typed, still inside the same undo step.
         if let Some((n, from, newline)) = self.vim.insert.take().filter(|_| self.vim.mode == Mode::Insert) {
             let head = self.view().sel.head;
@@ -1010,6 +1018,7 @@ impl Editor {
             PaletteKind::Completion => {}
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
+            PaletteKind::Branch => self.git_branch_new(&p.input),
             _ => {} // pickers, above
         }
     }
@@ -1150,6 +1159,9 @@ impl Editor {
         }
         if self.buf().build.is_some() {
             return "BUILD";
+        }
+        if self.buf().git.is_some() {
+            return "GIT";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

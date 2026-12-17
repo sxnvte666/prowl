@@ -136,6 +136,10 @@ Build buffer: `build.bg`, `build.panel`, `build.border`, `build.key_bg` (key cap
 line), target kinds `build.executable`, `build.library`, `build.test`.
 
 Git buffer: `git.bg`, `git.panel`, `git.border`, `git.key_bg`, `git.text`, `git.muted`, `git.accent`,
+`git.selected` (the selected row, fainter in panels without the focus, and the selected hunk), `git.popup` (the key menu), `git.staged` and `git.unstaged`
+(status letters), `git.added` and `git.removed` (diff lines), `git.hash` (commit hashes).
+
+Debugger: `debug.bg`, `debug.panel`, `debug.border`, `debug.key_bg` (buttons, key caps), `debug.text`, `debug.muted`,
 
 ## Measuring latency (Hyprland)
 

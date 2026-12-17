@@ -525,7 +525,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() {
                     st.window.request_redraw();
                 }
             }
@@ -893,6 +893,16 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a git buffer scrolls its diff.
+                    if let Some(g) = st.editor.buffers[bi].git.as_deref_mut() {
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                            MouseScrollDelta::PixelDelta(d) => d.y as f32 / (g.line * st.window.scale_factor() as f32).max(1.0),
+                        };
+                        g.scroll.target = (g.scroll.target - lines * g.line).clamp(0.0, (g.height - g.page).max(0.0));
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over a terminal scrolls its scrollback (or sends arrows to less, vim).
                     if let Some(t) = &st.editor.buffers[bi].term {
                         // shortcut: a touchpad's small pixel deltas round to no line; sum them if touchpad scrolling feels dead.
@@ -974,6 +984,9 @@ impl ApplicationHandler<Wake> for App {
                     None if let Some(b) = &st.editor.buf().build => {
                         self.position.push_str(b.system.name());
                     }
+                    None if let Some(g) = &st.editor.buf().git => {
+                        self.position.push_str(&g.branch);
+                    }
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
@@ -994,6 +1007,8 @@ impl ApplicationHandler<Wake> for App {
                 let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
+                let git_menu = st.editor.git_menu();
+                let focused = st.editor.view().buf;
                 let mut previews: Vec<prowl_ui::PreviewPane> = st
                     .editor
                     .buffers
@@ -1001,9 +1016,10 @@ impl ApplicationHandler<Wake> for App {
                     .enumerate()
                     .filter_map(|(bi, b)| {
                         let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
-                        let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut()) {
+                        let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut()) {
                             (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
-                            (_, Some(x)) => prowl_ui::PaneKind::Build(x),
+                            (_, Some(x), ..) => prowl_ui::PaneKind::Build(x),
+                            (_, _, Some(g)) => prowl_ui::PaneKind::Git(g, git_menu.as_ref().filter(|_| bi == focused)),
                             _ => return None,
                         };
                         Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor })

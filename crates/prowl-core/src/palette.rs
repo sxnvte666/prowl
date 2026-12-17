@@ -39,6 +39,8 @@ pub enum Kind {
     /// File manager prompts: a new entry's name, the selected entry's new name.
     FileNew,
     FileRename,
+    /// The git buffer's new branch name: no list.
+    Branch,
     /// The bindings in effect (`help.keymap`): titles, their keys dimmed; no typing, `q` closes.
     Keymap,
 }
@@ -222,6 +224,7 @@ impl Palette {
             Kind::Buffers => "buffers",
             Kind::FileNew => "new (end with / for a folder)",
             Kind::FileRename => "rename to",
+            Kind::Branch => "new branch",
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",
             Kind::Keymap => "keymap · j k move, / search, q closes",

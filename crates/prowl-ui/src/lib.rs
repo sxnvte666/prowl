@@ -338,6 +338,7 @@ impl StatusBar {
                 animating |= match &mut pane.kind {
                     PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
                     PaneKind::Build(b) => draw_build(p, area, theme, pane.buf, b, &mut self.md.links, dt),
+                    PaneKind::Git(g, menu) => draw_git(p, area, theme, pane.buf, g, *menu, &mut self.md, dt),
                 };
             }
             let seen = &self.md.seen;
@@ -1146,7 +1147,12 @@ pub struct PreviewPane<'a> {
 pub enum PaneKind<'a> {
     Preview(&'a mut prowl_core::markdown::Preview),
     Build(&'a mut prowl_core::build::Build),
+    /// The git buffer, and the key menu waiting for its next key.
+    Git(&'a mut prowl_core::git::Git, Option<&'a GitMenu>),
 }
+
+/// A key menu: its title and (key, what it does) for each item.
+pub type GitMenu = (&'static str, Vec<(String, String)>);
 
 /// The preview's own text state: textures of its pictures (by decode, with their fade), the
 /// links drawn (rect, buffer, link), and each block's top, reused between frames.
@@ -1158,6 +1164,9 @@ struct PreviewState {
     tops: Vec<f32>,
     /// Each block's height last frame, to clip one that a `<details>` is opening.
     heights: Vec<f32>,
+    /// The git key menu last shown (kept while it fades out), and its opening.
+    git_menu: GitMenu,
+    git_menu_open: Smooth,
 }
 
 const BOLD: &str = "prowl-bold";
@@ -1888,6 +1897,217 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     }
     if o.lines.is_empty() {
         pv.text(view.center(), Align2::CENTER_CENTER, "c configure   b build   t test   r run   x clean", font.clone(), color(theme.build_muted));
+    }
+    moving
+}
+
+/// A git buffer (design artboard "Git"): lazygit-style panels on the left (branch, files with
+/// their index and worktree status, branches, commits), the selected file's diff on the right,
+/// and magit's key menu over them while a sequence like `c` waits for its next key. A click on a
+/// file selects it. Fades and rises in like the build buffer. True while anything moves.
+#[allow(clippy::too_many_arguments)]
+fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut prowl_core::git::Git, menu: Option<&GitMenu>, st: &mut PreviewState, dt: f32) -> bool {
+    g.fade.target = 1.0;
+    let mut moving = g.fade.step(dt, theme.popup_anim_ms);
+    let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
+    p.multiply_opacity(g.fade.value);
+    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
+    let font = FontId::proportional(fs);
+    let mono = FontId::monospace(fs);
+    let small = FontId::proportional((fs * 0.85).round());
+    let inner = area.shrink(pad).translate(Vec2::new(0.0, (1.0 - g.fade.value) * pad / 2.0));
+    let rh = (fs * 2.0).round();
+    let lw = (inner.width() * 0.32).clamp(fs * 16.0, fs * 32.0);
+    let panel = |top: f32, h: f32, title: &str, on: bool| {
+        let r = Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(lw, h.max(rh * 1.8)));
+        p.rect_filled(r, rad, color(theme.git_panel));
+        if on {
+            p.rect_stroke(r, rad, Stroke::new(theme.border_width, color(theme.git_accent).gamma_multiply(0.35)), StrokeKind::Inside);
+        }
+        p.text(Pos2::new(r.left() + pad, r.top() + pad), Align2::LEFT_TOP, title.to_uppercase(), small.clone(), color(if on { theme.git_accent } else { theme.git_muted }));
+        r
+    };
+    let head = pad + rh * 0.8;
+    let row_y = |r: &Rect, i: usize| r.top() + head + rh * i as f32 + rh / 2.0;
+    let height = |rows: usize| head + rh * rows.max(1) as f32 + pad / 2.0;
+
+    // Status: the branch and how it stands to its upstream.
+    let r = panel(inner.top(), height(1), "Status", false);
+    let b = p.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, &g.branch, font.clone(), color(theme.git_accent));
+    let b = p.text(Pos2::new(b.right() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, &g.upstream, font.clone(), color(theme.git_muted));
+    if let Some((what, _)) = &g.job {
+        p.text(Pos2::new(b.right() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, format!("{what}…"), font.clone(), color(theme.git_accent));
+    }
+
+    // Files, at most half of what is left, scrolled to keep the selected one in view.
+    let left = inner.bottom() - r.bottom() - 3.0 * pad;
+    let fit = (((left / 2.0 - head - pad / 2.0) / rh).floor() as usize).max(1);
+    use prowl_core::git::{BRANCHES, COMMITS, FILES, STASHES};
+    // A panel's row `i` (of the rows from `first`): its rect, filled when selected, clickable.
+    let row = |pc: &egui::Painter, r: &Rect, links: &mut Vec<(Rect, usize, usize)>, panel: usize, i: usize, first: usize| {
+        let cy = row_y(r, i - first);
+        let row = Rect::from_center_size(Pos2::new(r.center().x, cy), Vec2::new(r.width(), rh));
+        if i == g.sel[panel] {
+            // Panels without the focus keep their selection, fainter.
+            pc.rect_filled(row, 0.0, color(theme.git_selected).gamma_multiply(if panel == g.panel { 1.0 } else { 0.45 }));
+        }
+        links.push((row, buf, panel << 20 | i));
+        cy
+    };
+    let r = panel(r.bottom() + pad, height(g.files.len().min(fit)), "Files", g.panel == FILES);
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let first = (g.sel[FILES] + 1).saturating_sub(fit);
+    for (i, f) in g.files.iter().enumerate().skip(first).take(fit) {
+        let cy = row(&pc, &r, &mut st.links, FILES, i, first);
+        let code = |c: char, staged: bool| match c {
+            '?' => theme.git_muted,
+            _ if staged => theme.git_staged,
+            _ => theme.git_unstaged,
+        };
+        let x = r.left() + pad;
+        let a = pc.text(Pos2::new(x, cy), Align2::LEFT_CENTER, f.x, mono.clone(), color(code(f.x, true)));
+        pc.text(Pos2::new(a.right(), cy), Align2::LEFT_CENTER, f.y, mono.clone(), color(code(f.y, false)));
+        pc.text(Pos2::new(x + 3.0 * a.width(), cy), Align2::LEFT_CENTER, &f.path, font.clone(), color(theme.git_text));
+    }
+    if g.files.is_empty() {
+        pc.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, "nothing to commit, working tree clean", small.clone(), color(theme.git_muted));
+    }
+
+    // Branches (up to five rows) and stashes (up to three), then commits to the bottom.
+    let nb = g.branches.len().min(5);
+    let r = panel(r.bottom() + pad, height(nb), "Branches", g.panel == BRANCHES);
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let first = (g.sel[BRANCHES] + 1).saturating_sub(5);
+    for (i, (on, name)) in g.branches.iter().enumerate().skip(first).take(nb) {
+        let cy = row(&pc, &r, &mut st.links, BRANCHES, i, first);
+        if *on {
+            pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, "*", mono.clone(), color(theme.git_accent));
+        }
+        pc.text(Pos2::new(r.left() + pad + 2.0 * fs, cy), Align2::LEFT_CENTER, name, font.clone(), color(theme.git_text));
+    }
+    let ns = g.stashes.len().min(3);
+    let r = panel(r.bottom() + pad, height(ns), "Stash", g.panel == STASHES);
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let first = (g.sel[STASHES] + 1).saturating_sub(3);
+    for (i, (name, subject)) in g.stashes.iter().enumerate().skip(first).take(ns) {
+        let cy = row(&pc, &r, &mut st.links, STASHES, i, first);
+        let h = pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.git_hash));
+        pc.text(Pos2::new(h.right() + pad, cy), Align2::LEFT_CENTER, subject, font.clone(), color(theme.git_text));
+    }
+    if g.stashes.is_empty() {
+        pc.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, "no stashes", small.clone(), color(theme.git_muted));
+    }
+    let top = r.bottom() + pad;
+    let r = panel(top, inner.bottom() - top, "Commits", g.panel == COMMITS);
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let fit = (((r.height() - head - pad / 2.0) / rh).floor() as usize).max(1);
+    let first = (g.sel[COMMITS] + 1).saturating_sub(fit);
+    for (i, (hash, subject)) in g.commits.iter().enumerate().skip(first).take(fit) {
+        let cy = row(&pc, &r, &mut st.links, COMMITS, i, first);
+        let h = pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, hash, mono.clone(), color(theme.git_hash));
+        pc.text(Pos2::new(h.right() + pad, cy), Align2::LEFT_CENTER, subject, font.clone(), color(theme.git_text));
+    }
+
+    // The diff: the file and which side, then its lines, scrolled.
+    let dr = Rect::from_min_max(Pos2::new(inner.left() + lw + pad, inner.top()), inner.max);
+    p.rect_filled(dr, rad, color(theme.git_panel));
+    let head_h = (fs * 3.2).round();
+    let ty = dr.top() + head_h / 2.0;
+    let hunks = g.hunks();
+    if !g.title.is_empty() {
+        let t = p.text(Pos2::new(dr.left() + 1.5 * pad, ty), Align2::LEFT_CENTER, &g.title, font.clone(), color(theme.git_text));
+        let side = match g.lines {
+            _ if hunks == 0 || g.panel != prowl_core::git::FILES => g.side.to_string(),
+            Some((a, c)) => format!("{}, hunk {} of {hunks}, {} lines picked (j k, Esc ends)", g.side, g.hunk + 1, a.abs_diff(c) + 1),
+            None => format!("{}, hunk {} of {hunks}", g.side, g.hunk + 1),
+        };
+        p.text(Pos2::new(t.right() + pad, ty), Align2::LEFT_CENTER, side, font.clone(), color(theme.git_muted));
+    }
+    let sep = dr.top() + head_h;
+    p.rect_filled(Rect::from_min_size(Pos2::new(dr.left(), sep), Vec2::new(dr.width(), theme.border_width)), 0.0, color(theme.git_border));
+    let foot_h = (fs * 2.4).round();
+    let foot = dr.bottom() - foot_h;
+    p.rect_filled(Rect::from_min_size(Pos2::new(dr.left(), foot), Vec2::new(dr.width(), theme.border_width)), 0.0, color(theme.git_border));
+    let mut hx = dr.left() + 1.5 * pad;
+    for (k, what) in [("s", "stage"), ("d", "hunk…"), ("c", "commit…"), ("b", "branch…"), ("z", "stash…"), ("R", "rebase…"), ("P", "push…"), ("F", "pull…"), ("o", "on remote")] {
+        hx += key_cap(&p, hx, foot + foot_h / 2.0, k, theme, [theme.git_key_bg, theme.git_muted]) + pad / 3.0;
+        hx = p.text(Pos2::new(hx, foot + foot_h / 2.0), Align2::LEFT_CENTER, what, small.clone(), color(theme.git_muted)).right() + 1.5 * pad;
+    }
+    let view = Rect::from_min_max(Pos2::new(dr.left(), sep + pad / 2.0), Pos2::new(dr.right(), foot - pad / 2.0));
+    let lh = (fs * 1.6).round();
+    g.height = g.diff.len() as f32 * lh + pad;
+    (g.page, g.line) = (view.height(), lh);
+    g.scroll.target = g.scroll.target.clamp(0.0, (g.height - g.page).max(0.0));
+    moving |= g.scroll.step(dt, theme.scroll_anim_ms);
+    let pv = p.with_clip_rect(view.intersect(p.clip_rect()));
+    let tx = view.left() + 1.5 * pad;
+    // The selected hunk of a file's diff (the one `d s`/`d u`/`d r` act on): a band behind it.
+    let hunk = g.hunk_range().filter(|_| g.panel == FILES).unwrap_or_default();
+    for (i, l) in g.diff.iter().enumerate().skip((g.scroll.value / lh).max(0.0) as usize) {
+        let ly = view.top() + i as f32 * lh - g.scroll.value;
+        if ly > view.bottom() {
+            break;
+        }
+        if hunk.contains(&i) {
+            pv.rect_filled(Rect::from_min_size(Pos2::new(view.left(), ly), Vec2::new(view.width(), lh)), 0.0, color(theme.git_selected));
+        }
+        // Lines picked with `v`: an accent tint, the cursor's line outlined.
+        if let Some((a, c)) = g.lines
+            && (a.min(c)..=a.max(c)).contains(&i)
+        {
+            let row = Rect::from_min_size(Pos2::new(view.left(), ly), Vec2::new(view.width(), lh));
+            pv.rect_filled(row, 0.0, color(theme.git_accent).gamma_multiply(0.16));
+            if i == c {
+                pv.rect_stroke(row, 0.0, Stroke::new(theme.border_width, color(theme.git_accent)), StrokeKind::Inside);
+            }
+        }
+        let c = match l.as_bytes().first() {
+            _ if l.starts_with("+++ ") || l.starts_with("--- ") => None, // a commit's file headers
+            Some(b'+') => Some(theme.git_added),
+            Some(b'-') => Some(theme.git_removed),
+            _ => None,
+        };
+        if let Some(c) = c {
+            let row = Rect::from_min_size(Pos2::new(view.left(), ly), Vec2::new(view.width(), lh));
+            pv.rect_filled(row, 0.0, color(c).gamma_multiply(0.12));
+            pv.rect_filled(Rect::from_min_size(row.min, Vec2::new(3.0, lh)), 0.0, color(c));
+        }
+        let fg = c.unwrap_or(if hunk.start == i && !hunk.is_empty() { theme.git_accent } else if l.starts_with("@@") || l.starts_with('\\') { theme.git_muted } else { theme.git_text });
+        // shortcut: long diff lines are cut with "…"; wrap them as the build output does if that hides too much.
+        let mut job = LayoutJob::single_section(l.clone(), TextFormat::simple(mono.clone(), color(fg)));
+        job.wrap = TextWrapping { max_width: (view.right() - pad - tx).max(fs), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let gal = pv.layout_job(job);
+        pv.galley(Pos2::new(tx, ly + (lh - gal.size().y) / 2.0), gal, Color32::PLACEHOLDER);
+    }
+    if g.diff.is_empty() {
+        pv.text(view.center(), Align2::CENTER_CENTER, if g.len(g.panel) == 0 { "nothing here" } else { "no diff" }, font.clone(), color(theme.git_muted));
+    }
+
+    // The key menu: rises and fades in over the bottom of the panes, two columns of keys.
+    if let Some(m) = menu {
+        st.git_menu.clone_from(m);
+    }
+    st.git_menu_open.target = menu.is_some() as u8 as f32;
+    moving |= st.git_menu_open.step(dt, theme.popup_anim_ms);
+    let k = st.git_menu_open.value;
+    if k > 0.0 {
+        let (title, items) = &st.git_menu;
+        let rows = items.len().div_ceil(2);
+        let col = items.iter().map(|(_, what)| p.layout_no_wrap(what.clone(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max) + 2.0 * fs + 2.0 * pad;
+        let w = (2.0 * col + 3.0 * pad).min(inner.width() - 2.0 * pad);
+        let h = 2.0 * pad + rh * (rows as f32 + 0.9);
+        let r = Rect::from_min_size(Pos2::new(inner.center().x - w / 2.0, inner.bottom() - h - 2.0 * pad + (1.0 - k) * pad), Vec2::new(w, h));
+        let mut pm = p.clone();
+        pm.multiply_opacity(k);
+        pm.rect_filled(r, rad * 1.5, color(theme.git_popup));
+        pm.rect_stroke(r, rad * 1.5, Stroke::new(theme.border_width, color(theme.git_border)), StrokeKind::Inside);
+        pm.text(Pos2::new(r.left() + 1.5 * pad, r.top() + pad), Align2::LEFT_TOP, title.to_uppercase(), small.clone(), color(theme.git_muted));
+        for (i, (key, what)) in items.iter().enumerate() {
+            let x = r.left() + 1.5 * pad + (i % 2) as f32 * col;
+            let cy = r.top() + pad + rh * 0.9 + rh * (i / 2) as f32 + rh / 2.0;
+            pm.text(Pos2::new(x, cy), Align2::LEFT_CENTER, key, mono.clone(), color(theme.git_accent));
+            pm.text(Pos2::new(x + 2.0 * fs, cy), Align2::LEFT_CENTER, what, font.clone(), color(theme.git_text));
+        }
     }
     moving
 }

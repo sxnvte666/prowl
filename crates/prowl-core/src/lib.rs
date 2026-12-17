@@ -7,6 +7,7 @@ pub mod editor;
 pub mod find;
 pub mod fm;
 pub mod fold;
+pub mod git;
 pub mod keymap;
 pub mod latency;
 pub mod layout;
