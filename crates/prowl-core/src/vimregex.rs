@@ -12,11 +12,13 @@ pub struct Opts {
     pub smartcase: bool,
     /// `cmdline.completion`: the `:` line lists what Tab completes.
     pub cmdline_completion: bool,
+    /// `text.wrap`: long lines continue on the next rows.
+    pub text_wrap: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true }
     }
 }
 
@@ -38,7 +40,8 @@ impl Opts {
             "regex.ignorecase" => self.ignorecase = flag()?,
             "regex.smartcase" => self.smartcase = flag()?,
             "cmdline.completion" => self.cmdline_completion = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase)")),
+            "text.wrap" => self.text_wrap = flag()?,
+            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, text.wrap)")),
         }
         Ok(())
     }

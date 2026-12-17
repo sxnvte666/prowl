@@ -969,7 +969,8 @@ impl ApplicationHandler<Wake> for App {
                     };
                     let v = &mut st.editor.views[vi];
                     let b = &st.editor.buffers[v.buf];
-                    let max = b.row_of(b.rope.len_lines().saturating_sub(1)) as f32;
+                    let last = b.rope.len_lines().saturating_sub(1);
+                    let max = (b.srow_of(last) + b.line_rows(last) - 1) as f32;
                     v.scroll_y.target = (v.scroll_y.target - dy).clamp(0.0, max);
                     v.scroll_x.target = (v.scroll_x.target - dx).max(0.0);
                     st.window.request_redraw();

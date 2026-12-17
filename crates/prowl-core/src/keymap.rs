@@ -479,6 +479,8 @@ impl Default for Keymaps {
             ("#", "search.word_prev"),
         ]);
         bind("text.normal", &[
+            ("g j", "cursor.row_down"),
+            ("g k", "cursor.row_up"),
             ("escape", "mode.normal"),
             ("i", "mode.insert"),
             ("insert", "mode.insert"),
@@ -617,6 +619,8 @@ impl Default for Keymaps {
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank")]);
         bind("text.visual", objects);
         bind("text.visual", &[
+            ("g j", "cursor.row_down"),
+            ("g k", "cursor.row_up"),
             ("C-n", "mc.add_next"),
             ("g z d", "mc.add_next"),
             ("g z m", "mc.add_all"),

@@ -178,6 +178,10 @@ pub struct TextRenderer {
     /// A terminal row's text, and each char's byte in it, column, color and style (as
     /// `Shaper::get_styled`); reused.
     term_text: String,
+    /// The rows a view shows: screen row, line, the row's byte range in the line, whether it is
+    /// the line's last row; and that line's text. Reused.
+    vis_rows: Vec<(usize, usize, usize, usize, bool)>,
+    line_buf: String,
     term_cells: Vec<(usize, u16, Rgb, u8)>,
     /// Physical pixels.
     pub line_h: f32,
@@ -360,6 +364,8 @@ impl TextRenderer {
             numbers: LineNumbers::Off,
             extras: Vec::new(),
             term_text: String::new(),
+            vis_rows: Vec::new(),
+            line_buf: String::new(),
             term_cells: Vec::new(),
             line_h: 0.0,
             cell_w: 0.0,
@@ -465,16 +471,21 @@ impl TextRenderer {
     fn locate(&mut self, editor: &Editor, vi: usize, r: Rect, x: f32, y: f32) -> (usize, bool) {
         let v = &editor.views[vi];
         let rope = &editor.buffers[v.buf].rope;
+        let b = &editor.buffers[v.buf];
         let rel_y = (y - r.y - self.pad) / self.line_h + v.scroll_y.value;
         let row = rel_y.floor().max(0.0) as usize;
-        let raw_line = editor.buffers[v.buf].line_of(row);
-        let line = raw_line.min(rope.len_lines() - 1);
+        let last = rope.len_lines() - 1;
+        let (line, seg) = b.sline_of(row);
+        let below = row >= b.srow_of(last) + b.line_rows(last);
         line_text(rope, line, &mut self.scratch);
+        let (a, e) = prowl_core::wrap::rows(&self.scratch, b.wrap.get()).nth(seg).unwrap_or((0, self.scratch.len()));
         let rel_x = x - r.x - self.gutter(rope) - self.pad + v.scroll_x.value;
-        let shaped = self.shaper.get(&self.scratch);
-        let inside = rel_y >= 0.0 && raw_line == line && (0.0..shaped.width).contains(&rel_x);
-        // Nearest char boundary for the cursor; the glyph under the point for hovering.
+        let shaped = self.shaper.get(&self.scratch[a..e]);
+        let inside = rel_y >= 0.0 && !below && (0.0..shaped.width).contains(&rel_x);
+        // Nearest char boundary for the cursor (a wrapped row's end is the next row's start: its
+        // last char then); the glyph under the point for hovering.
         let byte = if inside { shaped.glyphs.iter().find(|g| rel_x < g.x + g.w).map_or(shaped.len, |g| g.start) } else { shaped.byte_at(rel_x) };
+        let byte = if a + byte == e && e < self.scratch.len() { self.scratch[..e].char_indices().last().map_or(a, |(i, _)| i) } else { a + byte };
         (rope.byte_to_char(rope.line_to_byte(line) + byte), inside)
     }
 
@@ -536,14 +547,23 @@ impl TextRenderer {
             v.rows = ((r.h - pad) / lh).floor().max(1.0) as usize;
 
             let (cl, _) = line_col(rope, v.sel.head);
+            let gw = self.gutter(rope);
+            // Long lines wrap at the cells the text area holds (option `text.wrap`).
+            let cols = if editor.search.opts.text_wrap { ((r.w - gw - 2.0 * pad - cw) / cw).floor().max(1.0) as usize } else { 0 };
+            b.wrap.set(cols);
             line_text(rope, cl, &mut text);
             let cursor_byte = rope.char_to_byte(v.sel.head) - rope.line_to_byte(cl);
-            let cx = self.shaper.get(&text).x_at(cursor_byte);
-            let gw = self.gutter(rope);
+            let (sa, se) = prowl_core::wrap::rows(&text, cols).filter(|r| r.0 <= cursor_byte).last().unwrap_or((0, text.len()));
+            let cx = self.shaper.get(&text[sa..se]).x_at(cursor_byte - sa);
             v.cursor_x.target = cx;
-            // Vertical positions are screen rows: a closed fold takes one.
-            let cl_row = b.row_of(cl);
+            // Vertical positions are screen rows: a closed fold takes one, a wrapped line several.
+            let cl_row = b.srow_at(v.sel.head);
+            let (cl_top, cl_rows) = (b.srow_of(cl), b.line_rows(cl));
             v.cursor_y.target = cl_row as f32;
+            if cols > 0 {
+                v.scroll_x.target = 0.0;
+                v.follow = false;
+            }
             if v.follow {
                 let visible = (r.w - gw - 2.0 * pad - cw).max(0.0);
                 if cx < v.scroll_x.target {
@@ -562,7 +582,7 @@ impl TextRenderer {
             let rounded = |rect: [f32; 4], r: f32, c: Rgb| Instance { rect, uv: [0.0, 0.0, 0.0, -r], color: linear(c) };
             let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
-            self.instances.push(solid([r.x, oy + cl_row as f32 * lh, r.w, lh], theme.cursorline));
+            self.instances.push(solid([r.x, oy + cl_top as f32 * lh, r.w, cl_rows as f32 * lh], theme.cursorline));
 
             let snap = focused && self.extras.len() != b.cursors.len();
             if snap {
@@ -573,7 +593,21 @@ impl TextRenderer {
                 (e.was, e.shown) = (e.shown, false);
             }
             let first_row = v.scroll_y.value.floor() as usize;
-            let first = b.line_of(first_row).min(rope.len_lines() - 1);
+            let (first, skip) = b.sline_of(first_row);
+            let first = first.min(rope.len_lines() - 1);
+            // The rows shown: each line's wrapped rows, from the first row on.
+            let mut vis = std::mem::take(&mut self.vis_rows);
+            vis.clear();
+            'rows: for l in b.shown_lines(first) {
+                line_text(rope, l, &mut self.line_buf);
+                let n = prowl_core::wrap::rows(&self.line_buf, cols).count();
+                for (k, (a, e)) in prowl_core::wrap::rows(&self.line_buf, if b.closed_at(l).is_some() { 0 } else { cols }).enumerate().skip(if l == first { skip } else { 0 }) {
+                    if vis.len() >= v.rows + 2 {
+                        break 'rows;
+                    }
+                    vis.push((first_row + vis.len(), l, a, e, k + 1 == n || b.closed_at(l).is_some()));
+                }
+            }
             // The debugger: this file's breakpoints, and the line the shown frame is at.
             let breakpoints = b.path.as_ref().and_then(|p| editor.debug.breakpoints.get(p)).map_or(&[][..], Vec::as_slice);
             // Git: lines changed since the index, and the cursor line's blame.
@@ -629,8 +663,11 @@ impl TextRenderer {
             }
             for pass in 0..2 {
                 // Pass 0: selection rects, then the cursor; pass 1: glyphs on top.
-                for (row, l) in (first_row..).zip(b.shown_lines(first)).take(v.rows + 2) {
-                    line_text(rope, l, &mut text);
+                for &(row, l, a, e, last_row) in &vis {
+                    // This row's part of the line (all of it unless it wraps).
+                    line_text(rope, l, &mut self.line_buf);
+                    text.clear();
+                    text.push_str(&self.line_buf[a..e]);
                     let content = text.len();
                     if let Some((_, end)) = b.closed_at(l) {
                         fold_marker(rope, end, &theme.fold_ellipsis, &mut text);
@@ -638,8 +675,11 @@ impl TextRenderer {
                     self.shaper.get(&text);
                     let shaped = &self.shaper.lines[text.as_str()]; // field borrow, so rasterize can use the fonts
                     let y = oy + row as f32 * lh;
-                    let ls = rope.line_to_char(l);
-                    let le = ls + line_len(rope, l);
+                    let lb = rope.line_to_byte(l) + a;
+                    let (ls, le) = (rope.byte_to_char(lb), rope.byte_to_char(lb + content));
+                    let line_start = rope.line_to_char(l);
+                    // A char at the end of a wrapped row is the next row's first.
+                    let on_row = |c: usize| (ls..le).contains(&c) || last_row && c == le;
                     if pass == 0 {
                         if stopped == Some(l) {
                             self.instances.push(solid([r.x, y, r.w, lh], theme.debug_line));
@@ -647,7 +687,7 @@ impl TextRenderer {
                         if b.closed_at(l).is_some() {
                             self.instances.push(solid([r.x, y, r.w, lh], theme.fold));
                         }
-                        let (lb, leb) = (rope.line_to_byte(l), rope.char_to_byte(le));
+                        let leb = rope.char_to_byte(le);
                         for &(s, e) in self.hl.iter().filter(|(s, e)| *s <= leb && *e > lb) {
                             let xa = shaped.x_at(s.max(lb) - lb);
                             let xb = shaped.x_at(e.min(leb) - lb);
@@ -655,7 +695,7 @@ impl TextRenderer {
                             self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], if s == head_b { theme.search_current } else { theme.search_match }));
                         }
                         if sel.start <= le && sel.end > ls && !sel.is_empty() {
-                            let b = |c: usize| rope.char_to_byte(c) - rope.line_to_byte(l);
+                            let b = |c: usize| rope.char_to_byte(c) - lb;
                             let xa = shaped.x_at(b(sel.start.max(ls)));
                             let xb = shaped.x_at(b(sel.end.min(le)));
                             let nl = if sel.end > le { cw } else { 0.0 };
@@ -670,13 +710,13 @@ impl TextRenderer {
                                     r = rope.line_to_char(rope.char_to_line(r.start))..rope.line_to_char((rope.char_to_line(r.end.saturating_sub(1)) + 1).min(rope.len_lines()));
                                 }
                             }
-                            let x = |c: usize| shaped.x_at(rope.char_to_byte(c) - rope.line_to_byte(l));
+                            let x = |c: usize| shaped.x_at(rope.char_to_byte(c) - lb);
                             if visual && r.start <= le && r.end > ls {
                                 let (xa, xb) = (x(r.start.max(ls)), x(r.end.min(le)));
                                 let nl = if r.end > le { cw } else { 0.0 };
                                 self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], theme.selection));
                             }
-                            if (ls..=le).contains(&c.head) {
+                            if on_row(c.head) {
                                 if focused {
                                     // Drawn with the main cursor, from where they glide.
                                     let e = &mut self.extras[ci];
@@ -688,7 +728,7 @@ impl TextRenderer {
                         }
                         // shortcut: every diagnostic is checked on every visible line; index by line if a file has thousands.
                         for d in b.diagnostics.iter().filter(|d| d.start <= le && d.end >= ls) {
-                            let b = |c: usize| rope.char_to_byte(c.clamp(ls, le)) - rope.line_to_byte(l);
+                            let b = |c: usize| rope.char_to_byte(c.clamp(ls, le)) - lb;
                             let xa = shaped.x_at(b(d.start));
                             let xb = shaped.x_at(b(d.end)).max(xa + cw);
                             self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.diagnostic[d.severity as usize - 1]));
@@ -699,7 +739,6 @@ impl TextRenderer {
                         }
                         continue;
                     }
-                    let lb = rope.line_to_byte(l);
                     let lend = lb + content;
                     self.line_spans.clear();
                     self.line_spans.extend(self.spans.iter().filter(|s| s.0 < lend && s.1 > lb).map(|s| (s.0, s.1, s.2)));
@@ -709,7 +748,7 @@ impl TextRenderer {
                         // The innermost span (latest start, then earliest end) colors the glyph.
                         let at = lb + g.start;
                         // shortcut: each glyph checks every extra cursor; index them by line if hundreds show up.
-                        if block && (l == cl && g.start == cursor_byte || b.cursors.iter().any(|c| rope.char_to_byte(c.sel.head) == at)) {
+                        if block && (at == head_b || b.cursors.iter().any(|c| rope.char_to_byte(c.sel.head) == at)) {
                             theme.cursor_text
                         } else if link.is_some_and(|(a, e)| a <= at && at < e) {
                             theme.link
@@ -719,8 +758,12 @@ impl TextRenderer {
                             line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2)
                         }
                     });
-                    // The most severe diagnostic starting on the line, as text after it; else the blame.
-                    let diagnostic = b.diagnostics.iter().filter(|d| (ls..=le).contains(&d.start)).min_by_key(|d| d.severity);
+                    // The most severe diagnostic starting on the line, as text after it (its last row);
+                    // else the blame.
+                    if !last_row {
+                        continue;
+                    }
+                    let diagnostic = b.diagnostics.iter().filter(|d| (line_start..=le).contains(&d.start)).min_by_key(|d| d.severity);
                     let line_w = shaped.width;
                     if let Some(msg) = blame.filter(|_| diagnostic.is_none() && l == cl) {
                         let x = ox + line_w + pad * 3.0;
@@ -762,14 +805,18 @@ impl TextRenderer {
             }
             if self.numbers != LineNumbers::Off {
                 // Over the text, so a line scrolled sideways slides under the numbers.
-                let cy = oy + cl_row as f32 * lh;
+                let cy = oy + cl_top as f32 * lh;
                 self.instances.push(solid([r.x, r.y, gw + pad, r.h], theme.bg));
-                self.instances.push(solid([r.x, cy, gw + pad, lh], theme.cursorline));
-                for (row, l) in (first_row..).zip(b.shown_lines(first)).take(v.rows + 2) {
-                    let current = row == cl_row;
-                    let n = if current || self.numbers == LineNumbers::Absolute { l + 1 } else { row.abs_diff(cl_row) };
+                self.instances.push(solid([r.x, cy, gw + pad, cl_rows as f32 * lh], theme.cursorline));
+                let cl_line_row = b.row_of(cl);
+                for &(row, l, a, _, _) in &vis {
+                    let current = l == cl;
+                    // Distances count lines (as `j`/`k` move), not wrapped rows; a wrapped row has no number.
+                    let n = if current || self.numbers == LineNumbers::Absolute { l + 1 } else { b.row_of(l).abs_diff(cl_line_row) };
                     text.clear();
-                    let _ = write!(text, "{n}");
+                    if a == 0 {
+                        let _ = write!(text, "{n}");
+                    }
                     let width = self.shaper.get(&text).width;
                     let shaped = &self.shaper.lines[text.as_str()];
                     let y = oy + row as f32 * lh;
@@ -795,7 +842,7 @@ impl TextRenderer {
                     }
                     // A breakpoint: its mark in the padding before the number.
                     // shortcut: with line numbers off there is no gutter and no breakpoint or git mark; give them a column of their own if that setting gets used.
-                    if let Some(bp) = breakpoints.iter().find(|bp| bp.line == l) {
+                    if let Some(bp) = breakpoints.iter().find(|bp| bp.line == l).filter(|_| a == 0) {
                         let mark = theme.breakpoint.as_str();
                         let width = self.shaper.get(mark).width;
                         let shaped = &self.shaper.lines[mark];
@@ -805,6 +852,7 @@ impl TextRenderer {
                     }
                 }
             }
+            self.vis_rows = vis;
             self.draws.push((clip, start..self.instances.len() as u32, None));
         }
         self.scratch = text;

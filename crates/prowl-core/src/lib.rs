@@ -28,3 +28,4 @@ pub mod theme;
 pub mod titles;
 pub mod vcs;
 pub mod vimregex;
+pub mod wrap;

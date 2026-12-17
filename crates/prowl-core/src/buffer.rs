@@ -97,6 +97,9 @@ pub struct Buffer {
     pub debug: Option<Box<crate::debug::Pane>>,
     /// A file's git: gutter marks, state, blame (`Editor::git_file_refresh`).
     pub vcs: Option<Box<crate::vcs::FileGit>>,
+    /// Cells a row holds when lines wrap (set by the renderer from the view's width); 0: no wrap.
+    pub wrap: std::cell::Cell<usize>,
+    pub(crate) wraps: std::cell::RefCell<crate::wrap::Cache>,
     /// A commit message buffer's commit (git.rs): an ordinary text buffer otherwise.
     pub commit: Option<crate::git::Message>,
     /// The file's modification time when it was read or saved (`check_disk`).
@@ -113,7 +116,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, vcs: None, commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.

@@ -209,6 +209,7 @@ impl Registry {
         crate::build::commands(&mut m);
         crate::cmdline::commands(&mut m);
         crate::vcs::commands(&mut m);
+        crate::wrap::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
@@ -393,7 +394,7 @@ impl Editor {
         let b = &mut self.buffers[v.buf];
         let (line, _) = motion::line_col(&b.rope, sel.head);
         b.folds.retain(|&(a, e)| !(a < line && line <= e));
-        let row = b.row_of(line);
+        let row = b.srow_at(sel.head);
         let top = v.scroll_y.target as usize;
         if row < top {
             v.scroll_y.target = row as f32;
@@ -566,7 +567,7 @@ impl Editor {
     pub(crate) fn center(&mut self) {
         let v = &mut self.views[self.focus];
         let b = &self.buffers[v.buf];
-        let row = b.row_of(b.rope.char_to_line(v.sel.head));
+        let row = b.srow_at(v.sel.head);
         v.scroll_y.target = row.saturating_sub(v.rows.max(1) / 2) as f32;
     }
 

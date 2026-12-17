@@ -43,6 +43,7 @@ either finds it.
 | Multiple cursors | `Ctrl+N` or `gzd` keep a cursor here and go to the next match of the word (in Visual: of the selection), `gzm` a cursor at every match, `gzj`/`gzk` keep one here and go down/up, Visual `gzI`/`gzA` one at each line's start/end; then every motion, operator, Insert-mode key, `.` and `@a` runs at each cursor (one undo step); undo, `:s`, pickers and LSP act at the main cursor only; Alt+click adds a cursor there (again: removes it); `gzq` or Esc in Normal drop them. Token `cursor_extra` |
 | Folds (tree-sitter) | `za` toggle, `zo` open, `zc` close (again: the enclosing one), `zO`/`zC` open/close recursively, `zR` open all, `zM` close all; `j k` step over a closed fold |
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `zz` center the cursor line (`view.center`), `:` command line |
+| Wrapping | Long lines continue on the rows below (word wrap; option `text.wrap`, on by default): the wrapped rows have no line number, relative numbers count lines, `j`/`k` move by lines, `gj`/`gk` by screen rows (Normal and Visual) |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
 | Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
 | LSP (Normal) | `K` hover, `gd` definition (at a declaration: its references), `grr` references, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic; several results open a picker |
@@ -105,6 +106,7 @@ prowl.option.set("regex.smartcase", false)        -- default true: an uppercase 
 prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passes patterns untouched
 prowl.option.set("debug.adapter", "gdb")          -- default "lldb" (lldb-dap); what F5 and SPC d d start
 prowl.option.set("cmdline.completion", false)     -- default true: the `:` line lists what Tab completes
+prowl.option.set("text.wrap", false)              -- default true: long lines continue on the next rows
 ```
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`

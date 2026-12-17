@@ -68,6 +68,8 @@ const TITLES: &[(&str, &str)] = &[
     ("cursor.page_down", "Cursor Page Down"),
     ("cursor.page_up", "Cursor Page Up"),
     ("cursor.right", "Cursor Right"),
+    ("cursor.row_down", "Cursor Down a Screen Row"),
+    ("cursor.row_up", "Cursor Up a Screen Row"),
     ("cursor.up", "Cursor Up"),
     ("cursor.word_left", "Cursor to Previous Word"),
     ("cursor.word_right", "Cursor to Next Word"),
