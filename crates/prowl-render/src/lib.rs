@@ -722,7 +722,8 @@ impl TextRenderer {
                                     let e = &mut self.extras[ci];
                                     (e.x.target, e.row.target, e.shown) = (x(c.head), row as f32, true);
                                 } else {
-                                    self.instances.push(solid(cursor_rect(shape, ox + x(c.head), y, cw, lh, thin), theme.cursor_extra));
+                                    let radius = if shape == CursorShape::Block { theme.cursor_radius * lh / theme.line_height } else { 0.0 };
+                                    self.instances.push(rounded(cursor_rect(shape, ox + x(c.head), y, cw, lh, thin), radius, theme.cursor_extra));
                                 }
                             }
                         }
@@ -791,7 +792,8 @@ impl TextRenderer {
                             (e.x.value, e.row.value) = (e.x.target, e.row.target);
                         }
                         animating |= e.x.step(dt, theme.cursor_anim_ms) | e.row.step(dt, theme.cursor_anim_ms);
-                        self.instances.push(solid(cursor_rect(shape, ox + e.x.value, oy + e.row.value * lh, cw, lh, thin), theme.cursor_extra));
+                        let radius = if shape == CursorShape::Block { theme.cursor_radius * lh / theme.line_height } else { 0.0 };
+                        self.instances.push(rounded(cursor_rect(shape, ox + e.x.value, oy + e.row.value * lh, cw, lh, thin), radius, theme.cursor_extra));
                     }
                     let (x, y) = (ox + v.cursor_x.value, oy + v.cursor_y.value * lh);
                     self.cursor = [x, y];
@@ -800,7 +802,8 @@ impl TextRenderer {
                         (true, CursorShape::Underline) => [x, y + lh - thin, cw, thin],
                         _ => [x, y, thin, lh],
                     };
-                    self.instances.push(solid(rect, theme.cursor));
+                    let radius = if focused && shape == CursorShape::Block { theme.cursor_radius * lh / theme.line_height } else { 0.0 };
+                    self.instances.push(rounded(rect, radius, theme.cursor));
                 }
             }
             if self.numbers != LineNumbers::Off {

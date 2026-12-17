@@ -330,6 +330,8 @@ pub struct Theme {
     pub tabbar_height: f32,
     pub border_width: f32,
     pub cursor_width: f32,
+    /// `ui.cursor_radius`: corner radius of the block cursor (0 when `ui.rounded` is false).
+    pub cursor_radius: f32,
     pub popup_width: f32,
     pub popup_rows: f32,
     /// Lines of code in the picker's preview strip.
@@ -553,6 +555,7 @@ impl Theme {
             tabbar_height: num(t, "ui.tabbar_height")?,
             border_width: num(t, "ui.border_width")?,
             cursor_width: num(t, "ui.cursor_width")?,
+            cursor_radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.cursor_radius")? } else { 0.0 },
             popup_width: num(t, "ui.popup_width")?,
             popup_rows: num(t, "ui.popup_rows")?,
             preview_rows: num(t, "ui.preview_rows")?,
