@@ -186,6 +186,7 @@ impl Registry {
         crate::mc::commands(&mut m);
         crate::picture::commands(&mut m);
         crate::terminal::commands(&mut m);
+        crate::markdown::commands(&mut m);
         Self(m)
     }
 }
@@ -503,8 +504,8 @@ impl Editor {
         }
         let bi = self.views[self.focus].buf;
         let b = &self.buffers[bi];
-        if b.picture.is_some() || b.term.is_some() {
-            self.message = "an image or terminal is not saved".into();
+        if b.special() {
+            self.message = "an image, terminal or preview is not saved".into();
             return false;
         }
         if b.path.is_some() {
@@ -667,6 +668,10 @@ impl Editor {
                 v.buf -= 1;
             }
         }
+        // A preview of the closed buffer keeps its last rendering.
+        for p in self.buffers.iter_mut().filter_map(|b| b.md.as_deref_mut()) {
+            p.source = p.source.filter(|s| *s != buf).map(|s| if s > buf { s - 1 } else { s });
+        }
         self.message = format!("closed {name}");
     }
 
@@ -675,6 +680,19 @@ impl Editor {
         self.views.push(self.views[self.focus].clone());
         self.layout.split(self.focus, new, vertical);
         self.focus = new;
+    }
+
+    /// Closes the panes showing buffer `b` (the last pane stays); the buffer stays open.
+    pub(crate) fn close_panes(&mut self, b: usize) {
+        while let Some(vi) = self.views.iter().position(|v| v.buf == b) {
+            if !self.layout.remove(vi) {
+                break;
+            }
+            self.views.remove(vi);
+            if self.focus > vi || self.focus == self.views.len() {
+                self.focus -= 1;
+            }
+        }
     }
 
     pub(crate) fn close_window(&mut self) {

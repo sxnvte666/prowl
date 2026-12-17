@@ -396,7 +396,12 @@ impl TextRenderer {
     /// The font file (bytes, face index) of a family name or a generic one (`monospace`,
     /// `sans-serif`, `serif`), from the system fonts the text view uses: the chrome draws with it.
     pub fn font_file(&self, family: &str) -> Option<(Vec<u8>, u32)> {
-        use cosmic_text::fontdb::{Family as F, Query};
+        self.font_file_styled(family, false, false)
+    }
+
+    /// A face of `family`: bold, italic, or the nearest the system has.
+    pub fn font_file_styled(&self, family: &str, bold: bool, italic: bool) -> Option<(Vec<u8>, u32)> {
+        use cosmic_text::fontdb::{Family as F, Query, Style, Weight};
         let db = self.shaper.fonts.db();
         let family = match family {
             "monospace" => F::Monospace,
@@ -404,7 +409,9 @@ impl TextRenderer {
             "serif" => F::Serif,
             f => F::Name(f),
         };
-        let id = db.query(&Query { families: &[family], ..Default::default() })?;
+        let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+        let style = if italic { Style::Italic } else { Style::Normal };
+        let id = db.query(&Query { families: &[family], weight, style, ..Default::default() })?;
         db.with_face_data(id, |data, index| (data.to_vec(), index))
     }
 

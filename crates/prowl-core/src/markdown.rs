@@ -1,0 +1,1013 @@
+//! Markdown preview (spec 3.2, decision 0008): a buffer beside a Markdown buffer showing it
+//! rendered as GitHub does. The source is parsed with pulldown-cmark into a flat list of blocks
+//! (each knowing its list depth and quote) that the UI lays out; keys are the `markdown` layer's.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+
+use image::RgbaImage;
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+use crate::{anim::Smooth, buffer::Buffer, editor::Editor, syntax::Highlighted};
+
+/// Longest side images are decoded to.
+const IMAGE_MAX: u32 = 1600;
+
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alert {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl Alert {
+    pub fn title(self) -> &'static str {
+        match self {
+            Alert::Note => "Note",
+            Alert::Tip => "Tip",
+            Alert::Important => "Important",
+            Alert::Warning => "Warning",
+            Alert::Caution => "Caution",
+        }
+    }
+}
+
+/// Span styles, or-ed.
+pub const STRONG: u8 = 1;
+pub const EMPHASIS: u8 = 2;
+pub const CODE: u8 = 4;
+pub const STRIKE: u8 = 8;
+pub const SUB: u8 = 16;
+pub const SUP: u8 = 32;
+
+/// Link targets that toggle `<details>` N instead of going anywhere (NUL is never in a URL).
+const DETAILS: &str = "\0details:";
+
+#[derive(Clone, Debug)]
+pub struct Span {
+    pub text: String,
+    pub style: u8,
+    /// Index into `Preview::links`.
+    pub link: Option<usize>,
+    /// A picture in a table cell (`text` is its alt text).
+    pub pic: Option<Box<Pic>>,
+}
+
+/// A decoded image, filled by a thread (the UI shows "loading…" until then).
+pub type Image = Arc<OnceLock<Result<RgbaImage, String>>>;
+
+/// A local picture: its decode, alt text, and the width HTML asked for (logical pixels).
+#[derive(Clone, Debug)]
+pub struct Pic {
+    pub image: Image,
+    pub alt: String,
+    pub width: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Marker {
+    /// A bullet at this list depth (0 outermost).
+    Bullet(u8),
+    Number(u64),
+    Task(bool),
+}
+
+pub enum Kind {
+    Heading(u8, Vec<Span>),
+    Text(Vec<Span>),
+    /// A fenced or indented code block, with syntax colors when its language is known.
+    Code(String, Option<Highlighted>),
+    Rule,
+    /// Column alignments (-1 left, 0 center, 1 right, None unset), then rows of cells, the
+    /// first row the header.
+    Table(Vec<Option<i8>>, Vec<Vec<Vec<Span>>>),
+    Image(Pic),
+    /// The first line of a GitHub alert: its icon and title.
+    AlertTitle(Alert),
+    /// A `<details>` element's summary: its index in `Preview::details`, the link that toggles
+    /// it, and its text.
+    Summary(usize, usize, Vec<Span>),
+}
+
+/// A `<details>` element: open in the source or not, flipped by clicks on its summary, the one
+/// it is in, and its opening (0 closed, 1 open) gliding.
+#[derive(Clone, Copy)]
+pub struct Details {
+    pub open: bool,
+    pub flipped: bool,
+    pub parent: Option<usize>,
+    pub anim: Smooth,
+}
+
+pub struct Block {
+    pub kind: Kind,
+    /// Source line it starts at, for following the cursor.
+    pub line: usize,
+    /// List depth and quote depth it sits in, and the alert around it.
+    pub indent: u8,
+    pub quote: u8,
+    pub alert: Option<Alert>,
+    /// The list item it starts.
+    pub marker: Option<Marker>,
+    /// Which outermost list or quote it is in (0: none), so two quotes in a row stay apart.
+    pub group: u32,
+    /// Centered (HTML `align="center"`).
+    pub center: bool,
+    /// The innermost `<details>` it is in, and the anchor a `#…` link finds it by (footnotes).
+    pub details: Option<usize>,
+    pub anchor: Option<String>,
+}
+
+pub struct Preview {
+    /// The Markdown buffer shown; None once it closed (the last rendering stays).
+    pub source: Option<usize>,
+    /// The source's version last parsed.
+    pub version: Option<u64>,
+    pub title: String,
+    pub blocks: Vec<Block>,
+    pub links: Vec<String>,
+    /// Decoded local images by path, kept while the text changes around them.
+    images: HashMap<PathBuf, Image>,
+    /// Scroll from the top (points), content height and the pane's, and a line's height, all
+    /// set by the UI; the commands move the target.
+    pub scroll: Smooth,
+    pub height: f32,
+    pub page: f32,
+    pub line: f32,
+    /// The block last scrolled to for the source's cursor, and the fade in when opened.
+    pub followed: Option<usize>,
+    pub fade: Smooth,
+    /// A block to scroll to (a `#heading` link), taken by the UI.
+    pub goto: Option<usize>,
+    pub details: Vec<Details>,
+    /// Fading out before its pane closes (`markdown.preview` again).
+    pub closing: bool,
+}
+
+impl Preview {
+    fn new(source: usize, name: &str) -> Self {
+        Self { source: Some(source), version: None, title: format!("Preview {name}"), blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false }
+    }
+
+    /// The block holding source line `line`: the last one starting at or before it.
+    pub fn block_at(&self, line: usize) -> Option<usize> {
+        self.blocks.iter().rposition(|b| b.line <= line)
+    }
+
+    /// How far block `i` is shown (0 to 1): the product of the openings of the details it is in.
+    pub fn shown(&self, i: usize) -> f32 {
+        let mut k = 1.0;
+        let mut d = self.blocks[i].details;
+        while let Some(j) = d {
+            k *= self.details[j].anim.value;
+            d = self.details[j].parent;
+        }
+        k
+    }
+
+    fn scroll_by(&mut self, d: f32) {
+        self.scroll.target = (self.scroll.target + d).clamp(0.0, (self.height - self.page).max(0.0));
+    }
+
+    /// Parses `text` (from the file in `dir`), highlighting code with `languages`, decoding new
+    /// local images on threads that call `wake` when done.
+    pub fn parse(&mut self, text: &str, dir: &Path, languages: &mut crate::syntax::Languages, wake: &Option<Arc<dyn Fn() + Send + Sync>>) {
+        let mut images = std::mem::take(&mut self.images);
+        let mut image = |path: PathBuf| -> Image {
+            let new = || {
+                let cell: Image = Arc::new(OnceLock::new());
+                let (out, path, wake) = (cell.clone(), path.clone(), wake.clone());
+                std::thread::spawn(move || {
+                    let _ = out.set(crate::picture::thumbnail(&path, IMAGE_MAX));
+                    if let Some(w) = wake {
+                        w();
+                    }
+                });
+                cell
+            };
+            images.entry(path.clone()).or_insert_with(new).clone()
+        };
+        let (blocks, links, details) = parse(text, dir, languages, &mut image);
+        // Details the reader opened or closed stay so while the text around them changes.
+        let same = details.len() == self.details.len();
+        self.details = details.into_iter().zip(self.details.iter().map(Some).chain(std::iter::repeat(None))).map(|(d, old)| match old.filter(|_| same) {
+            Some(o) => Details { flipped: o.flipped, anim: o.anim, ..d },
+            None => Details { anim: Smooth { value: d.open as u8 as f32, target: d.open as u8 as f32 }, ..d },
+        }).collect();
+        // Images no longer in the text are dropped.
+        let in_cell = |b: &Block| match &b.kind {
+            Kind::Table(_, rows) => rows.iter().flatten().flatten().filter_map(|s| s.pic.as_ref()).map(|p| p.image.clone()).collect(),
+            Kind::Image(p) => vec![p.image.clone()],
+            _ => Vec::new(),
+        };
+        let used: Vec<Image> = blocks.iter().flat_map(in_cell).collect();
+        images.retain(|_, i| used.iter().any(|j| Arc::ptr_eq(i, j)));
+        (self.blocks, self.links, self.images) = (blocks, links, images);
+    }
+}
+
+/// The blocks and link targets of `text`; `image` gives a local picture's decode.
+fn parse(text: &str, dir: &Path, languages: &mut crate::syntax::Languages, image: &mut dyn FnMut(PathBuf) -> Image) -> (Vec<Block>, Vec<String>, Vec<Details>) {
+    let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_of = |byte: usize| line_starts.partition_point(|&s| s <= byte) - 1;
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM | Options::ENABLE_FOOTNOTES;
+
+    let mut p = Parsing::default();
+    for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
+        let line = line_of(range.start);
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph | Tag::Heading { .. } | Tag::CodeBlock(_) | Tag::Table(_) | Tag::Item | Tag::BlockQuote(_) | Tag::List(_) | Tag::HtmlBlock => {
+                    p.flush();
+                    if matches!(tag, Tag::BlockQuote(_) | Tag::List(_)) && p.lists.is_empty() && p.quotes.is_empty() {
+                        p.group += 1;
+                    }
+                    p.line = Some(line);
+                    match tag {
+                        Tag::Heading { level, .. } => p.heading = Some(level as u8),
+                        Tag::CodeBlock(kind) => {
+                            p.code = Some(match kind {
+                                CodeBlockKind::Fenced(info) => info.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("").to_string(),
+                                CodeBlockKind::Indented => String::new(),
+                            });
+                        }
+                        Tag::Table(align) => {
+                            let align = align.iter().map(|a| match a {
+                                pulldown_cmark::Alignment::None => None,
+                                pulldown_cmark::Alignment::Left => Some(-1),
+                                pulldown_cmark::Alignment::Center => Some(0),
+                                pulldown_cmark::Alignment::Right => Some(1),
+                            });
+                            p.table = Some((align.collect(), Vec::new(), Vec::new()));
+                        }
+                        Tag::Item => {
+                            let marker = match p.lists.last_mut() {
+                                Some(Some(n)) => {
+                                    *n += 1;
+                                    Marker::Number(*n - 1)
+                                }
+                                _ => Marker::Bullet(p.lists.len().saturating_sub(1) as u8),
+                            };
+                            p.marker = Some(marker);
+                        }
+                        Tag::BlockQuote(kind) => {
+                            let alert = kind.map(|k| match k {
+                                BlockQuoteKind::Note => Alert::Note,
+                                BlockQuoteKind::Tip => Alert::Tip,
+                                BlockQuoteKind::Important => Alert::Important,
+                                BlockQuoteKind::Warning => Alert::Warning,
+                                BlockQuoteKind::Caution => Alert::Caution,
+                            });
+                            p.quotes.push(alert);
+                            if let Some(a) = alert {
+                                p.push(Kind::AlertTitle(a));
+                            }
+                        }
+                        Tag::List(start) => p.lists.push(start),
+                        _ => {}
+                    }
+                }
+                Tag::FootnoteDefinition(label) => {
+                    // A numbered item of its own, after a rule above the first one (as GitHub).
+                    p.flush();
+                    if !p.noted {
+                        p.noted = true;
+                        p.line = Some(line);
+                        p.push(Kind::Rule);
+                    }
+                    p.group += 1;
+                    p.line = Some(line);
+                    p.marker = Some(Marker::Number(p.note(&label) as u64));
+                    p.anchor = Some(format!("fn-{label}"));
+                    p.lists.push(None);
+                }
+                Tag::Emphasis => p.style |= EMPHASIS,
+                Tag::Strong => p.style |= STRONG,
+                Tag::Strikethrough => p.style |= STRIKE,
+                Tag::Link { dest_url, .. } => {
+                    p.links.push(dest_url.to_string());
+                    p.link = Some(p.links.len() - 1);
+                }
+                Tag::Image { dest_url, .. } => {
+                    let remote = dest_url.contains("://") || dest_url.starts_with("data:");
+                    if remote {
+                        // shortcut: remote images (badges) show their alt text; fetch them if wanted.
+                        p.alt = Some(None);
+                    } else {
+                        p.line.get_or_insert(line);
+                        p.alt = Some(Some((dir.join(dest_url.split('#').next().unwrap_or("")), String::new())));
+                    }
+                }
+                _ => {}
+            },
+            Event::End(end) => match end {
+                TagEnd::Paragraph | TagEnd::Item | TagEnd::HtmlBlock => p.flush(),
+                TagEnd::Heading(_) => {
+                    let spans = std::mem::take(&mut p.spans);
+                    let level = p.heading.take().unwrap_or(1);
+                    p.push(Kind::Heading(level, spans));
+                }
+                TagEnd::CodeBlock => {
+                    let lang = p.code.take().unwrap_or_default();
+                    let code = std::mem::take(&mut p.text);
+                    let code = code.strip_suffix('\n').unwrap_or(&code).to_string();
+                    let hl = languages.for_path(Path::new(&format!("x.{}", extension(&lang)))).and_then(Result::ok).map(|l| {
+                        let lines: Vec<String> = code.lines().map(str::to_string).collect();
+                        crate::syntax::highlight_lines(l, &lines)
+                    });
+                    p.push(Kind::Code(code, hl));
+                }
+                TagEnd::BlockQuote(_) => {
+                    p.flush();
+                    p.quotes.pop();
+                }
+                TagEnd::List(_) => {
+                    p.flush();
+                    p.lists.pop();
+                }
+                TagEnd::TableCell => {
+                    let cell = std::mem::take(&mut p.spans);
+                    if let Some(t) = &mut p.table {
+                        t.2.push(cell);
+                    }
+                }
+                TagEnd::TableHead | TagEnd::TableRow => {
+                    if let Some(t) = &mut p.table {
+                        let row = std::mem::take(&mut t.2);
+                        t.1.push(row);
+                    }
+                }
+                TagEnd::Table => {
+                    if let Some((align, rows, _)) = p.table.take() {
+                        p.push(Kind::Table(align, rows));
+                    }
+                }
+                TagEnd::FootnoteDefinition => {
+                    p.flush();
+                    p.lists.pop();
+                }
+                TagEnd::Emphasis => p.style &= !EMPHASIS,
+                TagEnd::Strong => p.style &= !STRONG,
+                TagEnd::Strikethrough => p.style &= !STRIKE,
+                TagEnd::Link => p.link = None,
+                TagEnd::Image => {
+                    if let Some(Some((path, alt))) = p.alt.take() {
+                        p.pic(Pic { image: image(path), alt, width: None });
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) => {
+                p.line.get_or_insert(line);
+                match &mut p.alt {
+                    Some(Some((_, alt))) => alt.push_str(&t),
+                    _ if p.code.is_some() => p.text.push_str(&t),
+                    _ => p.span(&t, 0),
+                }
+            }
+            Event::Code(t) => {
+                p.line.get_or_insert(line);
+                p.span(&t, CODE);
+            }
+            Event::FootnoteReference(label) => {
+                p.line.get_or_insert(line);
+                let n = p.note(&label);
+                p.links.push(format!("#fn-{label}"));
+                let link = p.link.replace(p.links.len() - 1);
+                p.span(&n.to_string(), SUP);
+                p.link = link;
+            }
+            Event::SoftBreak => p.span(" ", 0),
+            Event::HardBreak => p.span("\n", 0),
+            Event::Html(h) | Event::InlineHtml(h) => p.html(&h, line, dir, image),
+            Event::Rule => {
+                p.flush();
+                p.line = Some(line);
+                p.push(Kind::Rule);
+            }
+            Event::TaskListMarker(done) => {
+                p.marker = Some(Marker::Task(done));
+            }
+            _ => {}
+        }
+    }
+    p.flush();
+    (p.blocks, p.links, p.details)
+}
+
+/// The value of attribute `name` in an HTML tag's inside (`img src="a.png"`).
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    while let Some(i) = rest.find('=') {
+        let key = rest[..i].trim_end().rsplit(char::is_whitespace).next().unwrap_or("");
+        let after = rest[i + 1..].trim_start();
+        let (value, next) = match after.chars().next() {
+            Some(q @ ('"' | '\'')) => after[1..].find(q).map_or((&after[1..], ""), |j| (&after[1..j + 1], &after[j + 2..])),
+            _ => after.find(char::is_whitespace).map_or((after, ""), |j| (&after[..j], &after[j..])),
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+        rest = next;
+    }
+    None
+}
+
+/// HTML entities decoded: the common named ones and numeric ones.
+fn entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.into();
+    }
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|&e| e < 10);
+        let decoded = end.and_then(|e| match &rest[1..e] {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            "middot" => Some('·'),
+            "copy" => Some('©'),
+            "mdash" => Some('—'),
+            "ndash" => Some('–'),
+            n => n.strip_prefix('#').and_then(|n| n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok())).and_then(char::from_u32),
+        });
+        match (decoded, end) {
+            (Some(c), Some(e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A fence's language as a file extension Prowl knows (`rust` → `rs`).
+fn extension(lang: &str) -> &str {
+    match lang.to_ascii_lowercase().as_str() {
+        "rust" => "rs",
+        "c++" | "cpp" => "cpp",
+        "javascript" | "js" => "js",
+        _ => lang,
+    }
+}
+
+type Row = Vec<Vec<Span>>;
+
+#[derive(Default)]
+struct Parsing {
+    blocks: Vec<Block>,
+    links: Vec<String>,
+    spans: Vec<Span>,
+    style: u8,
+    link: Option<usize>,
+    /// Text of the code block being read, and its language.
+    text: String,
+    code: Option<String>,
+    heading: Option<u8>,
+    /// Open lists (the next number of a numbered one), quotes (with their alert), the marker
+    /// the next block takes, the line the next block starts at.
+    lists: Vec<Option<u64>>,
+    quotes: Vec<Option<Alert>>,
+    marker: Option<Marker>,
+    line: Option<usize>,
+    group: u32,
+    /// Alignments, rows and the row being read.
+    table: Option<(Vec<Option<i8>>, Vec<Row>, Row)>,
+    /// Inside an image: a local one's path and alt text, or None for a remote one (its alt
+    /// text then shows as text).
+    alt: Option<Option<(PathBuf, String)>>,
+    /// Open HTML elements that center what is in them (`align="center"`), and the others.
+    center: Vec<bool>,
+    /// All `<details>` so far, the open ones (innermost last), and the summary being read.
+    details: Vec<Details>,
+    inside: Vec<usize>,
+    summary: bool,
+    /// Footnote labels numbered by first use, a rule put before the first definition, and the
+    /// anchor the next block takes.
+    notes: Vec<String>,
+    noted: bool,
+    anchor: Option<String>,
+}
+
+impl Parsing {
+    /// Footnote `label`'s number (from 1), numbering it when new.
+    fn note(&mut self, label: &str) -> usize {
+        match self.notes.iter().position(|l| l == label) {
+            Some(i) => i + 1,
+            None => {
+                self.notes.push(label.into());
+                self.notes.len()
+            }
+        }
+    }
+
+    fn span(&mut self, text: &str, style: u8) {
+        let style = self.style | style;
+        match self.spans.last_mut() {
+            Some(s) if s.style == style && s.link == self.link && s.pic.is_none() => s.text.push_str(text),
+            _ => self.spans.push(Span { text: text.into(), style, link: self.link, pic: None }),
+        }
+    }
+
+    /// A local picture: a block of its own, or in a table its cell's content.
+    fn pic(&mut self, pic: Pic) {
+        if self.table.is_some() {
+            self.spans.push(Span { text: pic.alt.clone(), style: self.style, link: self.link, pic: Some(Box::new(pic)) });
+        } else {
+            let line = self.line;
+            self.flush();
+            self.line = line;
+            self.push(Kind::Image(pic));
+        }
+    }
+
+    /// HTML as GitHub renders it: headings, paragraphs and divs (centered with
+    /// `align="center"`), bold, italic, strikethrough, code, links, line breaks and pictures.
+    /// Comments and other tags are hidden, their text kept.
+    fn html(&mut self, html: &str, line: usize, dir: &Path, image: &mut dyn FnMut(PathBuf) -> Image) {
+        let mut rest = html;
+        while !rest.is_empty() {
+            if let Some(r) = rest.strip_prefix("<!--") {
+                rest = r.find("-->").map_or("", |i| &r[i + 3..]);
+            } else if rest.starts_with('<')
+                && let Some(end) = rest.find('>')
+            {
+                self.tag(&rest[1..end], line, dir, image);
+                rest = &rest[end + 1..];
+            } else {
+                let n = rest[1..].find('<').map_or(rest.len(), |i| i + 1);
+                self.html_text(&rest[..n], line);
+                rest = &rest[n..];
+            }
+        }
+    }
+
+    /// Text between tags: whitespace runs as one space, none at a line's start, entities decoded.
+    fn html_text(&mut self, text: &str, line: usize) {
+        let mut t = String::new();
+        for (i, word) in text.split_whitespace().enumerate() {
+            if i > 0 {
+                t.push(' ');
+            }
+            t.push_str(word);
+        }
+        if text.starts_with(char::is_whitespace) && !self.spans.last().is_none_or(|s| s.text.ends_with(['\n', ' '])) {
+            t.insert(0, ' ');
+        }
+        if text.ends_with(char::is_whitespace) && !t.is_empty() {
+            t.push(' ');
+        }
+        if !t.is_empty() {
+            self.line.get_or_insert(line);
+            self.span(&entities(&t), 0);
+        }
+    }
+
+    fn tag(&mut self, tag: &str, line: usize, dir: &Path, image: &mut dyn FnMut(PathBuf) -> Image) {
+        let (close, tag) = tag.strip_prefix('/').map_or((false, tag), |t| (true, t));
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+        let style = match name.as_str() {
+            "b" | "strong" => STRONG,
+            "i" | "em" => EMPHASIS,
+            "s" | "del" | "strike" => STRIKE,
+            "code" | "kbd" | "tt" => CODE,
+            "sub" => SUB,
+            "sup" => SUP,
+            _ => 0,
+        };
+        if style != 0 {
+            if close { self.style &= !style } else { self.style |= style }
+            return;
+        }
+        match (name.as_str(), close) {
+            ("br", _) => self.span("\n", 0),
+            ("a", false) => {
+                if let Some(href) = attr(tag, "href") {
+                    self.links.push(entities(href));
+                    self.link = Some(self.links.len() - 1);
+                }
+            }
+            ("a", true) => self.link = None,
+            ("img", _) => {
+                let (src, alt) = (attr(tag, "src").unwrap_or(""), entities(attr(tag, "alt").unwrap_or("")));
+                if src.contains("://") || src.starts_with("data:") {
+                    self.span(&alt, 0);
+                } else if !src.is_empty() {
+                    self.line.get_or_insert(line);
+                    let width = attr(tag, "width").and_then(|w| w.trim_end_matches("px").parse().ok());
+                    self.pic(Pic { image: image(dir.join(src)), alt, width });
+                }
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div", false) => {
+                self.flush();
+                self.line = Some(line);
+                self.center.push(attr(tag, "align").is_some_and(|a| a.eq_ignore_ascii_case("center")));
+                if let Some(level) = name.strip_prefix('h') {
+                    self.heading = level.parse().ok();
+                }
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
+                let spans = std::mem::take(&mut self.spans);
+                let level = self.heading.take().unwrap_or(1);
+                self.push(Kind::Heading(level, spans));
+                self.center.pop();
+            }
+            ("p" | "div", true) => {
+                self.flush();
+                self.center.pop();
+            }
+            // GitHub shows a closed `<details>` as its summary alone; a click opens it.
+            ("details", false) => {
+                self.flush();
+                let open = attr(tag, "open").is_some() || tag.split_whitespace().any(|w| w.eq_ignore_ascii_case("open"));
+                self.details.push(Details { open, flipped: false, parent: self.inside.last().copied(), anim: Smooth::default() });
+                self.inside.push(self.details.len() - 1);
+            }
+            ("details", true) => {
+                self.flush();
+                self.inside.pop();
+            }
+            ("summary", false) => {
+                self.flush();
+                self.line = Some(line);
+                self.summary = true;
+            }
+            ("summary", true) if self.summary => {
+                self.summary = false;
+                let spans = std::mem::take(&mut self.spans);
+                if let Some(&d) = self.inside.last() {
+                    self.links.push(format!("{DETAILS}{d}"));
+                    let link = self.links.len() - 1;
+                    self.push(Kind::Summary(d, link, spans));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The paragraph read so far becomes a block (without trailing spaces and line breaks).
+    fn flush(&mut self) {
+        if self.table.is_some() || self.heading.is_some() || self.summary {
+            return;
+        }
+        while let Some(s) = self.spans.last_mut() {
+            let t = s.text.trim_end();
+            if !t.is_empty() {
+                s.text.truncate(t.len());
+                break;
+            }
+            self.spans.pop();
+        }
+        if !self.spans.is_empty() {
+            let spans = std::mem::take(&mut self.spans);
+            self.push(Kind::Text(spans));
+        }
+    }
+
+    fn push(&mut self, kind: Kind) {
+        let line = self.line.take().unwrap_or_else(|| self.blocks.last().map_or(0, |b| b.line));
+        let alert = self.quotes.iter().flatten().next().copied();
+        let group = if self.lists.is_empty() && self.quotes.is_empty() { 0 } else { self.group };
+        // A summary sits outside its own details.
+        let details = if matches!(kind, Kind::Summary(..)) { self.inside.iter().rev().nth(1) } else { self.inside.last() }.copied();
+        let block = Block { kind, line, indent: self.lists.len() as u8, quote: self.quotes.len() as u8, alert, marker: self.marker.take(), group, center: self.center.iter().any(|c| *c), details, anchor: self.anchor.take() };
+        self.blocks.push(block);
+    }
+}
+
+impl Editor {
+    /// `markdown.preview`: opens a preview of this Markdown buffer to its right, or closes the
+    /// one open (from the preview or its source).
+    fn toggle_preview(&mut self) {
+        let bi = self.view().buf;
+        let open = if self.buffers[bi].md.is_some() { Some(bi) } else { self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.source == Some(bi))) };
+        if let Some(p) = open {
+            let pv = self.buffers[p].md.as_deref_mut().expect("checked");
+            if pv.fade.value == 0.0 {
+                return self.close_preview(p); // never drawn: nothing to fade
+            }
+            pv.closing = !pv.closing; // again while it fades out: it stays
+            return;
+        }
+        if !self.buf().path.as_deref().is_some_and(is_markdown) {
+            self.message = "not a Markdown file".into();
+            return;
+        }
+        let mut b = Buffer::new("", None);
+        b.md = Some(Box::new(Preview::new(bi, &self.buf().name())));
+        self.buffers.push(b);
+        let (pi, from) = (self.buffers.len() - 1, self.focus);
+        self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
+        self.show_buffer(pi);
+        self.views[self.focus].tabs = vec![pi];
+        self.focus = from;
+        self.message.clear();
+        self.refresh_previews();
+    }
+
+    /// Closes the preview buffer `p` and the panes showing it (the last pane stays).
+    fn close_preview(&mut self, p: usize) {
+        self.close_panes(p);
+        self.remove_buffer(p);
+        self.message.clear();
+    }
+
+    /// Reparses previews whose source changed; true when one did. Run after a frame is shown.
+    pub fn refresh_previews(&mut self) -> bool {
+        let mut changed = false;
+        // A preview that faded out closes with its pane.
+        if let Some(p) = self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.closing && p.fade.value == 0.0)) {
+            self.close_preview(p);
+            changed = true;
+        }
+        for i in 0..self.buffers.len() {
+            let Some(src) = self.buffers[i].md.as_ref().and_then(|p| p.source) else { continue };
+            let s = &self.buffers[src];
+            if self.buffers[i].md.as_ref().is_some_and(|p| p.version == Some(s.version)) {
+                continue;
+            }
+            // shortcut: the whole file is reparsed (code highlighted again) on every change; parse only the edited blocks if long documents lag.
+            let (text, version) = (s.rope.to_string(), s.version);
+            let dir = s.path.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf();
+            let mut p = self.buffers[i].md.take().expect("checked");
+            p.parse(&text, &dir, &mut self.languages, &self.lsp.wake);
+            p.version = Some(version);
+            self.buffers[i].md = Some(p);
+            changed = true;
+        }
+        changed
+    }
+
+    /// `markdown.toggle_details`: opens or closes the `<details>` at the source's cursor (the
+    /// summary's, else the innermost one the cursor is in), from the source or its preview.
+    fn toggle_details(&mut self) {
+        let bi = self.view().buf;
+        let (src, pv) = match self.buffers[bi].md.as_deref() {
+            Some(p) => (p.source, Some(bi)),
+            None => (Some(bi), self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.source == Some(bi)))),
+        };
+        let (Some(src), Some(pv)) = (src, pv) else {
+            self.message = "no Markdown preview open".into();
+            return;
+        };
+        let view = if self.view().buf == src { Some(self.view()) } else { self.views.iter().find(|v| v.buf == src) };
+        let Some(head) = view.map(|v| v.sel.head) else { return };
+        let line = self.buffers[src].rope.char_to_line(head);
+        let p = self.buffers[pv].md.as_deref_mut().expect("checked");
+        let d = p.block_at(line).and_then(|i| match p.blocks[i].kind {
+            Kind::Summary(d, ..) => Some(d),
+            _ => p.blocks[i].details,
+        });
+        match d.and_then(|d| p.details.get_mut(d)) {
+            Some(d) => d.flipped = !d.flipped,
+            None => self.message = "not in a <details>".into(),
+        }
+    }
+
+    fn preview(&mut self) -> Option<&mut Preview> {
+        let bi = self.view().buf;
+        self.buffers[bi].md.as_deref_mut()
+    }
+
+    /// Opens link `i` of preview buffer `buf`: a web address in the browser, `#heading` in the
+    /// preview, a file in Prowl (in the source's pane).
+    pub fn open_link(&mut self, buf: usize, i: usize) {
+        let Some(p) = self.buffers[buf].md.as_deref() else { return };
+        let Some(url) = p.links.get(i).cloned() else { return };
+        if url.contains("://") || url.starts_with("mailto:") {
+            match std::process::Command::new("xdg-open").arg(&url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                Ok(_) => self.message = format!("opening {url}"),
+                Err(e) => self.message = format!("xdg-open: {e}"),
+            }
+            return;
+        }
+        if let Some(d) = url.strip_prefix(DETAILS).and_then(|d| d.parse::<usize>().ok()) {
+            if let Some(d) = self.buffers[buf].md.as_deref_mut().and_then(|p| p.details.get_mut(d)) {
+                d.flipped = !d.flipped;
+            }
+            return;
+        }
+        let (file, anchor) = url.split_once('#').unwrap_or((&url, ""));
+        if file.is_empty() {
+            // GitHub's heading ids: lowercase, spaces to dashes, punctuation dropped.
+            let slug = |spans: &[Span]| {
+                let t: String = spans.iter().map(|s| s.text.as_str()).collect();
+                t.trim().to_lowercase().chars().filter_map(|c| if c == ' ' { Some('-') } else { (c.is_alphanumeric() || c == '-' || c == '_').then_some(c) }).collect::<String>()
+            };
+            match p.blocks.iter().position(|b| b.anchor.as_deref() == Some(anchor) || matches!(&b.kind, Kind::Heading(_, s) if slug(s) == anchor)) {
+                Some(b) => self.buffers[buf].md.as_deref_mut().expect("checked").goto = Some(b),
+                None => self.message = format!("no heading #{anchor}"),
+            }
+            return;
+        }
+        let dir = p.source.and_then(|s| self.buffers[s].path.as_deref()?.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let path = dir.join(file);
+        if let Some(src) = p.source
+            && let Some(vi) = self.views.iter().position(|v| v.buf == src)
+        {
+            self.focus = vi;
+        }
+        self.open_path(&path.to_string_lossy());
+    }
+}
+
+pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
+    let cmds: &[(&'static str, crate::editor::Command)] = &[
+        ("markdown.preview", Editor::toggle_preview),
+        ("markdown.toggle_details", Editor::toggle_details),
+        ("markdown.scroll_down", |e| e.preview().into_iter().for_each(|p| p.scroll_by(3.0 * p.line))),
+        ("markdown.scroll_up", |e| e.preview().into_iter().for_each(|p| p.scroll_by(-3.0 * p.line))),
+        ("markdown.half_page_down", |e| e.preview().into_iter().for_each(|p| p.scroll_by(p.page / 2.0))),
+        ("markdown.half_page_up", |e| e.preview().into_iter().for_each(|p| p.scroll_by(-p.page / 2.0))),
+        ("markdown.page_down", |e| e.preview().into_iter().for_each(|p| p.scroll_by(p.page))),
+        ("markdown.page_up", |e| e.preview().into_iter().for_each(|p| p.scroll_by(-p.page))),
+        ("markdown.top", |e| e.preview().into_iter().for_each(|p| p.scroll.target = 0.0)),
+        ("markdown.bottom", |e| e.preview().into_iter().for_each(|p| p.scroll.target = (p.height - p.page).max(0.0))),
+    ];
+    m.extend(cmds.iter().copied());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_github_markdown() {
+        let text = "# Title\n\nSome **bold** and [a link](https://x.y) ![badge](https://b/c.svg).\n\n> [!WARNING]\n> Careful.\n\n- one\n  - [x] done\n1. first\n2. second\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n![pic](img/p.png)\n\n---\n";
+        let mut images = Vec::new();
+        let (blocks, links, _) = parse(text, Path::new("/doc"), &mut Default::default(), &mut |p| {
+            images.push(p);
+            Arc::new(OnceLock::new())
+        });
+        let kinds: Vec<String> = blocks
+            .iter()
+            .map(|b| {
+                let k = match &b.kind {
+                    Kind::Heading(l, s) => format!("h{l} {}", s[0].text),
+                    Kind::Text(s) => s.iter().map(|s| format!("{}:{}", s.style, s.text)).collect::<Vec<_>>().join("|"),
+                    Kind::Code(c, _) => format!("code {c}"),
+                    Kind::Rule => "rule".into(),
+                    Kind::Table(a, rows) => format!("table {a:?} {}x{}", rows.len(), rows[0].len()),
+                    Kind::Image(p) => format!("image {} {:?}", p.alt, p.width),
+                    Kind::AlertTitle(a) => format!("alert {}", a.title()),
+                    Kind::Summary(..) => "summary".into(),
+                };
+                format!("{} {}{} {:?} {:?}", b.line, b.indent, b.quote, b.marker, b.alert).to_string() + " " + &k
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "0 00 None None h1 Title",
+                "2 00 None None 0:Some |1:bold|0: and |0:a link|0: badge.",
+                "4 01 None Some(Warning) alert Warning",
+                "5 01 None Some(Warning) 0:Careful.",
+                "7 10 Some(Bullet(0)) None 0:one",
+                "8 20 Some(Task(true)) None 0:done",
+                "9 10 Some(Number(1)) None 0:first",
+                "10 10 Some(Number(2)) None 0:second",
+                "12 00 None None code fn main() {}",
+                "16 00 None None table [Some(-1), Some(1)] 2x2",
+                "20 00 None None image pic None",
+                "22 00 None None rule",
+            ]
+        );
+        assert_eq!(links, ["https://x.y"]);
+        assert_eq!(images, [PathBuf::from("/doc/img/p.png")]);
+    }
+
+    #[test]
+    fn renders_github_html() {
+        let text = "<h1 align=\"center\">R U P</h1>\n\n<p align=\"center\">\n  <b>Bold &amp; red.</b><br>\n  plain <a href=\"https://x.y\">link</a>\n</p>\n<!-- hidden -->\n\n<p align=\"center\">\n  <img src=\"a.webp\" alt=\"Title\" width=\"760\">\n</p>\n\n| A |\n| - |\n| <img src='b.png' alt=\"B\" width=420> |\n";
+        let mut images = Vec::new();
+        let (blocks, links, _) = parse(text, Path::new("/d"), &mut Default::default(), &mut |p| {
+            images.push(p);
+            Arc::new(OnceLock::new())
+        });
+        let text_of = |s: &[Span]| s.iter().map(|s| format!("{}:{}", s.style, s.text)).collect::<Vec<_>>().join("|");
+        match &blocks[0].kind {
+            Kind::Heading(1, s) => assert_eq!((text_of(s).as_str(), blocks[0].center), ("0:R U P", true)),
+            _ => panic!("not a heading"),
+        }
+        match &blocks[1].kind {
+            Kind::Text(s) => assert_eq!((text_of(s).as_str(), blocks[1].line, s[2].link), ("1:Bold & red.|0:\nplain |0:link", 2, Some(0))),
+            _ => panic!("not text"),
+        }
+        match &blocks[2].kind {
+            Kind::Image(p) => assert_eq!((p.alt.as_str(), p.width, blocks[2].center), ("Title", Some(760.0), true)),
+            _ => panic!("not an image"),
+        }
+        match &blocks[3].kind {
+            Kind::Table(_, rows) => assert_eq!(rows[1][0][0].pic.as_ref().map(|p| (p.alt.as_str(), p.width)), Some(("B", Some(420.0)))),
+            _ => panic!("not a table"),
+        }
+        assert_eq!((blocks.len(), links.as_slice()), (4, &["https://x.y".to_string()][..]));
+        assert_eq!(images, [PathBuf::from("/d/a.webp"), PathBuf::from("/d/b.png")]);
+        assert_eq!(entities("a &lt;b&gt; &#65;&#x42; & c"), "a <b> AB & c");
+    }
+
+    #[test]
+    fn reads_details_sub_sup_and_footnotes() {
+        let text = "<details>\n<summary>More <b>info</b></summary>\n\nHidden.\n\n<details open><summary>Inner</summary>\n\nDeep.\n\n</details>\n</details>\n\nH<sub>2</sub>O x<sup>2</sup> note[^a].\n\n<div align=\"center\">\n\n| a |\n| - |\n| 1 |\n\n</div>\n\n[^a]: The note.\n";
+        let (blocks, links, details) = parse(text, Path::new("/d"), &mut Default::default(), &mut |_| Arc::new(OnceLock::new()));
+        let show: Vec<String> = blocks
+            .iter()
+            .map(|b| {
+                let spans = |s: &[Span]| s.iter().map(|s| format!("{}:{}", s.style, s.text)).collect::<Vec<_>>().join("|");
+                let k = match &b.kind {
+                    Kind::Summary(d, l, s) => format!("summary {d} {} {}", links[*l].replace('\0', "NUL"), spans(s)),
+                    Kind::Text(s) => spans(s),
+                    Kind::Table(..) => format!("table centered {}", b.center),
+                    Kind::Rule => "rule".into(),
+                    _ => "other".into(),
+                };
+                format!("{:?} {:?} {:?} {k}", b.details, b.marker, b.anchor)
+            })
+            .collect();
+        assert_eq!(
+            show,
+            [
+                "None None None summary 0 NULdetails:0 0:More |1:info",
+                "Some(0) None None 0:Hidden.",
+                "Some(0) None None summary 1 NULdetails:1 0:Inner",
+                "Some(1) None None 0:Deep.",
+                "None None None 0:H|16:2|0:O x|32:2|0: note|32:1|0:.",
+                "None None None table centered true",
+                "None None None rule",
+                "None Some(Number(1)) Some(\"fn-a\") 0:The note.",
+            ]
+        );
+        assert_eq!(details.iter().map(|d| (d.open, d.parent)).collect::<Vec<_>>(), [(false, None), (true, Some(0))]);
+        assert_eq!(links[2], "#fn-a");
+    }
+
+    #[test]
+    fn preview_toggles_beside_its_source() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(vec![Buffer::new("# Hi\n\n[x](#two-words-ok)\n\n## Two words, OK\n", Some(PathBuf::from("/nonexistent/a.md")))], Box::new(NoClip));
+        let toggle = e.registry.get("markdown.preview").unwrap();
+        e.run(toggle);
+        assert_eq!((e.views.len(), e.focus, e.views[1].buf, e.views[1].tabs.as_slice()), (2, 0, 1, &[1][..]), "opens to the right, focus stays");
+        let p = e.buffers[1].md.as_deref().unwrap();
+        assert_eq!((p.source, p.blocks.len(), e.buffers[1].name().as_str()), (Some(0), 3, "Preview a.md"));
+        e.open_link(1, 0);
+        e.run(e.registry.get("markdown.toggle_details").unwrap());
+        assert_eq!(e.message, "not in a <details>");
+        assert_eq!(e.buffers[1].md.as_ref().unwrap().goto, Some(2), "a #heading link scrolls to its heading");
+        e.buffers[1].md.as_mut().unwrap().fade.value = 1.0; // drawn
+        e.run(toggle);
+        assert!(e.buffers[1].md.as_ref().unwrap().closing && e.views.len() == 2, "fades out first");
+        e.buffers[1].md.as_mut().unwrap().fade.value = 0.0;
+        assert!(e.refresh_previews());
+        assert_eq!((e.views.len(), e.buffers.len(), e.focus), (1, 1, 0), "closes from the source once faded");
+        e.buffers[0].path = Some(PathBuf::from("a.rs"));
+        e.run(toggle);
+        assert_eq!((e.views.len(), e.message.as_str()), (1, "not a Markdown file"));
+    }
+
+    #[test]
+    fn toggles_details_at_the_cursor() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let text = "<details>\n<summary>More</summary>\n\nHidden.\n\n</details>\n";
+        let mut e = Editor::new(vec![Buffer::new(text, Some(PathBuf::from("/nonexistent/a.md")))], Box::new(NoClip));
+        e.run(e.registry.get("markdown.preview").unwrap());
+        e.views[0].sel = crate::buffer::Sel::at(text.find("Hidden").unwrap());
+        e.run(e.registry.get("markdown.toggle_details").unwrap());
+        assert!(e.buffers[1].md.as_ref().unwrap().details[0].flipped, "from the source, inside");
+        e.focus = 1;
+        e.run(e.registry.get("markdown.toggle_details").unwrap());
+        assert!(!e.buffers[1].md.as_ref().unwrap().details[0].flipped, "from the preview, again");
+    }
+}

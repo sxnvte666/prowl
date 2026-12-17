@@ -88,6 +88,8 @@ pub struct Buffer {
     pub picture: Option<Box<crate::picture::Picture>>,
     /// A terminal buffer's shell (terminal.rs); its text stays empty and it is never saved.
     pub term: Option<Box<crate::terminal::Terminal>>,
+    /// A Markdown preview buffer's rendering (markdown.rs); its text stays empty and it is never saved.
+    pub md: Option<Box<crate::markdown::Preview>>,
     nodes: Vec<Node>,
     current: usize,
     saved: usize,
@@ -96,7 +98,7 @@ pub struct Buffer {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -121,8 +123,8 @@ impl Buffer {
 
     /// Writes to a temp file next to the target and renames it over, so a failed save never truncates the file.
     pub fn save(&mut self) -> io::Result<()> {
-        if self.picture.is_some() || self.term.is_some() {
-            return Err(io::Error::other("an image or terminal is not saved")); // its text is empty: it would wipe the file
+        if self.special() {
+            return Err(io::Error::other("an image, terminal or preview is not saved")); // its text is empty: it would wipe the file
         }
         let path = self.path.clone().ok_or_else(|| io::Error::other("buffer has no file"))?;
         let target = fs::canonicalize(&path).unwrap_or(path); // write through symlinks, not over them
@@ -159,9 +161,17 @@ impl Buffer {
         self.current != self.saved
     }
 
+    /// An image, terminal, preview, build or git buffer: no text of its own, no modes, never saved.
+    pub fn special(&self) -> bool {
+        self.picture.is_some() || self.term.is_some() || self.md.is_some()
+    }
+
     pub fn name(&self) -> String {
         if self.term.is_some() {
             return "terminal".into(); // the shell's title is in the status line
+        }
+        if let Some(p) = &self.md {
+            return p.title.clone();
         }
         self.path.as_ref().and_then(|p| p.file_name()).map_or("[scratch]".into(), |n| n.to_string_lossy().into_owned())
     }

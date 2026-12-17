@@ -124,6 +124,13 @@ Terminal: `terminal.black` … `terminal.white` and `terminal.bright_black` … 
 `terminal.bg`, `terminal.cursor`. A program's own RGB colors and the 256-color palette beyond the 16
 come from the program; `terminal.min_contrast` (default 3, a WCAG ratio; 1 turns it off) pushes text
 that close to its background toward readable, so a prompt colored for dark terminals reads in a light theme.
+Markdown preview: `markdown.bg`, `markdown.text`, `markdown.heading`, `markdown.muted` (quote text),
+`markdown.link`, `markdown.code` and `markdown.code_bg` (inline code and code blocks), `markdown.border`
+(rules, heading underlines, table lines), `markdown.quote` (quote bars), `markdown.check` (done tasks),
+`markdown.table_header`, alerts `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning`,
+`markdown.caution`; sizes `markdown.font_size`, `markdown.h1` … `markdown.h6`, `markdown.max_width` (the text column).
+
+Build buffer: `build.bg`, `build.panel`, `build.border`, `build.key_bg` (key caps, option values),
 
 ## Measuring latency (Hyprland)
 

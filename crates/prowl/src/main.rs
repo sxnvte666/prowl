@@ -236,14 +236,17 @@ struct State {
     config: wgpu::SurfaceConfiguration,
     window: Arc<Window>,
     /// The (code, UI) font families the chrome was given.
-    fonts: (String, String, String),
+    fonts: (String, String, String, String),
 }
 
 /// Gives the chrome the theme's fonts when they changed.
 fn apply_fonts(st: &mut State, theme: &Theme) {
-    let families = (theme.font_family.clone(), theme.ui_font_family.clone(), theme.icon_font.clone());
+    let families = (theme.font_family.clone(), theme.ui_font_family.clone(), theme.icon_font.clone(), theme.emoji_font.clone());
     if st.fonts != families {
-        st.status.set_fonts(st.renderer.font_file(&families.0), st.renderer.font_file(&families.1), st.renderer.font_file_like(&families.2));
+        let r = &st.renderer;
+        // Bold and italic of the chrome's font, else of the code font, which the chrome falls back to.
+        let face = |bold, italic| r.font_file_styled(&families.1, bold, italic).or_else(|| r.font_file_styled(&families.0, bold, italic));
+        st.status.set_fonts(r.font_file(&families.0), r.font_file(&families.1), r.font_file_like(&families.2), face(true, false), face(false, true), r.font_file_like(&families.3));
         st.fonts = families;
     }
 }
@@ -287,6 +290,10 @@ struct App {
     resize_cursor: bool,
     /// The tab under the pointer (view, buffer).
     hover_tab: Option<(usize, usize)>,
+    /// The pointer is on a link in a Markdown preview (the pointer becomes a hand).
+    on_md_link: bool,
+    /// Each Markdown preview pane this frame: its buffer, rect and its source's cursor line.
+    preview_panes: Vec<(usize, [f32; 4], Option<usize>)>,
     position: String,
     last_frame: Instant,
     was_animating: bool,
@@ -864,6 +871,16 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a preview scrolls it (its line and scroll are in points).
+                    if let Some(p) = st.editor.buffers[bi].md.as_deref_mut() {
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                            MouseScrollDelta::PixelDelta(d) => d.y as f32 / (p.line * st.window.scale_factor() as f32).max(1.0),
+                        };
+                        p.scroll.target = (p.scroll.target - lines * p.line).clamp(0.0, (p.height - p.page).max(0.0));
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over a terminal scrolls its scrollback (or sends arrows to less, vim).
                     if let Some(t) = &st.editor.buffers[bi].term {
                         // shortcut: a touchpad's small pixel deltas round to no line; sum them if touchpad scrolling feels dead.
@@ -929,6 +946,8 @@ impl ApplicationHandler<Wake> for App {
                     self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty())));
                 }
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
+                // Each preview in its first pane, with the line of its source's cursor (the focused view's, else the first one showing it).
+                self.preview_panes.clear();
 
                 st.editor.prepare_overlays();
                 let (line, col) = line_col(&st.editor.buf().rope, st.editor.view().sel.head);
@@ -937,6 +956,9 @@ impl ApplicationHandler<Wake> for App {
                 match &st.editor.buf().picture {
                     Some(p) => p.describe(&mut self.position),
                     None if let Some(t) = &st.editor.buf().term => self.position.push_str(&t.title()),
+                    None if let Some(p) = &st.editor.buf().md => {
+                        let _ = write!(self.position, "{:.0}%", 100.0 * p.scroll.target / (p.height - p.page).max(1.0));
+                    }
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
@@ -955,9 +977,24 @@ impl ApplicationHandler<Wake> for App {
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
                 let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
-                let e = &st.editor;
-                let overlays = Overlays { palette: e.palette.as_ref(), closing: e.closing.as_ref(), files: e.files.as_ref(), files_closing: e.files_closing.as_ref(), menu: e.menu.as_ref(), menu_closing: e.menu_closing.as_ref() };
-                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, dt);
+                let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
+                let panes = &self.preview_panes;
+                let mut previews: Vec<prowl_ui::PreviewPane> = st
+                    .editor
+                    .buffers
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(bi, b)| {
+                        let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
+                        let kind = match b.md.as_deref_mut() {
+                            Some(p) => prowl_ui::PaneKind::Preview(p),
+                            _ => return None,
+                        };
+                        Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor })
+                    })
+                    .collect();
+                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, &mut previews, dt);
+                drop(previews);
                 if st.editor.palette.is_some() || !st.status.palette_visible() {
                     st.editor.closing = None; // faded out, or another palette took its place
                 }
@@ -978,11 +1015,12 @@ impl ApplicationHandler<Wake> for App {
                 self.was_animating = animating;
                 let reparsed = st.editor.parse_syntax(); // after present: off the key-to-screen path
                 let synced = st.editor.sync_lsp();
-                if st.editor.lsp.link.is_some() != self.hand {
+                let previewed = st.editor.refresh_previews();
+                if (st.editor.lsp.link.is_some() || self.on_md_link) != self.hand {
                     self.hand = !self.hand;
                     st.window.set_cursor(if self.hand { CursorIcon::Pointer } else { CursorIcon::Default });
                 }
-                if animating || reparsed || synced || fading {
+                if animating || reparsed || synced || fading || previewed {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
@@ -1039,6 +1077,8 @@ fn main() {
         resizing: None,
         resize_cursor: false,
         hover_tab: None,
+        on_md_link: false,
+        preview_panes: Vec::new(),
         position: String::new(),
         last_frame: Instant::now(),
         was_animating: false,

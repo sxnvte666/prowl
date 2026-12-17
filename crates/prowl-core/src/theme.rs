@@ -66,6 +66,22 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("diagnostic.warn_bg", "surface"),
     ("diagnostic.info_bg", "surface"),
     ("diagnostic.hint_bg", "surface"),
+    ("markdown.bg", "bg"),
+    ("markdown.text", "text"),
+    ("markdown.heading", "markdown.text"),
+    ("markdown.muted", "text_muted"),
+    ("markdown.link", "info"),
+    ("markdown.code", "markdown.text"),
+    ("markdown.code_bg", "surface"),
+    ("markdown.border", "line"),
+    ("markdown.quote", "line"),
+    ("markdown.check", "accent"),
+    ("markdown.table_header", "surface"),
+    ("markdown.note", "info"),
+    ("markdown.tip", "ok"),
+    ("markdown.important", "accent"),
+    ("markdown.warning", "warn"),
+    ("markdown.caution", "error"),
     ("terminal.bg", "bg"),
     ("terminal.fg", "text"),
     ("terminal.cursor", "cursor"),
@@ -178,6 +194,25 @@ pub struct Theme {
     /// Text whose contrast with its background is under this (WCAG ratio; 1 is off) is pushed
     /// toward readable, for programs that bring their own colors.
     pub terminal_min_contrast: f32,
+    /// Markdown preview: background, body text, headings, quotes' text, links, inline code and
+    /// code blocks' background, rules and table lines, quote bars, task checkboxes, table header.
+    pub md_bg: Rgb,
+    pub md_text: Rgb,
+    pub md_heading: Rgb,
+    pub md_muted: Rgb,
+    pub md_link: Rgb,
+    pub md_code: Rgb,
+    pub md_code_bg: Rgb,
+    pub md_border: Rgb,
+    pub md_quote: Rgb,
+    pub md_check: Rgb,
+    pub md_table_header: Rgb,
+    /// GitHub alerts' colors: note, tip, important, warning, caution.
+    pub md_alert: [Rgb; 5],
+    /// Body text size, h1 to h6 sizes, and the widest the text column gets (logical pixels).
+    pub md_font_size: f32,
+    pub md_headings: [f32; 6],
+    pub md_max_width: f32,
     /// Drawn after a closed fold's first line, before its last line when that is short (`{…}`).
     pub fold_ellipsis: String,
     pub cursor_normal: CursorShape,
@@ -189,6 +224,8 @@ pub struct Theme {
     /// Part of the name of the font with the file icons (a Nerd Font): the first installed
     /// family containing it backs the chrome's fonts up.
     pub icon_font: String,
+    /// Part of the name of the color emoji font the chrome falls back to last.
+    pub emoji_font: String,
     /// Logical pixels.
     pub font_size: f32,
     pub line_height: f32,
@@ -319,6 +356,21 @@ impl Theme {
                 }
                 c
             },
+            md_bg: color(t, "markdown.bg")?,
+            md_text: color(t, "markdown.text")?,
+            md_heading: color(t, "markdown.heading")?,
+            md_muted: color(t, "markdown.muted")?,
+            md_link: color(t, "markdown.link")?,
+            md_code: color(t, "markdown.code")?,
+            md_code_bg: color(t, "markdown.code_bg")?,
+            md_border: color(t, "markdown.border")?,
+            md_quote: color(t, "markdown.quote")?,
+            md_check: color(t, "markdown.check")?,
+            md_table_header: color(t, "markdown.table_header")?,
+            md_alert: [color(t, "markdown.note")?, color(t, "markdown.tip")?, color(t, "markdown.important")?, color(t, "markdown.warning")?, color(t, "markdown.caution")?],
+            md_font_size: num(t, "markdown.font_size")?,
+            md_headings: [num(t, "markdown.h1")?, num(t, "markdown.h2")?, num(t, "markdown.h3")?, num(t, "markdown.h4")?, num(t, "markdown.h5")?, num(t, "markdown.h6")?],
+            md_max_width: num(t, "markdown.max_width")?,
             terminal_fg: color(t, "terminal.fg")?,
             terminal_bg: color(t, "terminal.bg")?,
             terminal_cursor: color(t, "terminal.cursor")?,
@@ -341,6 +393,10 @@ impl Theme {
             icon_font: match t.get("ui.icon_font") {
                 Some(Token::Str(s)) => s.clone(),
                 _ => return Err("ui.icon_font: expected a string".into()),
+            },
+            emoji_font: match t.get("ui.emoji_font") {
+                Some(Token::Str(s)) => s.clone(),
+                _ => return Err("ui.emoji_font: expected a string".into()),
             },
             font_size: num(t, "font.size")?,
             line_height: num(t, "font.line_height")?,

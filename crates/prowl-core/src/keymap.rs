@@ -10,8 +10,10 @@ use std::collections::HashMap;
 /// while the completion menu is open), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
 /// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
-/// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc.
-pub const LAYERS: [&str; 18] = ["image", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+/// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
+/// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
+/// (before the text layers).
+pub const LAYERS: [&str; 19] = ["image", "markdown", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -179,6 +181,25 @@ impl Default for Keymaps {
             ("down", "image.pan_down"),
             (":", "command.line"),
             ("q", "buffer.close"),
+        ]);
+        bind("markdown", &[
+            ("j", "markdown.scroll_down"),
+            ("down", "markdown.scroll_down"),
+            ("k", "markdown.scroll_up"),
+            ("up", "markdown.scroll_up"),
+            ("C-d", "markdown.half_page_down"),
+            ("C-u", "markdown.half_page_up"),
+            ("C-f", "markdown.page_down"),
+            ("pagedown", "markdown.page_down"),
+            ("C-b", "markdown.page_up"),
+            ("pageup", "markdown.page_up"),
+            ("g g", "markdown.top"),
+            ("home", "markdown.top"),
+            ("G", "markdown.bottom"),
+            ("end", "markdown.bottom"),
+            ("q", "markdown.preview"),
+            ("tab", "markdown.toggle_details"),
+            (":", "command.line"),
         ]);
         bind("terminal", &[
             ("escape", "terminal.normal"),
@@ -369,6 +390,8 @@ impl Default for Keymaps {
             ("space .", "files.open_here"),
             ("space c w", "files.open_cwd"),
             ("space t", "terminal.open"),
+            ("space m p", "markdown.preview"),
+            ("space m d", "markdown.toggle_details"),
             ("g s", "terminal.send"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),

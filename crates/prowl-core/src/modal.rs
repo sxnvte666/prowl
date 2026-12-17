@@ -200,6 +200,9 @@ impl Editor {
         if self.buf().term.is_some() {
             return &["terminal.normal", "text"]; // after Esc; before it keys go to the shell
         }
+        if self.buf().md.is_some() {
+            return &["markdown", "text"];
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
@@ -347,7 +350,7 @@ impl Editor {
             self.vim.register = key_char(key).filter(|c| c.is_ascii_alphanumeric() || "\"-+*_".contains(*c));
             return;
         }
-        let special = self.buf().picture.is_some() || self.buf().term.is_some();
+        let special = self.buf().special();
         let modal = !self.vim.mode.is_typing() || special;
         // Image and terminal buffers take digits and `"` as keys: no counts or registers there.
         if modal && self.vim.seq.is_empty() && !special {
@@ -1138,6 +1141,9 @@ impl Editor {
         }
         if let Some(t) = &self.buf().term {
             return if t.input { "TERMINAL" } else { "NORMAL" };
+        }
+        if self.buf().md.is_some() {
+            return "PREVIEW";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

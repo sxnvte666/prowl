@@ -16,3 +16,4 @@ serde_json.workspace = true
 image.workspace = true
 resvg.workspace = true
 alacritty_terminal.workspace = true
+pulldown-cmark.workspace = true

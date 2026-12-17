@@ -47,6 +47,15 @@ return {
     error = "error", warn = "warn", info = "info", hint = "text_muted",
     error_bg = "#302229", warn_bg = "#312C27", info_bg = "#252936", hint_bg = "surface",
   },
+  -- Markdown preview: body text, headings, quote text, links, inline code, code block background,
+  -- rules and table lines, quote bars, task checkboxes, table header; GitHub alerts by kind;
+  -- sizes (logical pixels): body text, h1 to h6, the widest the text column gets
+  markdown = {
+    bg = "bg", text = "text", heading = "text", muted = "text_muted", link = "info", code = "text",
+    code_bg = "surface", border = "line", quote = "line", check = "accent", table_header = "surface",
+    note = "info", tip = "ok", important = "syntax.keyword", warning = "warn", caution = "error",
+    font_size = 15, h1 = 30, h2 = 23, h3 = 19, h4 = 15, h5 = 13, h6 = 13, max_width = 880,
+  },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor
   terminal = {
@@ -77,6 +86,7 @@ return {
     popup_width = 640, popup_rows = 12, row_height = 26, preview_rows = 5,
     files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
+    emoji_font = "Color Emoji", -- emoji in the chrome and the Markdown preview, likewise
     tabbar_height = 38, -- a tab per buffer over each pane; 0 hides it
     line_numbers = "relative", -- "off", "absolute", or "relative" (the cursor line's number, distances elsewhere)
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`

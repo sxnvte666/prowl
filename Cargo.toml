@@ -12,6 +12,8 @@ prowl-ui = { path = "crates/prowl-ui" }
 prowl-lua = { path = "crates/prowl-lua" }
 winit = "0.30"
 egui = { version = "0.38", features = ["default_fonts"] }
+# egui's painter: color emoji (Noto Color Emoji) need its `color_fonts` feature, off in egui.
+epaint = { version = "0.38", features = ["color_fonts"] }
 egui-wgpu = { version = "0.38", features = ["winit"] }
 egui-winit = { version = "0.38", default-features = false, features = ["wayland", "clipboard"] }
 cosmic-text = "0.19"
@@ -31,6 +33,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # Terminal buffers: Alacritty's emulator core, PTY and screen grid (decision 0008).
 alacritty_terminal = "0.26"
+# Markdown preview: CommonMark with GitHub's extensions, alerts included (decision 0008).
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [profile.dev]
 opt-level = 1

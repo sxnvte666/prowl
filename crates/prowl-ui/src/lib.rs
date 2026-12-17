@@ -57,6 +57,7 @@ pub struct StatusBar {
     tab_glide: Vec<([Smooth; 4], usize)>,
     /// Each tab (rect, view, buffer) and its close button.
     tab_hits: Vec<(Rect, usize, usize, Rect)>,
+    md: PreviewState,
 }
 
 /// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
@@ -175,12 +176,14 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
-    /// Each falls back to the other, then to `icons` (file icons), then to egui's own.
-    pub fn set_fonts(&self, mono: Option<(Vec<u8>, u32)>, ui: Option<(Vec<u8>, u32)>, icons: Option<(Vec<u8>, u32)>) {
+    /// Each falls back to the other, then to `icons` (file icons), then to egui's own. `bold`
+    /// and `italic` are `ui`'s faces, for the Markdown preview (falling back to `ui`). `emoji`
+    /// comes last in every family.
+    pub fn set_fonts(&self, mono: Option<(Vec<u8>, u32)>, ui: Option<(Vec<u8>, u32)>, icons: Option<(Vec<u8>, u32)>, bold: Option<(Vec<u8>, u32)>, italic: Option<(Vec<u8>, u32)>, emoji: Option<(Vec<u8>, u32)>) {
         use egui::{FontData, FontDefinitions, FontFamily};
         let mut defs = FontDefinitions::default();
         let mut add = |name: &str, file: Option<(Vec<u8>, u32)>| {
@@ -190,12 +193,21 @@ impl StatusBar {
             defs.font_data.insert(name.into(), Arc::new(data));
             Some(name.to_string())
         };
-        let (mono, ui, icons) = (add("prowl-mono", mono), add("prowl-ui", ui), add("prowl-icons", icons));
+        let (mono, ui, icons, bold, italic) = (add("prowl-mono", mono), add("prowl-ui", ui), add("prowl-icons", icons), add(BOLD, bold), add(ITALIC, italic));
         for (family, first, second) in [(FontFamily::Proportional, &ui, &mono), (FontFamily::Monospace, &mono, &ui)] {
             let list = defs.families.entry(family).or_default();
             for name in [&icons, second, first].into_iter().flatten() {
                 list.insert(0, name.clone());
             }
+        }
+        if let Some(e) = add("prowl-emoji", emoji) {
+            for list in defs.families.values_mut() {
+                list.push(e.clone());
+            }
+        }
+        let proportional = defs.families[&FontFamily::Proportional].clone();
+        for (name, face) in [(BOLD, bold), (ITALIC, italic)] {
+            defs.families.insert(FontFamily::Name(name.into()), face.into_iter().chain(proportional.iter().cloned()).collect());
         }
         self.ctx.set_fonts(defs);
     }
@@ -268,6 +280,12 @@ impl StatusBar {
         self.tab_hits.iter().find(|t| t.0.contains(p) && t.3.contains(p)).map(|t| (t.1, t.2))
     }
 
+    /// The preview buffer and link index of the Markdown link at the physical point (x, y).
+    pub fn link_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let p = self.point(x, y);
+        self.md.links.iter().find(|l| l.0.contains(p)).map(|l| (l.1, l.2))
+    }
+
     /// The physical point (x, y) is on the hover card.
     pub fn over_hover(&self, x: f32, y: f32) -> bool {
         self.hover_rect.is_some_and(|r| r.contains(self.point(x, y)))
@@ -303,7 +321,7 @@ impl StatusBar {
 
     /// Draws the chrome; `dt` (seconds) advances the hover card's fade. True while it fades.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, window: &Window, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [u32; 2], theme: &Theme, s: &Status, overlays: &Overlays, popups: &Popups, dt: f32) -> bool {
+    pub fn draw(&mut self, window: &Window, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [u32; 2], theme: &Theme, s: &Status, overlays: &Overlays, popups: &Popups, previews: &mut [PreviewPane], dt: f32) -> bool {
         let Overlays { palette, closing, files, files_closing, menu, menu_closing } = *overlays;
         let mut animating = false;
         let raw = self.state.take_egui_input(window);
@@ -312,6 +330,17 @@ impl StatusBar {
             let bar = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - theme.statusline_height), screen.max);
             let font = FontId::proportional(theme.ui_font_size);
             let p = ui.painter();
+            self.md.links.clear();
+            self.md.seen.clear();
+            for pane in previews.iter_mut() {
+                let [x, y, w, h] = pane.rect;
+                let area = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)) / ui.ctx().pixels_per_point();
+                animating |= match &mut pane.kind {
+                    PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
+                };
+            }
+            let seen = &self.md.seen;
+            self.md.images.retain(|k, _| seen.contains(k)); // pictures no longer in any preview
             p.rect_filled(bar, 0.0, color(theme.statusline_bg));
             let y = bar.center().y;
             let mode = p.text(Pos2::new(bar.left() + theme.padding, y), Align2::LEFT_CENTER, s.mode, font.clone(), color(s.mode_color));
@@ -1101,4 +1130,438 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
 }
 
 
+
+
+/// A pane the chrome draws whole, a Markdown preview or a build buffer: its buffer, where
+/// (physical pixels: x, y, w, h), what it shows, and for a preview the line of its source's
+/// cursor (the preview follows it).
+pub struct PreviewPane<'a> {
+    pub buf: usize,
+    pub rect: [f32; 4],
+    pub kind: PaneKind<'a>,
+    pub cursor: Option<usize>,
+}
+
+pub enum PaneKind<'a> {
+    Preview(&'a mut prowl_core::markdown::Preview),
+}
+
+/// The preview's own text state: textures of its pictures (by decode, with their fade), the
+/// links drawn (rect, buffer, link), and each block's top, reused between frames.
+#[derive(Default)]
+struct PreviewState {
+    images: std::collections::HashMap<usize, (egui::TextureHandle, Smooth)>,
+    seen: Vec<usize>,
+    links: Vec<(Rect, usize, usize)>,
+    tops: Vec<f32>,
+    /// Each block's height last frame, to clip one that a `<details>` is opening.
+    heights: Vec<f32>,
+}
+
+const BOLD: &str = "prowl-bold";
+const ITALIC: &str = "prowl-italic";
+
+fn md_font(size: f32, style: u8) -> FontId {
+    use prowl_core::markdown::{CODE, EMPHASIS, STRONG, SUB, SUP};
+    let size = if style & (SUB | SUP) != 0 { size * 0.75 } else { size };
+    match style {
+        s if s & CODE != 0 => FontId::monospace(size * 0.875),
+        s if s & STRONG != 0 => FontId::new(size, egui::FontFamily::Name(BOLD.into())),
+        s if s & EMPHASIS != 0 => FontId::new(size, egui::FontFamily::Name(ITALIC.into())),
+        _ => FontId::proportional(size),
+    }
+}
+
+/// Spans as one wrapped paragraph `width` wide in `base` (or bold, for headings), with the char
+/// range of each link added to `links`.
+fn spans_job(spans: &[prowl_core::markdown::Span], size: f32, style: u8, base: Rgb, theme: &Theme, width: f32, links: &mut Vec<(std::ops::Range<usize>, usize)>) -> LayoutJob {
+    use prowl_core::markdown::{CODE, EMPHASIS, STRIKE, STRONG, SUB, SUP};
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let mut at = 0;
+    for s in spans {
+        let st = s.style | style;
+        let c = if s.link.is_some() { theme.md_link } else if st & CODE != 0 { theme.md_code } else { base };
+        let mut f = TextFormat::simple(md_font(size, st), color(c));
+        f.line_height = Some((size * 1.5).round());
+        f.valign = if st & SUP != 0 { egui::Align::TOP } else if st & SUB != 0 { egui::Align::BOTTOM } else { egui::Align::Center };
+        // Bold and italic: the bold face slanted.
+        f.italics = st & STRONG != 0 && st & EMPHASIS != 0;
+        if st & CODE != 0 {
+            (f.background, f.background_corner_radius) = (color(theme.md_code_bg), egui::CornerRadius::same((theme.radius / 2.0) as u8));
+            f.background_margin = egui::Margin::symmetric(3, 0);
+        }
+        if st & STRIKE != 0 {
+            f.strikethrough = Stroke::new(1.0, color(c));
+        }
+        let n = s.text.chars().count();
+        if let Some(l) = s.link {
+            links.push((at..at + n, l));
+        }
+        at += n;
+        job.append(&s.text, 0.0, f);
+    }
+    job
+}
+
+/// Where the links of a galley drawn at `origin` are: a rect per link per row.
+fn link_rects(g: &egui::Galley, origin: Pos2, links: &[(std::ops::Range<usize>, usize)], buf: usize, out: &mut Vec<(Rect, usize, usize)>) {
+    if links.is_empty() {
+        return;
+    }
+    let mut ci = 0;
+    for row in &g.rows {
+        let mut cur: Option<(Rect, usize)> = None;
+        for gl in &row.glyphs {
+            let r = Rect::from_min_size(origin + row.pos.to_vec2() + Vec2::new(gl.pos.x, 0.0), Vec2::new(gl.advance_width, row.size.y));
+            match (links.iter().find(|l| l.0.contains(&ci)).map(|l| l.1), &mut cur) {
+                (Some(l), Some((acc, cl))) if *cl == l => *acc = acc.union(r),
+                (Some(l), _) => {
+                    if let Some((acc, cl)) = cur.take() {
+                        out.push((acc, buf, cl));
+                    }
+                    cur = Some((r, l));
+                }
+                (None, _) => {
+                    if let Some((acc, cl)) = cur.take() {
+                        out.push((acc, buf, cl));
+                    }
+                }
+            }
+            ci += 1;
+        }
+        if let Some((acc, cl)) = cur {
+            out.push((acc, buf, cl));
+        }
+        ci += row.ends_with_newline as usize;
+    }
+}
+
+/// The job centered on its wrap width (HTML `align="center"`): drawn at the column's middle.
+fn centered(mut job: LayoutJob, center: bool) -> LayoutJob {
+    if center {
+        job.halign = egui::Align::Center;
+    }
+    job
+}
+
+/// A picture's size, the width it asked for (else its own pixels) fitted to `max`; or, while it
+/// has no pixels, a note with its alt text (loading, or the error).
+fn pic_layout(p: &egui::Painter, pic: &prowl_core::markdown::Pic, max: f32, ppp: f32, theme: &Theme) -> Result<Vec2, std::sync::Arc<egui::Galley>> {
+    if let Some(Ok(img)) = pic.image.get() {
+        let own = Vec2::new(img.width() as f32, img.height() as f32) / ppp;
+        let w = pic.width.unwrap_or(own.x).min(max).max(1.0);
+        return Ok(own * (w / own.x));
+    }
+    let note = match pic.image.get() {
+        Some(Err(e)) => format!("{} ({e})", pic.alt),
+        _ => format!("{} (loading…)", pic.alt),
+    };
+    Err(p.layout(note, FontId::proportional(theme.md_font_size), color(theme.md_muted), max.max(1.0)))
+}
+
+/// Draws a picture laid out by `pic_layout` at `at`: uploaded once, then fading in. True while it fades.
+fn draw_pic(p: &egui::Painter, st: &mut PreviewState, pic: &prowl_core::markdown::Pic, l: Result<Vec2, std::sync::Arc<egui::Galley>>, at: Pos2, theme: &Theme, dt: f32) -> bool {
+    let (size, img) = match (l, pic.image.get()) {
+        (Ok(size), Some(Ok(img))) => (size, img),
+        (Err(note), _) => {
+            p.galley(at, note, Color32::PLACEHOLDER);
+            return false;
+        }
+        _ => return false,
+    };
+    let key = std::sync::Arc::as_ptr(&pic.image) as usize;
+    st.seen.push(key);
+    let (tex, fade) = st.images.entry(key).or_insert_with(|| {
+        let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+        let px = [img.width() as usize, img.height() as usize];
+        (p.ctx().load_texture("markdown image", egui::ColorImage::from_rgba_unmultiplied(px, img.as_raw()), opts), Smooth::default())
+    });
+    fade.target = 1.0;
+    let moving = fade.step(dt, theme.popup_anim_ms);
+    p.image(tex.id(), Rect::from_min_size(at, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(fade.value));
+    moving
+}
+
+/// A Markdown preview (GitHub's look): blocks in a column at most `markdown.max_width` wide,
+/// scrolled smoothly, following the source's cursor; fades and rises in when opened. True
+/// while anything moves.
+fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut PreviewPane, st: &mut PreviewState, dt: f32) -> bool {
+    use prowl_core::markdown::{Alert, Kind, Marker, STRONG};
+    let PaneKind::Preview(pv) = &mut pane.kind else { return false };
+    let (fs, pad) = (theme.md_font_size, theme.padding);
+    let line_h = (fs * 1.5).round();
+    let first = pv.fade.value == 0.0 && !pv.closing;
+    pv.fade.target = if pv.closing { 0.0 } else { 1.0 };
+    let mut moving = pv.fade.step(dt, theme.popup_anim_ms);
+    for d in &mut pv.details {
+        d.anim.target = (d.open != d.flipped) as u8 as f32;
+        moving |= d.anim.step(dt, theme.popup_anim_ms);
+    }
+    let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
+    p.multiply_opacity(pv.fade.value);
+    let width = (area.width() - 4.0 * pad).min(theme.md_max_width).max(fs * 4.0);
+    let left = area.center().x - width / 2.0;
+    let top = area.top() + 2.0 * pad - pv.scroll.value + (1.0 - pv.fade.value) * pad / 2.0;
+    let visible = |y: f32, h: f32| y + h >= area.top() && y <= area.bottom();
+    let step = fs * 1.8; // a list level's indent
+    let bar = (3.0 * theme.border_width).max(3.0);
+    let ppp = p.ctx().pixels_per_point();
+    let mut links = Vec::new();
+    let mut y = 0.0;
+    st.tops.clear();
+    let heights = std::mem::take(&mut st.heights);
+    for (i, b) in pv.blocks.iter().enumerate() {
+        // Inside a closed `<details>`: nothing; inside one opening: space and opacity growing,
+        // the block cut to that space.
+        let k = pv.shown(i);
+        if k == 0.0 {
+            st.tops.push(y);
+            st.heights.push(heights.get(i).copied().unwrap_or(0.0));
+            continue;
+        }
+        if let Some(prev) = i.checked_sub(1).map(|j| &pv.blocks[j]) {
+            y += k * match (&prev.kind, &b.kind) {
+                (_, Kind::Heading(..)) => fs * 1.5,
+                (Kind::AlertTitle(_), _) => fs * 0.4,
+                _ if b.indent > 0 && prev.indent > 0 && b.group == prev.group => fs * 0.25,
+                _ => fs,
+            };
+        }
+        st.tops.push(y);
+        let x = left + b.quote as f32 * (bar + pad) + b.indent as f32 * step;
+        let w = (left + width - x).max(fs);
+        let (ty, mut h) = (top + y, line_h);
+        let mut p = p.clone();
+        if k < 1.0 {
+            p.set_clip_rect(p.clip_rect().intersect(Rect::everything_above(ty + k * heights.get(i).copied().unwrap_or(0.0))));
+            p.multiply_opacity(k);
+        }
+        let alert_color = |a: Alert| theme.md_alert[a as usize];
+        let base = if b.quote > 0 && b.alert.is_none() { theme.md_muted } else { theme.md_text };
+        links.clear();
+        match &b.kind {
+            Kind::Heading(level, spans) => {
+                let size = theme.md_headings[(*level as usize).clamp(1, 6) - 1];
+                let g = p.layout_job(centered(spans_job(spans, size, STRONG, theme.md_heading, theme, w, &mut links), b.center));
+                h = g.size().y;
+                if visible(ty, h) {
+                    let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
+                    link_rects(&g, at, &links, pane.buf, &mut st.links);
+                    p.galley(at, g, Color32::PLACEHOLDER);
+                }
+                if *level <= 2 {
+                    h += fs * 0.3;
+                    p.rect_filled(Rect::from_min_size(Pos2::new(x, ty + h), Vec2::new(w, theme.border_width)), 0.0, color(theme.md_border));
+                    h += theme.border_width;
+                }
+            }
+            Kind::Text(spans) => {
+                let g = p.layout_job(centered(spans_job(spans, fs, 0, base, theme, w, &mut links), b.center));
+                h = g.size().y;
+                if visible(ty, h) {
+                    let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
+                    link_rects(&g, at, &links, pane.buf, &mut st.links);
+                    p.galley(at, g, Color32::PLACEHOLDER);
+                }
+            }
+            Kind::Code(text, hl) => {
+                // Long lines wrap (decision 0008), anywhere, each row `lh` high.
+                let mono = FontId::monospace(fs * 0.875);
+                let lh = (fs * 1.35).round();
+                let inner = (w - 2.0 * pad).max(fs);
+                let mut ly = ty + pad;
+                let mut rows = Vec::new();
+                for (li, l) in text.split('\n').enumerate() {
+                    let mut job = code_line(l, hl.as_ref().map(|h| (h, li)), &mono, theme.md_code, theme, inner);
+                    job.wrap = egui::text::TextWrapping { max_width: inner, break_anywhere: true, ..Default::default() };
+                    job.sections.iter_mut().for_each(|s| s.format.line_height = Some(lh));
+                    let g = p.layout_job(job);
+                    let gh = g.size().y.max(lh);
+                    if visible(ly, gh) {
+                        rows.push((ly, g));
+                    }
+                    ly += gh;
+                }
+                h = ly + pad - ty;
+                if visible(ty, h) {
+                    p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), theme.radius, color(theme.md_code_bg));
+                    for (ly, g) in rows {
+                        p.galley(Pos2::new(x + pad, ly), g, Color32::PLACEHOLDER);
+                    }
+                }
+            }
+            Kind::Rule => {
+                h = (fs * 0.25).round().max(1.0);
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), 0.0, color(theme.md_border));
+            }
+            Kind::Table(align, rows) => {
+                // Columns as wide as their widest cell, shrunk together (their cells wrapping) when the table is too wide.
+                let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                let cell_job = |spans: &[_], r: usize, wrap: f32, links: &mut Vec<_>| spans_job(spans, fs, if r == 0 { STRONG } else { 0 }, base, theme, wrap, links);
+                // A cell holding a picture shows it instead of text.
+                fn pic(cell: &[prowl_core::markdown::Span]) -> Option<&prowl_core::markdown::Pic> {
+                    cell.iter().find_map(|s| s.pic.as_deref())
+                }
+                let mut natural = vec![0.0f32; cols];
+                for (r, row) in rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        let cw = match pic(cell) {
+                            Some(pc) => pic_layout(&p, pc, f32::INFINITY, ppp, theme).map_or_else(|g| g.size().x, |s| s.x),
+                            None => p.layout_job(cell_job(cell, r, f32::INFINITY, &mut Vec::new())).size().x,
+                        };
+                        natural[c] = natural[c].max(cw + 2.0 * pad);
+                    }
+                }
+                let total: f32 = natural.iter().sum();
+                let scale = if total > w { w / total } else { 1.0 };
+                let x = if b.center { x + (w - total * scale) / 2.0 } else { x };
+                let mut ry = ty;
+                for (r, row) in rows.iter().enumerate() {
+                    let mut cell_links: Vec<Vec<_>> = vec![Vec::new(); row.len()];
+                    let gs: Vec<_> = row
+                        .iter()
+                        .enumerate()
+                        .map(|(c, cell)| {
+                            let inner = natural[c] * scale - 2.0 * pad;
+                            match pic(cell) {
+                                Some(pc) => Err((pc, pic_layout(&p, pc, inner, ppp, theme))),
+                                None => Ok(p.layout_job(cell_job(cell, r, inner, &mut cell_links[c]))),
+                            }
+                        })
+                        .collect();
+                    let size = |g: &Result<std::sync::Arc<egui::Galley>, (_, Result<Vec2, std::sync::Arc<egui::Galley>>)>| match g {
+                        Ok(g) => g.size(),
+                        Err((_, l)) => l.as_ref().map_or_else(|g| g.size(), |s| *s),
+                    };
+                    let rh = gs.iter().map(|g| size(g).y).fold(line_h, f32::max) + pad / 2.0;
+                    if visible(ry, rh) {
+                        let mut cx = x;
+                        for (c, g) in gs.into_iter().enumerate() {
+                            let gsize = size(&g);
+                            let cw = natural[c] * scale;
+                            let cell = Rect::from_min_size(Pos2::new(cx, ry), Vec2::new(cw, rh));
+                            if r == 0 {
+                                p.rect_filled(cell, 0.0, color(theme.md_table_header));
+                            }
+                            p.rect_stroke(cell, 0.0, Stroke::new(theme.border_width, color(theme.md_border)), StrokeKind::Middle);
+                            let gx = match align.get(c).copied().flatten() {
+                                Some(1) => cell.right() - pad - gsize.x,
+                                Some(0) => cell.center().x - gsize.x / 2.0,
+                                _ => cell.left() + pad,
+                            };
+                            let at = Pos2::new(gx, ry + (rh - gsize.y) / 2.0);
+                            match g {
+                                Ok(g) => {
+                                    link_rects(&g, at, &cell_links[c], pane.buf, &mut st.links);
+                                    p.galley(at, g, Color32::PLACEHOLDER);
+                                }
+                                Err((pc, l)) => moving |= draw_pic(&p, st, pc, l, at, theme, dt),
+                            }
+                            cx += cw;
+                        }
+                    }
+                    ry += rh;
+                }
+                h = ry - ty;
+            }
+            Kind::Image(pic) => {
+                let l = pic_layout(&p, pic, w, ppp, theme);
+                let size = l.as_ref().map_or_else(|g| g.size(), |s| *s);
+                h = size.y;
+                if visible(ty, h) {
+                    let px = if b.center { x + (w - size.x) / 2.0 } else { x };
+                    moving |= draw_pic(&p, st, pic, l, Pos2::new(px, ty), theme, dt);
+                } else {
+                    st.seen.push(std::sync::Arc::as_ptr(&pic.image) as usize); // keep its texture while scrolled away
+                }
+            }
+            Kind::AlertTitle(a) => {
+                let c = color(alert_color(*a));
+                let font = FontId::new(fs, egui::FontFamily::Name(BOLD.into()));
+                let icon = match a {
+                    Alert::Note => "\u{f05a}",
+                    Alert::Tip => "\u{f0eb}",
+                    Alert::Important => "\u{f075}",
+                    Alert::Warning => "\u{f071}",
+                    Alert::Caution => "\u{f06a}",
+                };
+                let r = p.text(Pos2::new(x, ty + line_h / 2.0), Align2::LEFT_CENTER, icon, font.clone(), c);
+                p.text(Pos2::new(x + r.width().max(r.height()) + pad / 2.0, ty + line_h / 2.0), Align2::LEFT_CENTER, a.title(), font, c);
+            }
+            Kind::Summary(d, link, spans) => {
+                // A triangle that turns as it opens, then the summary; the whole row is clickable.
+                let open = pv.details.get(*d).map_or(1.0, |d| d.anim.value);
+                let tri = fs * 0.35;
+                let c = Pos2::new(x + tri, ty + line_h / 2.0);
+                let rot = egui::emath::Rot2::from_angle(open * std::f32::consts::FRAC_PI_2);
+                let pts = [Vec2::new(-0.5, -0.8), Vec2::new(0.9, 0.0), Vec2::new(-0.5, 0.8)].map(|v| c + rot * v * tri);
+                p.add(egui::Shape::convex_polygon(pts.to_vec(), color(base), Stroke::NONE));
+                let tx = x + 3.0 * tri;
+                let g = p.layout_job(spans_job(spans, fs, 0, base, theme, (w - 3.0 * tri).max(fs), &mut links));
+                h = g.size().y.max(line_h);
+                st.links.push((Rect::from_min_size(Pos2::new(x, ty), Vec2::new(3.0 * tri + g.size().x, h)), pane.buf, *link));
+                p.galley(Pos2::new(tx, ty), g, Color32::PLACEHOLDER);
+            }
+        }
+        // Quote bars, joined to the block above when it is in the same quote.
+        for q in 0..b.quote {
+            let joined = i > 0 && pv.blocks[i - 1].quote > q && pv.blocks[i - 1].group == b.group;
+            let y0 = if joined { st.tops[i - 1] } else { y };
+            let bx = left + q as f32 * (bar + pad);
+            let c = b.alert.map_or(theme.md_quote, alert_color);
+            p.rect_filled(Rect::from_min_max(Pos2::new(bx, top + y0), Pos2::new(bx + bar, ty + h)), 0.0, color(c));
+        }
+        // The list item's bullet, number or checkbox, left of its first line.
+        if let Some(m) = b.marker
+            && visible(ty, line_h)
+        {
+            let cy = ty + line_h / 2.0;
+            let font = FontId::proportional(fs);
+            match m {
+                Marker::Bullet(d) => {
+                    p.text(Pos2::new(x - step / 2.0, cy), Align2::CENTER_CENTER, ["•", "◦", "▪"][(d as usize).min(2)], font, color(base));
+                }
+                Marker::Number(n) => {
+                    p.text(Pos2::new(x - fs * 0.4, cy), Align2::RIGHT_CENTER, format!("{n}."), font, color(base));
+                }
+                Marker::Task(done) => {
+                    let r = Rect::from_center_size(Pos2::new(x - step / 2.0, cy), Vec2::splat((fs * 0.85).round()));
+                    if done {
+                        p.rect_filled(r, theme.radius / 2.0, color(theme.md_check));
+                        let s = r.width();
+                        let pts = [r.left_top() + Vec2::new(0.22, 0.52) * s, r.left_top() + Vec2::new(0.42, 0.72) * s, r.left_top() + Vec2::new(0.78, 0.3) * s];
+                        p.line(pts.to_vec(), Stroke::new(theme.border_width * 2.0, color(theme.md_bg)));
+                    } else {
+                        p.rect_stroke(r, theme.radius / 2.0, Stroke::new(theme.border_width, color(theme.md_muted)), StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+        st.heights.push(h);
+        y += k * h;
+    }
+    pv.height = y + 4.0 * pad;
+    pv.page = area.height();
+    pv.line = line_h;
+    // A `#heading` link scrolls to its heading; the source's cursor moving to another block
+    // brings that block into view (a third down the pane) when it is out of it.
+    let follow = pane.cursor.and_then(|l| pv.block_at(l));
+    let target = match pv.goto.take() {
+        Some(b) => st.tops.get(b).map(|t| t - pad),
+        None if follow != pv.followed => {
+            pv.followed = follow;
+            follow.and_then(|b| st.tops.get(b)).filter(|&&t| first || t < pv.scroll.target || t > pv.scroll.target + pv.page - 4.0 * line_h).map(|t| t - pv.page / 3.0)
+        }
+        None => None,
+    };
+    if let Some(t) = target {
+        pv.scroll.target = t;
+    }
+    pv.scroll.target = pv.scroll.target.clamp(0.0, (pv.height - pv.page).max(0.0));
+    if first {
+        pv.scroll.value = pv.scroll.target;
+    }
+    moving | pv.scroll.step(dt, theme.scroll_anim_ms)
+}
 
