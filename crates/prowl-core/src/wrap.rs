@@ -110,7 +110,7 @@ impl Buffer {
     /// The line on screen row `srow`, and which of its rows it is (past the end: the last row).
     pub fn sline_of(&self, srow: usize) -> (usize, usize) {
         if self.wrap.get() == 0 {
-            return (self.line_of(srow), 0);
+            return (self.line_of(srow).min(self.rope.len_lines() - 1), 0);
         }
         if self.folds.is_empty() {
             let c = self.counts();
@@ -218,6 +218,7 @@ mod tests {
         b.folds.clear();
         b.wrap.set(0);
         assert_eq!(b.srow_of(2), 2);
+        assert_eq!(Buffer::new("", None).sline_of(16), (0, 0), "a row past the end (an emptier buffer shown in a scrolled view): the last line");
     }
 
     #[test]
