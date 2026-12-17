@@ -121,8 +121,10 @@ fn apply_config(config: &prowl_lua::Config, editor: &mut Editor) -> Option<Strin
     let mut keymaps = Keymaps::default();
     let mut errors = Vec::new();
     editor.search.opts = Default::default();
+    editor.debug.adapter = 0;
     for (name, value) in &config.options {
-        if let Err(e) = editor.search.opts.set(name, value) {
+        let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
+        if let Err(e) = set {
             errors.push(e);
         }
     }
@@ -525,7 +527,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() | st.editor.debug_poll() {
                     st.window.request_redraw();
                 }
             }
@@ -783,6 +785,21 @@ impl ApplicationHandler<Wake> for App {
                         self.term_mouse(Mouse::Press, 0);
                         return;
                     }
+                    if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() {
+                        st.editor.focus = vi;
+                        if let Some((pb, link)) = st.status.link_at(x, y) {
+                            let b = &st.editor.buffers[pb];
+                            match (b.md.is_some(), b.build.is_some(), b.debug.is_some()) {
+                                (true, ..) => st.editor.open_link(pb, link),
+                                (_, true, _) => st.editor.build_click(pb, link),
+                                (.., true) => st.editor.debug_click(pb, link),
+                                _ => st.editor.git_click(pb, link),
+                            }
+                        }
+                        self.dragging = false;
+                        st.window.request_redraw();
+                        return;
+                    }
                     if b.picture.is_some() {
                         st.editor.focus = vi; // and the drag pans it
                         st.window.request_redraw();
@@ -893,6 +910,16 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over the debug console scrolls it.
+                    if let Some(d) = st.editor.buffers[bi].debug.as_deref_mut().filter(|d| d.console) {
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                            MouseScrollDelta::PixelDelta(p) => p.y as f32 / (d.line * st.window.scale_factor() as f32).max(1.0),
+                        };
+                        d.scroll_by(-lines * d.line);
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over a git buffer scrolls its diff.
                     if let Some(g) = st.editor.buffers[bi].git.as_deref_mut() {
                         let lines = match delta {
@@ -970,6 +997,17 @@ impl ApplicationHandler<Wake> for App {
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
                 // Each preview in its first pane, with the line of its source's cursor (the focused view's, else the first one showing it).
                 self.preview_panes.clear();
+                for &(vi, r) in &self.panes {
+                    let bi = st.editor.views[vi].buf;
+                    let b = &st.editor.buffers[bi];
+                    if b.md.is_none() && b.build.is_none() && b.git.is_none() && b.debug.is_none() || self.preview_panes.iter().any(|q| q.0 == bi) {
+                        continue;
+                    }
+                    let e = &st.editor;
+                    let view = b.md.as_ref().and_then(|p| p.source).and_then(|s| std::iter::once(e.focus).chain(0..e.views.len()).find(|&v| e.views[v].buf == s));
+                    let line = view.map(|v| e.buffers[e.views[v].buf].rope.char_to_line(e.views[v].sel.head));
+                    self.preview_panes.push((bi, [r.x, r.y, r.w, r.h], line));
+                }
 
                 st.editor.prepare_overlays();
                 let (line, col) = line_col(&st.editor.buf().rope, st.editor.view().sel.head);
@@ -986,6 +1024,9 @@ impl ApplicationHandler<Wake> for App {
                     }
                     None if let Some(g) = &st.editor.buf().git => {
                         self.position.push_str(&g.branch);
+                    }
+                    None if st.editor.buf().debug.is_some() => {
+                        self.position.push_str(st.editor.debug.session.as_ref().map_or("no session", |s| s.adapter));
                     }
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
@@ -1009,6 +1050,8 @@ impl ApplicationHandler<Wake> for App {
                 let panes = &self.preview_panes;
                 let git_menu = st.editor.git_menu();
                 let focused = st.editor.view().buf;
+                // Field by field: the status line borrows other parts of the editor meanwhile.
+                let debug = &st.editor.debug;
                 let mut previews: Vec<prowl_ui::PreviewPane> = st
                     .editor
                     .buffers
@@ -1016,10 +1059,11 @@ impl ApplicationHandler<Wake> for App {
                     .enumerate()
                     .filter_map(|(bi, b)| {
                         let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
-                        let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut()) {
+                        let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut(), b.debug.as_deref_mut()) {
                             (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
                             (_, Some(x), ..) => prowl_ui::PaneKind::Build(x),
-                            (_, _, Some(g)) => prowl_ui::PaneKind::Git(g, git_menu.as_ref().filter(|_| bi == focused)),
+                            (_, _, Some(g), _) => prowl_ui::PaneKind::Git(g, git_menu.as_ref().filter(|_| bi == focused)),
+                            (.., Some(d)) => prowl_ui::PaneKind::Debug(debug, d),
                             _ => return None,
                         };
                         Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor })

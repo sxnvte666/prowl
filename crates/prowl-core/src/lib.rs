@@ -4,6 +4,7 @@ pub mod ai;
 pub mod anim;
 pub mod buffer;
 pub mod build;
+pub mod debug;
 pub mod editor;
 pub mod find;
 pub mod fm;

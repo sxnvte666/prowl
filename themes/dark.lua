@@ -71,6 +71,14 @@ return {
     selected = "surface_alt", popup = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
     hash = "syntax.property", blame = "text_muted", modified = "warn", untracked = "info", ignored = "text_muted",
   },
+  -- debugger: pane background, panels, borders, key caps, text, dim text, accent, the selected
+  -- row, the line the program stopped at, breakpoints and conditional ones (gutter and list),
+  -- variable names, values and types, errors, the continue button
+  debug = {
+    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
+    selected = "surface_alt", line = "#2B2320", breakpoint = "error", condition = "warn", name = "info",
+    value = "syntax.number", type = "text_muted", error = "error", go = "ok",
+  },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor
   terminal = {
@@ -105,6 +113,7 @@ return {
     tabbar_height = 38, -- a tab per buffer over each pane; 0 hides it
     line_numbers = "relative", -- "off", "absolute", or "relative" (the cursor line's number, distances elsewhere)
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
+    breakpoint = "●", -- in the gutter of a line with a debugger breakpoint
   },
   anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140 },
 }

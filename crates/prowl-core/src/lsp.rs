@@ -169,13 +169,13 @@ pub fn inline(line: &str) -> Vec<(Inline, String)> {
     out
 }
 
-enum Out {
+pub(crate) enum Out {
     Msg(Value),
     Change { uri: String, version: u64, text: Rope },
 }
 
 /// From the reader thread: a message, or the server is gone.
-enum In {
+pub(crate) enum In {
     Msg(Value),
     Exit,
 }
@@ -408,7 +408,7 @@ fn frame(v: &Value) -> Vec<u8> {
     out
 }
 
-fn writer(mut stdin: ChildStdin, rx: mpsc::Receiver<Out>) {
+pub(crate) fn writer(mut stdin: ChildStdin, rx: mpsc::Receiver<Out>) {
     for out in rx {
         let v = match out {
             Out::Msg(v) => v,
@@ -446,7 +446,7 @@ fn read_message(r: &mut impl BufRead) -> Option<Value> {
     Some(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-fn reader(stdout: impl Read, tx: mpsc::Sender<In>, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+pub(crate) fn reader(stdout: impl Read, tx: mpsc::Sender<In>, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
     let mut r = BufReader::new(stdout);
     while let Some(v) = read_message(&mut r) {
         if tx.send(In::Msg(v)).is_err() {

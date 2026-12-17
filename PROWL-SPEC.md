@@ -149,7 +149,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 
 - ~~Lua 5.4 or LuaJIT.~~ Lua 5.4 (decision 0002).
 - ~~UI toolkit.~~ Hybrid: egui for the chrome, own text view (decision 0001).
-- Layout: windows and splits only, or also tabs; bars and panels.
-- Exact look and default theme (see the design mockup). Theme file format: Lua tables (decision 0002).
+- Layout: windows and splits only, or also tabs; bars and panels. Splits with a tab bar per pane and the status line so far (decision 0008); settled by the last step of M7, which matches the design artboards.
+- Exact look and default theme (see the design mockup): settled by the last step of M7, which makes Prowl look exactly like the design artboards. Theme file format: Lua tables (decision 0002).
 - ~~Configuration location and format.~~ `~/.config/prowl/init.lua`, Lua (decision 0003). The theme override file is `~/.config/prowl/theme.lua`, own themes go in `~/.config/prowl/themes/` (decisions 0002, 0003).
 - ~~Git via `gix` or via the CLI.~~ The `git` command (decision 0008).

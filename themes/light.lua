@@ -27,6 +27,7 @@ return {
   popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C",
     accent = "accent", chip = "surface", strip = "bg", key = "line" },
   search = { match = "#F1E2C4", current = "#E6C48A" },
+  debug = { line = "#F3E3CF" }, -- the line the program stopped at
   fold = "#E6E2D8",
   diagnostic = { error_bg = "#EFDEDC", warn_bg = "#EBE4D5", info_bg = "#DFE4E8", hint_bg = "surface" },
   syntax = {

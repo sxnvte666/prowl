@@ -497,6 +497,15 @@ impl TextRenderer {
                 animating |= self.draw_picture(device, queue, p, r, clip, theme, dt);
                 continue;
             }
+            let b = &editor.buffers[bi];
+            if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() {
+                // A Markdown preview, build, git or debug buffer: the UI draws it over this background.
+                let bg = if b.md.is_some() { theme.md_bg } else if b.build.is_some() { theme.build_bg } else if b.git.is_some() { theme.git_bg } else { theme.debug_bg };
+                let start = self.instances.len() as u32;
+                self.instances.push(Instance { rect: [r.x, r.y, r.w, r.h], uv: [0.0; 4], color: linear(bg) });
+                self.draws.push((clip, start..start + 1, None));
+                continue;
+            }
             let focused = vi == editor.focus;
             // The focused view of a terminal sizes it, else its first one: two would fight.
             let sizes = focused || editor.views[editor.focus].buf != bi && editor.views.iter().position(|v| v.buf == bi) == Some(vi);
@@ -559,6 +568,9 @@ impl TextRenderer {
             }
             let first_row = v.scroll_y.value.floor() as usize;
             let first = b.line_of(first_row).min(rope.len_lines() - 1);
+            // The debugger: this file's breakpoints, and the line the shown frame is at.
+            let breakpoints = b.path.as_ref().and_then(|p| editor.debug.breakpoints.get(p)).map_or(&[][..], Vec::as_slice);
+            let stopped = editor.debug.at.as_ref().filter(|(p, _)| b.path.as_ref() == Some(p)).map(|a| a.1);
             // Line range of what is shown (hidden lines inside it are searched too, not drawn).
             let last = b.shown_lines(first).take(v.rows + 2).last().map_or(first, |l| l + 1);
             self.hl.clear();
@@ -611,6 +623,9 @@ impl TextRenderer {
                     let ls = rope.line_to_char(l);
                     let le = ls + line_len(rope, l);
                     if pass == 0 {
+                        if stopped == Some(l) {
+                            self.instances.push(solid([r.x, y, r.w, lh], theme.debug_line));
+                        }
                         if b.closed_at(l).is_some() {
                             self.instances.push(solid([r.x, y, r.w, lh], theme.fold));
                         }
@@ -730,9 +745,28 @@ impl TextRenderer {
                     let _ = write!(text, "{n}");
                     let width = self.shaper.get(&text).width;
                     let shaped = &self.shaper.lines[text.as_str()];
-                    let color = if current { theme.gutter_number_current } else { theme.gutter_number };
+                    let y = oy + row as f32 * lh;
+                    let color = if stopped == Some(l) {
+                        self.instances.push(solid([r.x, y, gw + pad, lh], theme.debug_line));
+                        self.instances.push(solid([r.x, y, 2.0 * thin, lh], theme.debug_accent));
+                        theme.debug_accent
+                    } else if current {
+                        theme.gutter_number_current
+                    } else {
+                        theme.gutter_number
+                    };
                     let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
-                    atlas.push(&shaped.glyphs, (r.x + gw - width, oy + row as f32 * lh + self.baseline), &mut self.instances, |_| color);
+                    atlas.push(&shaped.glyphs, (r.x + gw - width, y + self.baseline), &mut self.instances, |_| color);
+                    // A breakpoint: its mark in the padding before the number.
+                    // shortcut: with line numbers off there is no gutter and no breakpoint mark; give it a column of its own if that setting gets used.
+                    if let Some(bp) = breakpoints.iter().find(|bp| bp.line == l) {
+                        let mark = theme.breakpoint.as_str();
+                        let width = self.shaper.get(mark).width;
+                        let shaped = &self.shaper.lines[mark];
+                        let color = if bp.condition.is_some() { theme.debug_condition } else { theme.debug_breakpoint };
+                        let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                        atlas.push(&shaped.glyphs, (r.x + ((pad - width) / 2.0).max(0.0), y + self.baseline), &mut self.instances, |_| color);
+                    }
                 }
             }
             self.draws.push((clip, start..self.instances.len() as u32, None));

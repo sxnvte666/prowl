@@ -75,6 +75,18 @@ impl Layout {
         walk(self, i, to, &mut 0);
     }
 
+    /// Sets the share of the first side of the split that view `v` is directly in.
+    pub fn ratio_above(&mut self, v: usize, to: f32) -> bool {
+        match self {
+            Layout::Split { ratio, a, b, .. } if **a == Layout::View(v) || **b == Layout::View(v) => {
+                *ratio = to;
+                true
+            }
+            Layout::Split { a, b, .. } => a.ratio_above(v, to) || b.ratio_above(v, to),
+            Layout::View(_) => false,
+        }
+    }
+
     pub fn split(&mut self, target: usize, new: usize, vertical: bool) -> bool {
         match self {
             Layout::View(v) if *v == target => {

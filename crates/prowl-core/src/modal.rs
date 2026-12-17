@@ -209,6 +209,9 @@ impl Editor {
         if self.buf().git.is_some() {
             return &["git", "text"];
         }
+        if let Some(d) = &self.buf().debug {
+            return if d.console { &["debug.console", "text"] } else { &["debug", "text"] };
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
@@ -1019,6 +1022,7 @@ impl Editor {
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
             PaletteKind::Branch => self.git_branch_new(&p.input),
+            PaletteKind::Debug(what) => self.debug_prompt(what, &p.input),
             PaletteKind::Agent => {
                 if let Some(row) = item {
                     self.ai_start(&row);
@@ -1173,6 +1177,9 @@ impl Editor {
         }
         if self.buf().git.is_some() {
             return "GIT";
+        }
+        if self.buf().debug.is_some() {
+            return "DEBUG";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

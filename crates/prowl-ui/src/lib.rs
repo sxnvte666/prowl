@@ -339,6 +339,8 @@ impl StatusBar {
                     PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
                     PaneKind::Build(b) => draw_build(p, area, theme, pane.buf, b, &mut self.md.links, dt),
                     PaneKind::Git(g, menu) => draw_git(p, area, theme, pane.buf, g, *menu, &mut self.md, dt),
+                    PaneKind::Debug(d, dp) if dp.console => draw_debug_console(p, area, theme, d, dp, dt),
+                    PaneKind::Debug(d, dp) => draw_debug(p, area, theme, pane.buf, d, dp, &mut self.md.links, dt),
                 };
             }
             let seen = &self.md.seen;
@@ -1149,6 +1151,8 @@ pub enum PaneKind<'a> {
     Build(&'a mut prowl_core::build::Build),
     /// The git buffer, and the key menu waiting for its next key.
     Git(&'a mut prowl_core::git::Git, Option<&'a GitMenu>),
+    /// A debug pane (side or console), and the session it shows.
+    Debug(&'a prowl_core::debug::Debug, &'a mut prowl_core::debug::Pane),
 }
 
 /// A key menu: its title and (key, what it does) for each item.
@@ -2112,3 +2116,241 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     moving
 }
 
+/// Fades a pane's painter in and returns it clipped to `area`, with the inner rect (risen while
+/// fading) and whether the fade still moves.
+fn fade_in(p: &egui::Painter, area: Rect, theme: &Theme, fade: &mut Smooth, dt: f32) -> (egui::Painter, Rect, bool) {
+    fade.target = 1.0;
+    let moving = fade.step(dt, theme.popup_anim_ms);
+    let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
+    p.multiply_opacity(fade.value);
+    (p, area.shrink(theme.padding).translate(Vec2::new(0.0, (1.0 - fade.value) * theme.padding / 2.0)), moving)
+}
+
+/// `text` cut with "…" to `width`.
+fn cut(p: &egui::Painter, text: &str, font: &FontId, c: Rgb, width: f32) -> std::sync::Arc<egui::Galley> {
+    p.layout_job(clipped(text, font, c, width))
+}
+
+/// The debugger's side pane (design artboard "Debugger"): the session's state and buttons, then
+/// panels for the call stack, the variables tree, watches and breakpoints, the focused one
+/// outlined, rows clickable. True while anything moves.
+#[allow(clippy::too_many_arguments)]
+fn draw_debug(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &prowl_core::debug::Debug, dp: &mut prowl_core::debug::Pane, links: &mut Vec<(Rect, usize, usize)>, dt: f32) -> bool {
+    use prowl_core::debug::{BREAKPOINTS, BUTTON, BUTTONS, STACK, VARS, WATCH};
+    let (p, inner, moving) = fade_in(p, area, theme, &mut dp.fade, dt);
+    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
+    let font = FontId::proportional(fs);
+    let mono = FontId::monospace(fs);
+    let small = FontId::proportional((fs * 0.85).round());
+    let rh = (fs * 2.0).round();
+    let w = inner.width();
+
+    // State: a dot (paused, running, none), the adapter and what it does; the buttons under it.
+    let s = d.session.as_ref();
+    let dot = match s {
+        Some(s) if s.stopped => theme.debug_condition,
+        Some(_) => theme.debug_go,
+        None => theme.debug_muted,
+    };
+    let cy = inner.top() + rh / 2.0;
+    p.circle_filled(Pos2::new(inner.left() + fs / 2.0, cy), fs * 0.3, color(dot));
+    let (state, thread) = s.map_or(("no session · F5 starts one · q closes", String::new()), |s| (s.state.as_str(), s.thread.map_or(String::new(), |t| format!("  thread {t}"))));
+    let g = cut(&p, state, &font, theme.debug_text, w - 1.5 * fs);
+    let tx = inner.left() + 1.5 * fs + g.size().x;
+    p.galley(Pos2::new(inner.left() + 1.5 * fs, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+    let g = cut(&p, &thread, &small, theme.debug_muted, (inner.right() - tx).max(0.0));
+    p.galley(Pos2::new(tx, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+    // The buttons, on as many rows as the pane's width needs.
+    let mut x = inner.left();
+    let mut by = inner.top() + rh + pad / 2.0;
+    for (k, (_, label)) in BUTTONS.iter().enumerate() {
+        let c = match k {
+            0 => theme.debug_go,
+            5 => theme.debug_error,
+            _ => theme.debug_text,
+        };
+        let g = p.layout_no_wrap(label.to_string(), small.clone(), color(c));
+        let mut r = Rect::from_min_size(Pos2::new(x, by), Vec2::new(g.size().x + pad, rh * 0.9));
+        if r.right() > inner.right() && x > inner.left() {
+            by += rh;
+            r = r.translate(Vec2::new(inner.left() - x, rh));
+        }
+        p.rect_filled(r, rad, color(theme.debug_key_bg));
+        p.galley(r.center() - g.size() / 2.0, g, Color32::PLACEHOLDER);
+        links.push((r, buf, BUTTON + k));
+        x = r.right() + pad / 3.0;
+    }
+
+    // The panels: call stack (up to 8 rows), watches (4), breakpoints (5); variables get the rest.
+    let head = pad + rh * 0.8;
+    let foot = (fs * 2.4).round();
+    let height = |rows: usize| head + rh * rows.max(1) as f32 + pad / 2.0;
+    let top = by + rh * 0.9 + pad;
+    let n = [d.len(STACK).min(8), 0, d.len(WATCH).min(4), d.len(BREAKPOINTS).min(5)];
+    let vars_h = (inner.bottom() - foot - top - height(n[0]) - height(n[2]) - height(n[3]) - 4.0 * pad).max(height(1));
+    let mut y = top;
+    for panel in [STACK, VARS, WATCH, BREAKPOINTS] {
+        let h = if panel == VARS { vars_h } else { height(n[panel]) };
+        let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(w, h));
+        y = r.bottom() + pad;
+        let on = d.panel == panel;
+        p.rect_filled(r, rad, color(theme.debug_panel));
+        if on {
+            p.rect_stroke(r, rad, Stroke::new(theme.border_width, color(theme.debug_accent).gamma_multiply(0.35)), StrokeKind::Inside);
+        }
+        let title = ["Call stack", "Variables", "Watch", "Breakpoints"][panel];
+        let t = p.text(Pos2::new(r.left() + pad, r.top() + pad), Align2::LEFT_TOP, title.to_uppercase(), small.clone(), color(if on { theme.debug_accent } else { theme.debug_muted }));
+        let count = d.len(panel);
+        if count > 0 {
+            key_cap(&p, t.right() + pad / 2.0, t.center().y, &count.to_string(), theme, [theme.debug_key_bg, theme.debug_muted]);
+        }
+        let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+        let fit = (((r.height() - head - pad / 2.0) / rh + 0.01).floor() as usize).max(1); // + 0.01: rounding must not drop the last row
+        let first = (d.sel[panel] + 1).saturating_sub(fit);
+        let (left, right) = (r.left() + pad, r.right() - pad);
+        // Row `i`: its center line, filled when selected (fainter in a panel without the focus), clickable.
+        let mut row = |i: usize| {
+            let cy = r.top() + head + rh * (i - first) as f32 + rh / 2.0;
+            let rr = Rect::from_center_size(Pos2::new(r.center().x, cy), Vec2::new(r.width(), rh));
+            if i == d.sel[panel] {
+                pc.rect_filled(rr, 0.0, color(theme.debug_selected).gamma_multiply(if on { 1.0 } else { 0.45 }));
+            }
+            links.push((rr, buf, panel << 20 | i));
+            cy
+        };
+        // A row's right-hand text, then its left-hand text in what is left.
+        let pair = |cy: f32, x: f32, l: &str, lc: Rgb, rt: &str, rc: Rgb| {
+            let g = cut(&pc, rt, &mono, rc, (right - x) * 0.5);
+            let rx = right - g.size().x;
+            pc.galley(Pos2::new(rx, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            let g = cut(&pc, l, &mono, lc, (rx - pad - x).max(fs));
+            pc.galley(Pos2::new(x, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+        };
+        let empty = match panel {
+            STACK => "not paused",
+            VARS => "not paused",
+            WATCH => "a adds a watch",
+            _ => "F9 sets one on the cursor line",
+        };
+        if count == 0 {
+            pc.text(Pos2::new(left, r.top() + head + rh / 2.0), Align2::LEFT_CENTER, empty, small.clone(), color(theme.debug_muted));
+        }
+        match panel {
+            STACK => {
+                let frames = s.map_or(&[][..], |s| s.frames.as_slice());
+                for (i, f) in frames.iter().enumerate().skip(first).take(fit) {
+                    let cy = row(i);
+                    if i == d.frame {
+                        pc.rect_filled(Rect::from_min_size(Pos2::new(r.left(), cy - rh / 2.0), Vec2::new(3.0, rh)), 0.0, color(theme.debug_accent));
+                    }
+                    let at = f.path.as_ref().map_or(String::new(), |p| format!("{}:{}", p.file_name().unwrap_or_default().to_string_lossy(), f.line + 1));
+                    let n = pc.text(Pos2::new(left, cy), Align2::LEFT_CENTER, i.to_string(), mono.clone(), color(theme.debug_muted));
+                    pair(cy, n.right() + pad, &f.name, theme.debug_text, &at, theme.debug_muted);
+                }
+            }
+            VARS => {
+                for (i, v) in d.vars.iter().enumerate().skip(first).take(fit) {
+                    let cy = row(i);
+                    let x = left + v.depth.saturating_sub(1) as f32 * fs;
+                    if v.reference > 0 {
+                        pc.text(Pos2::new(x, cy), Align2::LEFT_CENTER, if v.open { "▾" } else { "▸" }, mono.clone(), color(theme.debug_muted));
+                    }
+                    let x = x + fs;
+                    if v.depth == 0 {
+                        pc.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &v.name, small.clone(), color(theme.debug_muted));
+                        continue;
+                    }
+                    let name = pc.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &v.name, mono.clone(), color(theme.debug_name));
+                    let ty = cut(&pc, &v.ty, &small, theme.debug_type, (right - name.right()) * 0.3);
+                    let tx = name.right() + pad / 2.0;
+                    let tw = ty.size().x;
+                    pc.galley(Pos2::new(tx, cy - ty.size().y / 2.0), ty, Color32::PLACEHOLDER);
+                    let g = cut(&pc, &v.value, &mono, theme.debug_value, right - tx - tw - pad);
+                    pc.galley(Pos2::new(right - g.size().x, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+                }
+            }
+            WATCH => {
+                for (i, (expr, value)) in d.watches.iter().enumerate().skip(first).take(fit) {
+                    let cy = row(i);
+                    pair(cy, left, expr, theme.debug_text, value, theme.debug_value);
+                }
+            }
+            _ => {
+                for (i, (path, b)) in d.breakpoint_rows().enumerate().skip(first).take(fit) {
+                    let cy = row(i);
+                    let c = if b.condition.is_some() { theme.debug_condition } else { theme.debug_breakpoint };
+                    let m = pc.text(Pos2::new(left, cy), Align2::LEFT_CENTER, &theme.breakpoint, mono.clone(), color(c).gamma_multiply(if b.verified || s.is_none() { 1.0 } else { 0.5 }));
+                    let at = format!("{}:{}", path.file_name().unwrap_or_default().to_string_lossy(), b.line + 1);
+                    pair(cy, m.right() + pad / 2.0, &at, theme.debug_text, b.condition.as_deref().unwrap_or(""), theme.debug_muted);
+                }
+            }
+        }
+    }
+
+    // The keys of this pane.
+    let fy = inner.bottom() - foot / 2.0;
+    let mut hx = inner.left();
+    for (k, what) in [("Tab", "panel"), ("Enter", "open"), ("x", "remove"), ("a", "watch"), ("e", "eval")] {
+        hx += key_cap(&p, hx, fy, k, theme, [theme.debug_key_bg, theme.debug_muted]) + pad / 3.0;
+        hx = p.text(Pos2::new(hx, fy), Align2::LEFT_CENTER, what, small.clone(), color(theme.debug_muted)).right() + pad;
+    }
+    moving
+}
+
+/// The debug console: what the program and the adapter printed, and expressions evaluated with
+/// their results, the newest at the bottom (followed unless scrolled up). True while anything moves.
+fn draw_debug_console(p: &egui::Painter, area: Rect, theme: &Theme, d: &prowl_core::debug::Debug, dp: &mut prowl_core::debug::Pane, dt: f32) -> bool {
+    use prowl_core::debug::Line;
+    let (p, inner, mut moving) = fade_in(p, area, theme, &mut dp.fade, dt);
+    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
+    let font = FontId::proportional(fs);
+    let mono = FontId::monospace(fs);
+    let small = FontId::proportional((fs * 0.85).round());
+    p.rect_filled(inner, rad, color(theme.debug_panel));
+    let head_h = (fs * 2.6).round();
+    let ty = inner.top() + head_h / 2.0;
+    let t = p.text(Pos2::new(inner.left() + pad, ty), Align2::LEFT_CENTER, "DEBUG CONSOLE", small.clone(), color(theme.debug_muted));
+    let mut hx = t.right() + 1.5 * pad;
+    for (k, what) in [("e", "evaluate (the adapter's console: p expr)"), ("j k", "scroll"), ("G", "follow")] {
+        hx += key_cap(&p, hx, ty, k, theme, [theme.debug_key_bg, theme.debug_muted]) + pad / 3.0;
+        hx = p.text(Pos2::new(hx, ty), Align2::LEFT_CENTER, what, small.clone(), color(theme.debug_muted)).right() + pad;
+    }
+    if let Some(f) = d.session.as_ref().and_then(|s| s.frames.get(d.frame)) {
+        let g = cut(&p, &format!("frame {} · {}", d.frame, f.name), &font, theme.debug_muted, (inner.right() - hx - pad).max(0.0));
+        p.galley(Pos2::new(inner.right() - pad - g.size().x, ty - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+    }
+    let sep = inner.top() + head_h;
+    p.rect_filled(Rect::from_min_size(Pos2::new(inner.left(), sep), Vec2::new(inner.width(), theme.border_width)), 0.0, color(theme.debug_border));
+    let view = Rect::from_min_max(Pos2::new(inner.left(), sep + pad / 2.0), Pos2::new(inner.right(), inner.bottom() - pad / 2.0));
+    let lh = (fs * 1.6).round();
+    dp.height = d.console.len() as f32 * lh;
+    (dp.page, dp.line) = (view.height(), lh);
+    let max = (dp.height - dp.page).max(0.0);
+    dp.scroll.target = if dp.follow { max } else { dp.scroll.target.clamp(0.0, max) };
+    moving |= dp.scroll.step(dt, theme.scroll_anim_ms);
+    let pv = p.with_clip_rect(view.intersect(p.clip_rect()));
+    let tx = view.left() + pad;
+    for (i, (kind, text)) in d.console.iter().enumerate().skip((dp.scroll.value / lh).max(0.0) as usize) {
+        let ly = view.top() + i as f32 * lh - dp.scroll.value;
+        if ly > view.bottom() {
+            break;
+        }
+        let mut x = tx;
+        if *kind == Line::Input {
+            x = pv.text(Pos2::new(x, ly + lh / 2.0), Align2::LEFT_CENTER, "> ", mono.clone(), color(theme.debug_accent)).right();
+        }
+        let c = match kind {
+            Line::Program | Line::Input => theme.debug_text,
+            Line::Error => theme.debug_error,
+            Line::Info => theme.debug_muted,
+            Line::Result => theme.debug_value,
+        };
+        // shortcut: long console lines are cut with "…"; wrap them as the build output does if that hides too much.
+        let g = cut(&pv, text, &mono, c, (view.right() - pad - x).max(fs));
+        pv.galley(Pos2::new(x, ly + (lh - g.size().y) / 2.0), g, Color32::PLACEHOLDER);
+    }
+    if d.console.is_empty() {
+        pv.text(view.center(), Align2::CENTER_CENTER, "no output yet", font, color(theme.debug_muted));
+    }
+    moving
+}

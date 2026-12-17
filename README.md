@@ -95,6 +95,8 @@ prowl.theme.set("light")                          -- startup theme
 prowl.option.set("regex.ignorecase", true)        -- default false
 prowl.option.set("regex.smartcase", false)        -- default true: an uppercase letter matches case
 prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passes patterns untouched
+prowl.option.set("debug.adapter", "gdb")          -- default "lldb" (lldb-dap); what F5 and SPC d d start
+prowl.option.set("cmdline.completion", false)     -- default true: the `:` line lists what Tab completes
 ```
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
@@ -140,6 +142,7 @@ Git buffer: `git.bg`, `git.panel`, `git.border`, `git.key_bg`, `git.text`, `git.
 (status letters), `git.added` and `git.removed` (diff lines), `git.hash` (commit hashes).
 
 Debugger: `debug.bg`, `debug.panel`, `debug.border`, `debug.key_bg` (buttons, key caps), `debug.text`, `debug.muted`,
+`debug.error`, `debug.go` (Continue); `ui.breakpoint` is the gutter mark (default `●`).
 
 ## Measuring latency (Hyprland)
 

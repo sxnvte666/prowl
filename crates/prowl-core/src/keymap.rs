@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers).
-pub const LAYERS: [&str; 22] = ["image", "markdown", "build", "git", "git.message", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 24] = ["image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -200,6 +200,38 @@ impl Default for Keymaps {
             ("q", "markdown.preview"),
             ("tab", "markdown.toggle_details"),
             (":", "command.line"),
+        ]);
+        bind("debug", &[
+            ("j", "debug.down"),
+            ("down", "debug.down"),
+            ("k", "debug.up"),
+            ("up", "debug.up"),
+            ("tab", "debug.panel_next"),
+            ("l", "debug.panel_next"),
+            ("S-tab", "debug.panel_previous"),
+            ("h", "debug.panel_previous"),
+            ("enter", "debug.open"),
+            ("x", "debug.delete"),
+            ("a", "debug.watch"),
+            ("e", "debug.evaluate"),
+            ("c", "debug.continue"),
+            ("n", "debug.next"),
+            ("s", "debug.step_in"),
+            ("o", "debug.step_out"),
+            ("q", "debug.panes"),
+        ]);
+        bind("debug.console", &[
+            ("e", "debug.evaluate"),
+            ("i", "debug.evaluate"),
+            ("j", "debug.scroll_down"),
+            ("down", "debug.scroll_down"),
+            ("k", "debug.scroll_up"),
+            ("up", "debug.scroll_up"),
+            ("C-d", "debug.half_page_down"),
+            ("C-u", "debug.half_page_up"),
+            ("G", "debug.bottom"),
+            ("end", "debug.bottom"),
+            ("q", "debug.panes"),
         ]);
         bind("git", &[
             ("j", "git.next"),
@@ -475,6 +507,16 @@ impl Default for Keymaps {
             ("space m p", "markdown.preview"),
             ("space m d", "markdown.toggle_details"),
             ("space c b", "build.open"),
+            ("space d d", "debug.start"),
+            ("space d g", "debug.start_gdb"),
+            ("space d p", "debug.panes"),
+            ("space d b", "debug.toggle_breakpoint"),
+            ("space d c", "debug.condition"),
+            ("space d B", "debug.clear_breakpoints"),
+            ("space d e", "debug.evaluate"),
+            ("space d w", "debug.watch"),
+            ("space d q", "debug.stop"),
+            ("space d r", "debug.restart"),
             ("space l g", "git.status"),
             ("space a c", "ai.toggle"),
             ("space a f", "ai.focus"),

@@ -99,6 +99,8 @@ pub struct Editor {
     pub search: Search,
     pub languages: Languages,
     pub lsp: crate::lsp::Lsp,
+    /// Breakpoints and the debug session (debug.rs).
+    pub debug: crate::debug::Debug,
     /// Where the recent files list is kept, set by the app (None: not kept).
     pub recent_file: Option<std::path::PathBuf>,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
@@ -185,6 +187,7 @@ impl Registry {
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
         crate::build::commands(&mut m);
+        crate::debug::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
         crate::picture::commands(&mut m);
@@ -224,6 +227,7 @@ impl Editor {
             search: Search::default(),
             languages: Languages::default(),
             lsp: Default::default(),
+            debug: Default::default(),
             recent_file: None,
             armed: None,
             was_armed: None,
@@ -532,7 +536,7 @@ impl Editor {
     }
 
     /// `zz`: scrolls so the cursor's line is in the middle of the view (smoothly, as any scroll).
-    fn center(&mut self) {
+    pub(crate) fn center(&mut self) {
         let v = &mut self.views[self.focus];
         let b = &self.buffers[v.buf];
         let row = b.row_of(b.rope.char_to_line(v.sel.head));

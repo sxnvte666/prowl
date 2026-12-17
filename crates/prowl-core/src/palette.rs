@@ -41,6 +41,8 @@ pub enum Kind {
     FileRename,
     /// The git buffer's new branch name: no list.
     Branch,
+    /// The debugger's prompts (debug.rs), by what they ask: no list.
+    Debug(&'static str),
     /// Which agent to start (ai.rs).
     Agent,
     /// The bindings in effect (`help.keymap`): titles, their keys dimmed; no typing, `q` closes.
@@ -228,6 +230,7 @@ impl Palette {
             Kind::FileRename => "rename to",
             Kind::Branch => "new branch",
             Kind::Agent => "agent",
+            Kind::Debug(what) => what,
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",
             Kind::Keymap => "keymap · j k move, / search, q closes",
