@@ -71,6 +71,8 @@ return {
     selected = "surface_alt", popup = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
     hash = "syntax.property", blame = "text_muted", modified = "warn", untracked = "info", ignored = "text_muted",
   },
+  -- gutter marks of lines added, changed and removed since the git index
+  gutter = { diff = { add = "ok", change = "warn", delete = "error" } },
   -- debugger: pane background, panels, borders, key caps, text, dim text, accent, the selected
   -- row, the line the program stopped at, breakpoints and conditional ones (gutter and list),
   -- variable names, values and types, errors, the continue button

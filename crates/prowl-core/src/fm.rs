@@ -64,6 +64,8 @@ const SNIFF: usize = 8192;
 pub struct Entry {
     pub name: String,
     pub dir: bool,
+    /// Its git state (the current and parent columns; clean elsewhere).
+    pub git: crate::vcs::State,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +149,7 @@ pub struct Menu {
 fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
     let mut v: Vec<Entry> = std::fs::read_dir(dir)?
         .flatten()
-        .map(|e| Entry { name: e.file_name().to_string_lossy().into_owned(), dir: e.path().is_dir() })
+        .map(|e| Entry { name: e.file_name().to_string_lossy().into_owned(), dir: e.path().is_dir(), git: Default::default() })
         .filter(|e| hidden || !e.name.starts_with('.'))
         .collect();
     v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -212,6 +214,18 @@ impl FileManager {
         let own = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
         self.parent = self.dir.parent().and_then(|p| list(p, self.hidden).ok()).unwrap_or_default();
         self.parent_sel = own.and_then(|n| self.parent.iter().position(|e| e.name == n));
+        if let Some((prefix, list)) = crate::vcs::dir_states(&self.dir) {
+            for e in &mut self.entries {
+                e.git = crate::vcs::state_of(&list, &format!("{prefix}{}", e.name), e.dir);
+            }
+            // The parent column, when the parent is in the repository too.
+            if let Some(up) = prefix.strip_suffix('/') {
+                let up = up.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+                for e in &mut self.parent {
+                    e.git = crate::vcs::state_of(&list, &format!("{up}{}", e.name), e.dir);
+                }
+            }
+        }
         self.update_preview();
         Ok(())
     }
@@ -794,7 +808,7 @@ mod tests {
         fm.step(1);
         assert_eq!(fm.preview, Preview::Note("binary, 3 bytes".into()));
         fm.step(-5);
-        assert_eq!(fm.preview, Preview::Dir(vec![Entry { name: "inner".into(), dir: true }]));
+        assert_eq!(fm.preview, Preview::Dir(vec![Entry { name: "inner".into(), dir: true, git: Default::default() }]));
         fm.go(root.join("b_dir"), None).unwrap();
         assert_eq!(fm.preview, Preview::Note("empty".into()));
         fm.go(root.clone(), Some("b_dir")).unwrap();

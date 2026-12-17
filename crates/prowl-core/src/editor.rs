@@ -78,6 +78,8 @@ pub struct Editor {
     pub font_zoom: i32,
     /// Resize mode (`SPC <arrow>`): arrows and h j k l move the focused window's dividers until Esc.
     pub resize_mode: bool,
+    /// The cursor line's blame at its end (`git.blame`, `SPC l b`).
+    pub blame: bool,
     /// Up/Down on the `:` line: what was typed before the first Up, and the history entry shown.
     pub(crate) ex_nav: Option<(String, usize)>,
     /// Theme to switch to, by name (`theme.set`); the app loads it.
@@ -206,6 +208,7 @@ impl Registry {
         crate::mc::commands(&mut m);
         crate::build::commands(&mut m);
         crate::cmdline::commands(&mut m);
+        crate::vcs::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
@@ -232,6 +235,7 @@ impl Editor {
             reload_theme: false,
             font_zoom: 0,
             resize_mode: false,
+            blame: false,
             ex_nav: None,
             theme_request: None,
             update_grammars: false,
@@ -521,6 +525,7 @@ impl Editor {
             Err(e) => return self.message = format!("save failed: {e}"),
         };
         self.lsp_saved(bi);
+        self.git_file_refresh(bi);
     }
 
     /// `:w path`: a buffer without a file gets this one and is saved; a buffer with one is
@@ -670,6 +675,7 @@ impl Editor {
         if let Some(b) = self.buffers[buf].build.as_deref_mut() {
             b.check_stale();
         }
+        self.git_file_refresh(buf);
         self.check_disk();
     }
 

@@ -283,7 +283,7 @@ struct App {
     panes: Vec<(usize, Rect)>,
     /// Each pane's tab strip (view, buffer, rect) and every buffer's name and dirty flag.
     tab_panes: Vec<(usize, usize, [f32; 4], std::ops::Range<usize>)>,
-    tab_names: Vec<(String, bool)>,
+    tab_names: Vec<(String, bool, Option<prowl_core::theme::Rgb>)>,
     tab_bufs: Vec<usize>,
     /// Each split's divider (gap, split number, side by side, the rect it divides), and the one
     /// being dragged; the pointer shows a resize arrow over one.
@@ -493,6 +493,7 @@ impl ApplicationHandler<Wake> for App {
             editor.attach_syntax(i);
             editor.attach_lsp(i);
         }
+        editor.git_file_refresh(editor.view().buf);
         if !errors.is_empty() {
             editor.message = errors.join("; ");
         }
@@ -1012,7 +1013,14 @@ impl ApplicationHandler<Wake> for App {
                         self.tab_panes.push((*vi, v.buf, [r.x, r.y, r.w, th.min(r.h)], start..self.tab_bufs.len()));
                         (r.y, r.h) = (r.y + th, (r.h - th).max(0.0));
                     }
-                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty())));
+                    let theme = &self.theme;
+                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty(), b.vcs.as_ref().and_then(|g| g.state.color(theme)))));
+                }
+                // `font.bigger` and the like: the code font only (shapes again, so only on a change).
+                let zoom = 1.0 + 0.1 * st.editor.font_zoom as f32;
+                if zoom != st.renderer.zoom {
+                    st.renderer.zoom = zoom;
+                    st.renderer.set_theme(&self.theme, st.window.scale_factor() as f32);
                 }
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
                 // Each preview in its first pane, with the line of its source's cursor (the focused view's, else the first one showing it).

@@ -11,6 +11,7 @@ use prowl_core::{
     modal::Mode,
     picture::Picture,
     terminal::{self, Terminal},
+    vcs::Mark,
     theme::{CursorShape, LineNumbers, Rgb, Theme, linear},
 };
 use ropey::Rope;
@@ -573,6 +574,9 @@ impl TextRenderer {
             let first = b.line_of(first_row).min(rope.len_lines() - 1);
             // The debugger: this file's breakpoints, and the line the shown frame is at.
             let breakpoints = b.path.as_ref().and_then(|p| editor.debug.breakpoints.get(p)).map_or(&[][..], Vec::as_slice);
+            // Git: lines changed since the index, and the cursor line's blame.
+            let git_marks = b.vcs.as_ref().map_or(&[][..], |g| g.marks.as_slice());
+            let blame = b.vcs.as_ref().filter(|_| editor.blame && vi == editor.focus).and_then(|g| g.blame.get(cl));
             let stopped = editor.debug.at.as_ref().filter(|(p, _)| b.path.as_ref() == Some(p)).map(|a| a.1);
             // Line range of what is shown (hidden lines inside it are searched too, not drawn).
             let last = b.shown_lines(first).take(v.rows + 2).last().map_or(first, |l| l + 1);
@@ -713,10 +717,19 @@ impl TextRenderer {
                             line_spans.iter().filter(|s| s.0 <= at && at < s.1).max_by_key(|s| (s.0, std::cmp::Reverse(s.1))).map_or(theme.text, |s| s.2)
                         }
                     });
-                    // The most severe diagnostic starting on the line, as text after it.
-                    if let Some(d) = b.diagnostics.iter().filter(|d| (ls..=le).contains(&d.start)).min_by_key(|d| d.severity) {
+                    // The most severe diagnostic starting on the line, as text after it; else the blame.
+                    let diagnostic = b.diagnostics.iter().filter(|d| (ls..=le).contains(&d.start)).min_by_key(|d| d.severity);
+                    let line_w = shaped.width;
+                    if let Some(msg) = blame.filter(|_| diagnostic.is_none() && l == cl) {
+                        let x = ox + line_w + pad * 3.0;
+                        self.shaper.get(msg);
+                        let shaped = &self.shaper.lines[msg.as_str()];
+                        let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
+                        atlas.push(&shaped.glyphs, (x, y + self.baseline), &mut self.instances, |_| theme.git_blame);
+                    }
+                    if let Some(d) = diagnostic {
                         let msg = d.message.lines().next().unwrap_or_default();
-                        let x = ox + shaped.width + pad * 1.5;
+                        let x = ox + line_w + pad * 1.5;
                         let shaped = self.shaper.get(msg);
                         let width = shaped.width;
                         let shaped = &self.shaper.lines[msg];
@@ -769,8 +782,14 @@ impl TextRenderer {
                     };
                     let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
                     atlas.push(&shaped.glyphs, (r.x + gw - width, y + self.baseline), &mut self.instances, |_| color);
+                    // A git mark: a bar between the number and the text (a removal: a short one at the line's foot).
+                    if let Some(&(_, m)) = git_marks.iter().find(|g| g.0 == l) {
+                        let (bar, x) = ((pad / 4.0).max(2.0 * thin).round(), r.x + gw + pad / 8.0);
+                        let rect = if m == Mark::Delete { [x, y + lh - 2.0 * bar, 2.0 * bar, 2.0 * bar] } else { [x, y, bar, lh] };
+                        self.instances.push(solid(rect, theme.gutter_diff[m as usize]));
+                    }
                     // A breakpoint: its mark in the padding before the number.
-                    // shortcut: with line numbers off there is no gutter and no breakpoint mark; give it a column of its own if that setting gets used.
+                    // shortcut: with line numbers off there is no gutter and no breakpoint or git mark; give them a column of their own if that setting gets used.
                     if let Some(bp) = breakpoints.iter().find(|bp| bp.line == l) {
                         let mark = theme.breakpoint.as_str();
                         let width = self.shaper.get(mark).width;

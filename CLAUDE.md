@@ -26,7 +26,13 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - Test: `cargo test`
 - Run: `cargo run -p prowl -- [files...]`
 - Build tree-sitter grammars into ~/.config/prowl/grammars: run `syntax.update_grammars` in Prowl's palette (needs git, a C compiler, the tree-sitter CLI)
-- Grep and the file finder run `rg`; the file manager's trash runs `gio trash` (needs a trash on that mount; it never deletes for good)
+- The build buffer (`SPC c b`) runs `meson` (configure, compile, test, introspect) or `cmake`/`ctest` through `sh`
+- The git buffer (`SPC l g`) runs `git` (status, diff, add, reset, apply, commit, branch, switch, log, show, stash, push, pull, fetch, remote, rebase)
+- The debugger (`F5`, `SPC d`) runs `lldb-dap` or `gdb -i dap` (GDB 14+)
+- `SPC a c` runs `claude` or `codex` (picked in the palette) in a terminal pane
+- Grep and the file finder run `rg`; the file manager's trash runs `gio trash` (needs a trash on that mount; it never deletes for good); links in the Markdown preview open with `xdg-open`
+- Git test repository for manual-tests/checklists/git.md: `manual-tests/fixtures/git-repo.sh [part2|part3]` (rebuilds ~/dev/prowl-git-test, no remote)
+- Code buffers run `git` too (gutter marks, blame, hunks, states) when a buffer is shown or saved; "Git: Open on Remote" opens with `xdg-open`
 - Latency bench (Hyprland, needs `cargo build --release`, window must stay visible): `scripts/bench.sh [files...]`
 
 Keep this section up to date.

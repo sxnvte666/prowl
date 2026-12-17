@@ -58,6 +58,13 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("link", "accent"),
     ("gutter.number", "text_muted"),
     ("gutter.number_current", "accent"),
+    ("gutter.diff.add", "ok"),
+    ("gutter.diff.change", "warn"),
+    ("gutter.diff.delete", "error"),
+    ("git.blame", "text_muted"),
+    ("git.modified", "warn"),
+    ("git.untracked", "info"),
+    ("git.ignored", "text_muted"),
     ("diagnostic.error", "error"),
     ("diagnostic.warn", "warn"),
     ("diagnostic.info", "info"),
@@ -214,6 +221,12 @@ pub struct Theme {
     /// Line numbers in the gutter, and the cursor line's.
     pub gutter_number: Rgb,
     pub gutter_number_current: Rgb,
+    /// Gutter marks of lines added, changed and removed since the git index.
+    pub gutter_diff: [Rgb; 3],
+    /// The cursor line's blame, after its text.
+    pub git_blame: Rgb,
+    /// Tab names and file manager entries by git state: modified, staged, untracked, ignored.
+    pub git_state: [Rgb; 4],
     pub line_numbers: LineNumbers,
     pub diagnostic_bg: [Rgb; 4],
     /// Terminal buffers: the 16 ANSI colors (programs pick from them), default text and background, cursor.
@@ -422,6 +435,9 @@ impl Theme {
             link: color(t, "link")?,
             gutter_number: color(t, "gutter.number")?,
             gutter_number_current: color(t, "gutter.number_current")?,
+            gutter_diff: [color(t, "gutter.diff.add")?, color(t, "gutter.diff.change")?, color(t, "gutter.diff.delete")?],
+            git_blame: color(t, "git.blame")?,
+            git_state: [color(t, "git.modified")?, color(t, "git.staged")?, color(t, "git.untracked")?, color(t, "git.ignored")?],
             line_numbers: match t.get("ui.line_numbers") {
                 Some(Token::Str(s)) if s == "off" => LineNumbers::Off,
                 Some(Token::Str(s)) if s == "absolute" => LineNumbers::Absolute,

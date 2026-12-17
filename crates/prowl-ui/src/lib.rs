@@ -63,8 +63,8 @@ pub struct StatusBar {
 /// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
 #[derive(Clone, Copy)]
 pub struct Tabs<'a> {
-    /// Buffer names, and whether each has unsaved changes.
-    pub names: &'a [(String, bool)],
+    /// Buffer names, whether each has unsaved changes, and its git state's color (None: clean).
+    pub names: &'a [(String, bool, Option<Rgb>)],
     /// Each pane: its view, the buffer it shows, its strip (physical pixels: x, y, w, h), and
     /// where its tabs (buffer numbers) are in `bufs`.
     pub panes: &'a [(usize, usize, [f32; 4], std::ops::Range<usize>)],
@@ -950,7 +950,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     // The selected row stays near the middle once the list is longer than the column.
     let first = |sel: usize, n: usize| sel.saturating_sub(rows / 2).min(n.saturating_sub(rows));
     let entry = |p: &egui::Painter, col: Rect, top: f32, e: &prowl_core::fm::Entry| {
-        let c = if e.dir { theme.files_dir } else { theme.popup_text };
+        let c = e.git.color(theme).unwrap_or(if e.dir { theme.files_dir } else { theme.popup_text });
         // Marked (Space): the name in the accent color, a bar at the column's right edge.
         let marked = fm.marked.iter().any(|m| m.parent() == Some(fm.dir.as_path()) && m.file_name().is_some_and(|n| *n == *e.name));
         let c = if marked && col == cols[1] {
@@ -1074,8 +1074,9 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
         p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
         let p = p.with_clip_rect(strip);
         // Each tab: its file's icon (as in the file manager) and its name.
-        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty))| {
+        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty, git))| {
             let c = if i == shown { theme.tabbar_active_text } else { theme.tabbar_text };
+            let c = git.unwrap_or(c);
             let (glyph, kind) = prowl_core::fm::icon(name, false);
             let icon = p.layout_no_wrap(glyph.into(), font.clone(), color(theme.icons.get(kind).copied().unwrap_or(c)));
             (icon, p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c)))

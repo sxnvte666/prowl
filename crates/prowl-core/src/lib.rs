@@ -26,4 +26,5 @@ pub mod syntax;
 pub mod terminal;
 pub mod theme;
 pub mod titles;
+pub mod vcs;
 pub mod vimregex;
