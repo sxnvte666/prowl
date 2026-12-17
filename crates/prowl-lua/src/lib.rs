@@ -74,6 +74,9 @@ fn flatten(t: &Table, prefix: &str, into: &mut Tokens) -> Result<(), String> {
             Value::Number(n) => {
                 into.insert(key, Token::Num(n));
             }
+            Value::Boolean(b) => {
+                into.insert(key, Token::Num(if b { 1.0 } else { 0.0 }));
+            }
             Value::Table(t) => flatten(&t, &key, into)?,
             other => return Err(format!("{key}: unsupported value {}", other.type_name())),
         }
@@ -131,7 +134,7 @@ mod tests {
     fn errors_are_reported_and_sandboxed() {
         let mut t = Tokens::new();
         assert!(load_theme("return {", "bad", &mut t).is_err());
-        assert!(load_theme("return { x = true }", "bad", &mut t).unwrap_err().contains("x"));
+        assert!(load_theme("return { x = print }", "bad", &mut t).unwrap_err().contains("x"));
         assert!(load_theme("os.execute('true') return {}", "bad", &mut t).is_err());
     }
 }

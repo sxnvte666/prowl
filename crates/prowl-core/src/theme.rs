@@ -338,6 +338,8 @@ pub struct Theme {
     pub files_columns: [f32; 3],
     pub row_height: f32,
     pub radius: f32,
+    /// `ui.rounded`: false makes every corner square (radius 0, gutter marks too).
+    pub rounded: bool,
     pub cursor_anim_ms: f32,
     /// Fade of the hover card, in and out.
     pub popup_anim_ms: f32,
@@ -556,7 +558,8 @@ impl Theme {
             preview_rows: num(t, "ui.preview_rows")?,
             files_columns: [num(t, "ui.files_parent")?, num(t, "ui.files_current")?, num(t, "ui.files_preview")?],
             row_height: num(t, "ui.row_height")?,
-            radius: num(t, "ui.radius")?,
+            radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.radius")? } else { 0.0 },
+            rounded: num(t, "ui.rounded")? != 0.0,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
             popup_anim_ms: num(t, "anim.popup_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,

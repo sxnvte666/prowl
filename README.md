@@ -128,7 +128,10 @@ Tab bar: each pane's own tabs, every buffer shown in it with its file icon (clic
 `tabbar.active_text`, `tabbar.accent` (the underline, which glides to the shown tab), `tabbar.unfocused`
 (the underline in panes without focus; it fades between the two when focus moves).
 Line numbers: `ui.line_numbers = "relative"` (the default: the cursor line's number, distances
-elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`.
+elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`; git marks
+`gutter.diff.add`, `gutter.diff.change`, `gutter.diff.delete`.
+Corners: `ui.radius` (default 6) for popups, panels, chips and key caps; `ui.rounded = false` makes
+every corner square, the gutter's git marks included.
 Terminal: `terminal.black` … `terminal.white` and `terminal.bright_black` … `terminal.bright_white`
 (the 16 colors programs pick from; bright ones fall back to the plain ones), `terminal.fg`,
 `terminal.bg`, `terminal.cursor`. A program's own RGB colors and the 256-color palette beyond the 16

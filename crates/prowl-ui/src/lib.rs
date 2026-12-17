@@ -1666,7 +1666,7 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
             break;
         }
         let r = Rect::from_min_size(Pos2::new(cx - w, mid - fs * 0.85), Vec2::new(w, fs * 1.7));
-        p.rect_filled(r, r.height() / 2.0, color(theme.build_panel));
+        p.rect_filled(r, if theme.rounded { r.height() / 2.0 } else { 0.0 }, color(theme.build_panel));
         p.galley(Pos2::new(r.left() + pad, mid - g.size().y / 2.0), g, Color32::PLACEHOLDER);
         cx = r.left() - pad / 2.0;
     }
@@ -1724,7 +1724,7 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
             "test" => theme.build_kinds[2],
             _ => theme.build_kinds[1],
         };
-        pc.rect_filled(Rect::from_center_size(Pos2::new(r.left() + pad + 4.0, cy), Vec2::splat(8.0)), 2.0, color(k));
+        pc.rect_filled(Rect::from_center_size(Pos2::new(r.left() + pad + 4.0, cy), Vec2::splat(8.0)), theme.radius / 3.0, color(k));
         pc.text(Pos2::new(r.left() + pad + 16.0, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.build_text));
         pc.text(Pos2::new(r.right() - pad, cy), Align2::RIGHT_CENTER, kind, small.clone(), color(theme.build_muted));
     }
@@ -1790,14 +1790,14 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     p.text(Pos2::new(out_r.right() - 1.5 * pad, ty), Align2::RIGHT_TOP, right, font.clone(), color(theme.build_muted));
     // The bar: ninja's progress, full when done, in the status color.
     let bar = Rect::from_min_size(Pos2::new(out_r.left() + 1.5 * pad, ty + fs * 1.6), Vec2::new(out_r.width() - 3.0 * pad, 6.0));
-    p.rect_filled(bar, 3.0, color(theme.build_key_bg));
+    p.rect_filled(bar, theme.radius / 2.0, color(theme.build_key_bg));
     let frac = match (done, b.progress) {
         (Some(_), _) if b.step.is_some() => 1.0,
         (_, Some((d, t))) => d as f32 / t.max(1) as f32,
         _ => 0.0,
     };
     if frac > 0.0 {
-        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), 3.0, color(sc));
+        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), theme.radius / 2.0, color(sc));
     }
     let sep = out_r.top() + head_h;
     p.rect_filled(Rect::from_min_size(Pos2::new(out_r.left(), sep), Vec2::new(out_r.width(), theme.border_width)), 0.0, color(theme.build_border));
@@ -1860,7 +1860,7 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
                 let strip = Rect::from_min_size(Pos2::new(view.left() + pad, ly), Vec2::new(view.width() - 2.0 * pad, h));
                 let c = if pr.error { theme.build_error } else { theme.build_warn };
                 pv.rect_filled(strip, rad / 2.0, color(if pr.error { theme.build_problem_bg } else { theme.build_panel }));
-                pv.rect_filled(Rect::from_min_size(strip.min, Vec2::new(3.0, h)), 1.0, color(c));
+                pv.rect_filled(Rect::from_min_size(strip.min, Vec2::new(3.0, h)), theme.radius / 6.0, color(c));
                 if b.current == pi {
                     pv.rect_stroke(strip, rad / 2.0, Stroke::new(theme.border_width, color(theme.build_accent)), StrokeKind::Inside);
                 }

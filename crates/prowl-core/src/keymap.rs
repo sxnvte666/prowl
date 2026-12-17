@@ -235,6 +235,7 @@ impl Default for Keymaps {
             (":", "command.line"),
         ]);
         bind("debug", &[
+            (":", "command.line"),
             ("j", "debug.down"),
             ("down", "debug.down"),
             ("k", "debug.up"),
@@ -254,6 +255,7 @@ impl Default for Keymaps {
             ("q", "debug.panes"),
         ]);
         bind("debug.console", &[
+            (":", "command.line"),
             ("e", "debug.evaluate"),
             ("i", "debug.evaluate"),
             ("j", "debug.scroll_down"),
@@ -267,6 +269,7 @@ impl Default for Keymaps {
             ("q", "debug.panes"),
         ]);
         bind("git", &[
+            (":", "command.line"),
             ("j", "git.next"),
             ("down", "git.next"),
             ("k", "git.previous"),

@@ -558,6 +558,8 @@ impl TextRenderer {
             let ox = (r.x + gw + pad - v.scroll_x.value).round();
             let oy = (r.y + pad - v.scroll_y.value * lh).round();
             let solid = |rect, c: Rgb| Instance { rect, uv: [0.0; 4], color: linear(c) };
+            // A solid rect with corners of radius `r` (the shader rounds them; 0: square).
+            let rounded = |rect: [f32; 4], r: f32, c: Rgb| Instance { rect, uv: [0.0, 0.0, 0.0, -r], color: linear(c) };
             let thin = (theme.cursor_width * lh / theme.line_height).max(1.0);
             self.instances.push(solid([r.x, r.y, r.w, r.h], theme.bg));
             self.instances.push(solid([r.x, oy + cl_row as f32 * lh, r.w, lh], theme.cursorline));
@@ -782,11 +784,14 @@ impl TextRenderer {
                     };
                     let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
                     atlas.push(&shaped.glyphs, (r.x + gw - width, y + self.baseline), &mut self.instances, |_| color);
-                    // A git mark: a bar between the number and the text (a removal: a short one at the line's foot).
+                    // A git mark: a bar centered between the number and the text, a gap on both sides
+                    // (a removal: a short one across the line's foot), rounded when the theme is.
                     if let Some(&(_, m)) = git_marks.iter().find(|g| g.0 == l) {
-                        let (bar, x) = ((pad / 4.0).max(2.0 * thin).round(), r.x + gw + pad / 8.0);
-                        let rect = if m == Mark::Delete { [x, y + lh - 2.0 * bar, 2.0 * bar, 2.0 * bar] } else { [x, y, bar, lh] };
-                        self.instances.push(solid(rect, theme.gutter_diff[m as usize]));
+                        let bar = (pad / 4.0).max(2.0 * thin).round();
+                        let x = (r.x + gw + (pad - bar) / 2.0).round();
+                        let rect = if m == Mark::Delete { [x, y + lh - lh / 6.0, bar, lh / 3.0] } else { [x, y + thin, bar, lh - 2.0 * thin] };
+                        let radius = if theme.rounded { bar / 2.0 } else { 0.0 };
+                        self.instances.push(rounded(rect, radius, theme.gutter_diff[m as usize]));
                     }
                     // A breakpoint: its mark in the padding before the number.
                     // shortcut: with line numbers off there is no gutter and no breakpoint or git mark; give them a column of their own if that setting gets used.

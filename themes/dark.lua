@@ -111,6 +111,7 @@ return {
   font = { family = "JetBrainsMono Nerd Font", size = 15, line_height = 24 },
   ui = {
     font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
+    rounded = true, -- false: square corners everywhere (popups, panels, chips, gutter marks)
     cursor_width = 2, cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
     popup_width = 640, popup_rows = 12, row_height = 26, preview_rows = 5,
     files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
