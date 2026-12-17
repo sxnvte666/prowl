@@ -644,6 +644,11 @@ impl Editor {
     fn debug_response(&mut self, v: Value) {
         let Some(s) = &mut self.debug.session else { return };
         let Some(kind) = v["request_seq"].as_i64().and_then(|id| s.pending.remove(&id)) else { return };
+        // A reply about a stop the program has since left (a step sent before it came) is stale; asking
+        // on about a running program shows error rows and can throw lldb's step a line too far.
+        if !s.stopped && matches!(kind, Pending::Stack | Pending::Scopes | Pending::Vars(_)) {
+            return;
+        }
         let ok = v["success"].as_bool().unwrap_or(false);
         let error = || v.get("message").and_then(Value::as_str).or(v["body"]["error"]["format"].as_str()).unwrap_or("failed").to_string();
         let body = &v["body"];
