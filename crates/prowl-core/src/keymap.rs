@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers).
-pub const LAYERS: [&str; 24] = ["image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 26] = ["resize", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -152,8 +152,41 @@ impl Default for Keymaps {
             ("C-p", "palette.open"),
             ("C-P", "palette.open"),
             ("C-o", "buffer.open"),
-            ("f5", "theme.reload"),
+            ("C-+", "font.bigger"),
+            ("C-=", "font.bigger"),
+            ("C--", "font.smaller"),
+            ("C-0", "font.reset"),
+            // The debugger, as in the design (and VS Code): from any buffer.
+            ("f5", "debug.continue"),
+            ("S-f5", "debug.stop"),
+            ("C-S-f5", "debug.restart"),
+            ("f6", "debug.pause"),
+            ("f9", "debug.toggle_breakpoint"),
+            ("f10", "debug.next"),
+            ("f11", "debug.step_in"),
+            ("S-f11", "debug.step_out"),
             ("C-q", "editor.quit"),
+        ]);
+        bind("resize", &[
+            ("left", "window.resize_left"),
+            ("h", "window.resize_left"),
+            ("right", "window.resize_right"),
+            ("l", "window.resize_right"),
+            ("up", "window.resize_up"),
+            ("k", "window.resize_up"),
+            ("down", "window.resize_down"),
+            ("j", "window.resize_down"),
+            ("=", "window.equalize"),
+            ("escape", "window.resize_done"),
+            ("enter", "window.resize_done"),
+        ]);
+        bind("cmdline", &[
+            ("up", "cmdline.history_back"),
+            ("C-p", "cmdline.history_back"),
+            ("down", "cmdline.history_forward"),
+            ("C-n", "cmdline.history_forward"),
+            ("tab", "cmdline.complete"),
+            ("S-tab", "cmdline.complete_prev"),
         ]);
         bind("keymap", &[
             ("j", "palette.next"),
@@ -504,6 +537,10 @@ impl Default for Keymaps {
             ("space .", "files.open_here"),
             ("space c w", "files.open_cwd"),
             ("space t", "terminal.open"),
+            ("space left", "window.resize_left"),
+            ("space right", "window.resize_right"),
+            ("space up", "window.resize_up"),
+            ("space down", "window.resize_down"),
             ("space m p", "markdown.preview"),
             ("space m d", "markdown.toggle_details"),
             ("space c b", "build.open"),

@@ -194,6 +194,9 @@ enum Found {
 
 impl Editor {
     fn chain(&self) -> &'static [&'static str] {
+        if self.resize_mode {
+            return &["resize"];
+        }
         if self.buf().picture.is_some() {
             return &["image", "text"]; // ordinary shortcuts, no modes (spec 3.2)
         }
@@ -276,6 +279,7 @@ impl Editor {
             let layers: &[&str] = match self.palette.as_ref().map(|p| p.kind) {
                 Some(PaletteKind::Keymap) if typed => &["keymap.search", "palette"],
                 Some(PaletteKind::Keymap) => &["keymap", "palette"],
+                Some(PaletteKind::Ex) => &["cmdline", "palette"],
                 _ if typed => &["palette"],
                 _ => &["picker", "palette"],
             };
@@ -946,7 +950,7 @@ impl Editor {
 
     pub(crate) fn open_palette(&mut self, kind: PaletteKind) {
         if kind == PaletteKind::Commands {
-            self.palette = Some(Palette::commands(self.registry.names()));
+            self.palette = Some(Palette::commands(self.registry.names(), &self.read_list("commands")));
             return;
         }
         let items = match kind {
@@ -971,6 +975,8 @@ impl Editor {
             ""
         };
         self.palette = Some(Palette::new(PaletteKind::Ex, Vec::new(), format!("{range}{input}")));
+        self.ex_nav = None;
+        self.ex_candidates();
     }
 
     fn palette_accept(&mut self) {
@@ -994,6 +1000,9 @@ impl Editor {
         let item = p.selected_item().map(String::from);
         match p.kind {
             PaletteKind::Commands => {
+                if let Some(name) = p.selected_id() {
+                    self.push_list("commands", name);
+                }
                 if let Some(cmd) = p.selected_id().and_then(|n| self.registry.get(n)) {
                     cmd(self);
                     self.settle();
@@ -1009,7 +1018,10 @@ impl Editor {
                 None if !p.input.is_empty() => self.open_path(&p.input),
                 None => {}
             },
-            PaletteKind::Ex => self.ex(&p.input),
+            PaletteKind::Ex => {
+                self.push_list("history", &p.input);
+                self.ex(&p.input);
+            }
             PaletteKind::Search => self.search_prompt(&p.input, true),
             PaletteKind::SearchBack => self.search_prompt(&p.input, false),
             PaletteKind::Rename => self.rename(&p.input),
@@ -1154,6 +1166,9 @@ impl Editor {
     }
 
     pub fn mode_name(&self) -> &'static str {
+        if self.resize_mode {
+            return "RESIZE";
+        }
         if self.palette.as_ref().is_some_and(|p| matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack)) {
             return "COMMAND";
         }

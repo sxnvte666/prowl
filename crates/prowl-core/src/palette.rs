@@ -123,6 +123,16 @@ pub struct Palette {
     pub hints: Vec<crate::keymap::Hint>,
     /// The `rg` run filling Files or Grep; dropping the palette stops it.
     pub job: Option<crate::find::Job>,
+    /// Kind::Ex: where the word being completed starts in the input (what filters the items).
+    pub skip: usize,
+}
+
+/// The entries of directory `dir` as typed (`""`: the working directory), folders ending in `/`, sorted.
+pub fn list_dir(dir: &str) -> Vec<String> {
+    let path = if dir.is_empty() { PathBuf::from(".") } else { expand(dir) };
+    let mut items: Vec<String> = std::fs::read_dir(path).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned() + if e.path().is_dir() { "/" } else { "" }).collect()).unwrap_or_default();
+    items.sort();
+    items
 }
 
 /// `~/x` to `$HOME/x`; anything else as typed (relative to the working directory).
@@ -156,6 +166,7 @@ impl Palette {
             preview_hl: None,
             hints: Vec::new(),
             job: None,
+            skip: 0,
         };
         p.refresh();
         p
@@ -241,15 +252,22 @@ impl Palette {
         &self.items[i]
     }
 
-    /// The command palette, items titled (titles.rs) and sorted by title.
-    pub fn commands(names: impl Iterator<Item = &'static str>) -> Self {
-        let mut rows: Vec<_> = names.map(|n| (crate::titles::title(n).into_owned(), n.to_string())).collect();
+    /// The command palette, items titled (titles.rs): the `recent` ones first, most recent first,
+    /// then the rest sorted by title.
+    pub fn commands(names: impl Iterator<Item = &'static str>, recent: &[String]) -> Self {
+        let mut rows: Vec<_> = names.map(|n| (recent.iter().rev().position(|r| r == n).unwrap_or(usize::MAX), crate::titles::title(n).into_owned(), n.to_string())).collect();
         rows.sort();
-        let (items, ids) = rows.into_iter().unzip();
+        let (items, ids) = rows.into_iter().map(|(_, t, n)| (t, n)).unzip();
         let mut p = Self::new(Kind::Commands, items, String::new());
         p.ids = ids;
         p.refresh();
         p
+    }
+
+    /// New items (Kind::Ex: what Tab completes), filtered by the input.
+    pub fn set_items(&mut self, items: Vec<String>) {
+        self.items = items;
+        self.refresh();
     }
 
     /// The selected command's name (Kind::Commands), else the selected item.
@@ -290,16 +308,19 @@ impl Palette {
             let dir = self.dir_part().to_string();
             needle = &self.input[dir.len()..];
             if self.listed.as_deref() != Some(&dir) {
-                let path = if dir.is_empty() { PathBuf::from(".") } else { expand(&dir) };
-                self.items = std::fs::read_dir(path)
-                    .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned() + if e.path().is_dir() { "/" } else { "" }).collect())
-                    .unwrap_or_default();
-                self.items.sort();
+                self.items = list_dir(&dir);
                 self.listed = Some(dir);
             }
         }
         self.matches.clear();
         self.selected = 0;
+        if self.kind == Kind::Ex {
+            // By prefix, as Vim completes: `wq` is `wq`, not `window.equalize`.
+            let needle = self.input.get(self.skip..).unwrap_or_default();
+            let n = needle.chars().count() as u32;
+            self.matches.extend(self.items.iter().enumerate().filter(|(_, s)| s.starts_with(needle)).map(|(i, _)| (i, (0..n).collect())));
+            return;
+        }
         let sev = self.severity;
         let keep = |i: usize| sev == 0 || self.locs.get(i).is_some_and(|l| l.sev == sev);
         // Grep's input is rg's pattern, not a filter.
@@ -345,7 +366,10 @@ mod tests {
 
     #[test]
     fn commands_show_titles_and_match_names_too() {
-        let mut p = Palette::commands(["buffer.save", "window.split_right", "files.open_here"].into_iter());
+        let names = ["buffer.save", "window.split_right", "files.open_here"];
+        let p = Palette::commands(names.into_iter(), &["window.split_right".into(), "buffer.save".into()]);
+        assert_eq!((0..3).map(|i| p.item(p.matches[i].0)).collect::<Vec<_>>(), ["Save File", "Split Window Right", "Open File Manager Here"], "recent ones first, the last used on top");
+        let mut p = Palette::commands(names.into_iter(), &[]);
         assert_eq!((0..3).map(|i| p.item(p.matches[i].0)).collect::<Vec<_>>(), ["Open File Manager Here", "Save File", "Split Window Right"]);
         p.input = "save file".into();
         p.refresh();

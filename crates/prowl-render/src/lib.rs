@@ -183,6 +183,8 @@ pub struct TextRenderer {
     pub cell_w: f32,
     baseline: f32,
     pad: f32,
+    /// The code font's size factor (`font.bigger` and the like): font and line height only.
+    pub zoom: f32,
 }
 
 fn bytes<T: Copy>(v: &[T]) -> &[u8] {
@@ -362,6 +364,7 @@ impl TextRenderer {
             cell_w: 0.0,
             baseline: 0.0,
             pad: 0.0,
+            zoom: 1.0,
         };
         r.set_theme(theme, scale);
         r
@@ -377,14 +380,14 @@ impl TextRenderer {
             f if f != "monospace" && installed(f) => f.to_string(),
             _ => db.family_name(&cosmic_text::fontdb::Family::Monospace).to_string(),
         };
-        self.shaper.size = theme.font_size * scale;
+        self.shaper.size = theme.font_size * scale * self.zoom;
         self.shaper.lines.clear();
         self.shaper.styled.iter_mut().for_each(HashMap::clear);
         self.glyphs.clear();
         self.capture_colors.clear();
         self.spans_for = None;
         self.shelf = (1, 0, 1);
-        self.line_h = (theme.line_height * scale).round();
+        self.line_h = (theme.line_height * scale * self.zoom).round();
         self.pad = (theme.padding * scale).round();
         self.numbers = theme.line_numbers;
         let mut probe = BufferLine::new("M", LineEnding::None, AttrsList::new(&Attrs::new().family(Family::Name(&self.shaper.family))), Shaping::Advanced);
@@ -589,12 +592,11 @@ impl TextRenderer {
                 self.spans_for = key;
                 self.spans.clear();
             }
-            if self.spans.is_empty()
-                && let Some(syn) = syntax
-                && let Some(tree) = &syn.tree
-            {
-                let q = &syn.lang.highlights;
-                let colors = self.capture_colors.entry(syn.lang.name).or_insert_with(|| q.capture_names().iter().map(|n| theme.syntax_color(n)).collect());
+            // Each layer's captures (Markdown: blocks, then the inline text), inner spans winning.
+            let fresh = self.spans.is_empty();
+            for (lang, tree) in syntax.iter().filter(|_| fresh).flat_map(|s| s.layers()) {
+                let q = &lang.highlights;
+                let colors = self.capture_colors.entry(lang.name).or_insert_with(|| q.capture_names().iter().map(|n| theme.syntax_color(n)).collect());
                 self.query_cursor.set_byte_range(rope.line_to_byte(first)..rope.line_to_byte(last));
                 let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
                 let mut caps = self.query_cursor.captures(q, tree.root_node(), text);
@@ -606,6 +608,16 @@ impl TextRenderer {
                     match self.spans.iter_mut().rev().take_while(|s| s.0 == r.start).find(|s| s.3 == id) {
                         Some(s) => s.2 = color,
                         None => self.spans.push((r.start, r.end, color, id)),
+                    }
+                    // TODO, FIX, NOTE, WARN, HACK, PERF in a comment: their own colors, inside its span.
+                    if q.capture_names()[c.index as usize].starts_with("comment") {
+                        self.hl_text.clear(); // the search above is done with it
+                        self.hl_text.extend(rope.byte_slice(r.clone()).chunks());
+                        for (off, len, role) in prowl_core::syntax::comment_tags(&self.hl_text) {
+                            if let Some(color) = theme.syntax_color(role) {
+                                self.spans.push((r.start + off, r.start + off + len, color, usize::MAX));
+                            }
+                        }
                     }
                 }
             }

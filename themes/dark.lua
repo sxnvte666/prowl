@@ -94,6 +94,10 @@ return {
   syntax = {
     keyword = "#C49BE8", ["function"] = "info", type = "warn", constructor = "warn",
     string = "ok", escape = "#E5A0C8", comment = "text_muted", ["comment.documentation"] = "#A19DB3",
+    ["comment.todo"] = "info", ["comment.fix"] = "error", ["comment.note"] = "ok", ["comment.warn"] = "warn",
+    ["comment.hack"] = "warn", ["comment.perf"] = "accent",
+    ["markup.heading"] = "accent", ["markup.strong"] = "warn", ["markup.italic"] = "info", ["markup.strikethrough"] = "text_muted",
+    ["markup.raw"] = "ok", ["markup.link.label"] = "info", ["markup.link.url"] = "text_muted", ["markup.list"] = "accent", ["markup.quote"] = "text_muted",
     constant = "accent", number = "accent", boolean = "accent", operator = "#A9A5B8",
     punctuation = "text_muted", property = "#9DCBD6", attribute = "warn", label = "accent",
     tag = "error", module = "#9DCBD6", ["variable.builtin"] = "error", ["variable.parameter"] = "#E3CDA8",

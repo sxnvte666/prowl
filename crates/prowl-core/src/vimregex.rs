@@ -3,18 +3,20 @@
 
 use regex::{Captures, Regex, RegexBuilder};
 
-/// Search options (init.lua: `prowl.option.set("regex.smartcase", false)`).
+/// Search options, and the `:` line's (init.lua: `prowl.option.set("regex.smartcase", false)`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opts {
     /// `regex.flavor = "rust"`: patterns go to the engine untouched.
     pub rust: bool,
     pub ignorecase: bool,
     pub smartcase: bool,
+    /// `cmdline.completion`: the `:` line lists what Tab completes.
+    pub cmdline_completion: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true }
     }
 }
 
@@ -35,7 +37,8 @@ impl Opts {
             }
             "regex.ignorecase" => self.ignorecase = flag()?,
             "regex.smartcase" => self.smartcase = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: regex.flavor, regex.ignorecase, regex.smartcase)")),
+            "cmdline.completion" => self.cmdline_completion = flag()?,
+            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase)")),
         }
         Ok(())
     }

@@ -17,8 +17,9 @@ impl Rect {
 #[derive(Debug, PartialEq)]
 pub enum Layout {
     View(usize),
-    /// `vertical`: side by side. `ratio`: the share of `a`, which dragging the divider changes.
-    Split { vertical: bool, ratio: f32, a: Box<Layout>, b: Box<Layout> },
+    /// `vertical`: side by side. `ratio`: the share of `a`, which dragging the divider changes;
+    /// `shown` glides to it (`step`) when a key resizes.
+    Split { vertical: bool, ratio: f32, shown: f32, a: Box<Layout>, b: Box<Layout> },
 }
 
 /// The two sides of a split of `r` and the gap between them.
@@ -37,8 +38,8 @@ impl Layout {
     pub fn rects(&self, r: Rect, gap: f32, out: &mut Vec<(usize, Rect)>) {
         match self {
             Layout::View(v) => out.push((*v, r)),
-            Layout::Split { vertical, ratio, a, b } => {
-                let (ra, _, rb) = halves(*vertical, *ratio, r, gap);
+            Layout::Split { vertical, shown, a, b, .. } => {
+                let (ra, _, rb) = halves(*vertical, *shown, r, gap);
                 a.rects(ra, gap, out);
                 b.rects(rb, gap, out);
             }
@@ -49,8 +50,8 @@ impl Layout {
     /// whether it is side by side, and the rect it divides.
     pub fn dividers(&self, r: Rect, gap: f32, out: &mut Vec<(Rect, usize, bool, Rect)>) {
         fn walk(l: &Layout, r: Rect, gap: f32, n: &mut usize, out: &mut Vec<(Rect, usize, bool, Rect)>) {
-            if let Layout::Split { vertical, ratio, a, b } = l {
-                let (ra, d, rb) = halves(*vertical, *ratio, r, gap);
+            if let Layout::Split { vertical, shown, a, b, .. } = l {
+                let (ra, d, rb) = halves(*vertical, *shown, r, gap);
                 out.push((d, *n, *vertical, r));
                 *n += 1;
                 walk(a, ra, gap, n, out);
@@ -63,9 +64,10 @@ impl Layout {
     /// Sets the share of the first side of split number `i` (as `dividers` numbers them).
     pub fn set_ratio(&mut self, i: usize, to: f32) {
         fn walk(l: &mut Layout, i: usize, to: f32, n: &mut usize) {
-            if let Layout::Split { ratio, a, b, .. } = l {
+            if let Layout::Split { ratio, shown, a, b, .. } = l {
                 if *n == i {
                     *ratio = to.clamp(0.1, 0.9);
+                    *shown = *ratio;
                 }
                 *n += 1;
                 walk(a, i, to, n);
@@ -78,8 +80,8 @@ impl Layout {
     /// Sets the share of the first side of the split that view `v` is directly in.
     pub fn ratio_above(&mut self, v: usize, to: f32) -> bool {
         match self {
-            Layout::Split { ratio, a, b, .. } if **a == Layout::View(v) || **b == Layout::View(v) => {
-                *ratio = to;
+            Layout::Split { ratio, shown, a, b, .. } if **a == Layout::View(v) || **b == Layout::View(v) => {
+                (*ratio, *shown) = (to, to);
                 true
             }
             Layout::Split { a, b, .. } => a.ratio_above(v, to) || b.ratio_above(v, to),
@@ -87,10 +89,52 @@ impl Layout {
         }
     }
 
+    /// Moves the divider of the innermost split around view `v` that is side by side (`vertical`)
+    /// or stacked by `by` of its share, gliding; false when there is no such split.
+    pub fn nudge(&mut self, v: usize, vertical: bool, by: f32) -> bool {
+        // Some(done) once `v` is found below.
+        fn walk(l: &mut Layout, v: usize, vertical: bool, by: f32) -> Option<bool> {
+            match l {
+                Layout::View(x) => (*x == v).then_some(false),
+                Layout::Split { vertical: sv, ratio, a, b, .. } => {
+                    let done = walk(a, v, vertical, by).or_else(|| walk(b, v, vertical, by))?;
+                    if !done && *sv == vertical {
+                        *ratio = (*ratio + by).clamp(0.1, 0.9);
+                        return Some(true);
+                    }
+                    Some(done)
+                }
+            }
+        }
+        walk(self, v, vertical, by) == Some(true)
+    }
+
+    /// Every split back to halves, gliding.
+    pub fn equalize(&mut self) {
+        if let Layout::Split { ratio, a, b, .. } = self {
+            *ratio = 0.5;
+            a.equalize();
+            b.equalize();
+        }
+    }
+
+    /// Glides each split toward its ratio; true while any moves.
+    pub fn step(&mut self, dt: f32, duration_ms: f32) -> bool {
+        match self {
+            Layout::View(_) => false,
+            Layout::Split { ratio, shown, a, b, .. } => {
+                let mut s = crate::anim::Smooth { value: *shown, target: *ratio };
+                let moving = s.step(dt, duration_ms);
+                *shown = s.value;
+                moving | a.step(dt, duration_ms) | b.step(dt, duration_ms)
+            }
+        }
+    }
+
     pub fn split(&mut self, target: usize, new: usize, vertical: bool) -> bool {
         match self {
             Layout::View(v) if *v == target => {
-                *self = Layout::Split { vertical, ratio: 0.5, a: Box::new(Layout::View(target)), b: Box::new(Layout::View(new)) };
+                *self = Layout::Split { vertical, ratio: 0.5, shown: 0.5, a: Box::new(Layout::View(target)), b: Box::new(Layout::View(new)) };
                 true
             }
             Layout::View(_) => false,
@@ -163,6 +207,12 @@ mod tests {
         assert_eq!((r[0].1.w, r[1].1.x), (30.0, 31.0));
         l.set_ratio(0, 0.0);
         assert!(matches!(l, Layout::Split { ratio: 0.1, .. }), "a side never vanishes");
+        // Keys move the innermost divider of their direction, gliding there.
+        assert!(l.nudge(2, false, 0.1) && l.nudge(2, true, 0.2));
+        assert!(matches!(&l, Layout::Split { ratio, shown, b, .. } if (*ratio - 0.3).abs() < 1e-6 && *shown == 0.1 && matches!(**b, Layout::Split { ratio: 0.6, .. })));
+        while l.step(1.0 / 60.0, 100.0) {}
+        assert!(matches!(&l, Layout::Split { shown, .. } if (*shown - 0.3).abs() < 1e-6));
+        assert!(!Layout::View(0).nudge(0, true, 0.1), "no split to move");
         assert!(l.remove(1));
         let mut o = Vec::new();
         l.order(&mut o);

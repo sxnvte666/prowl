@@ -30,7 +30,13 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("json", "json"),
     ("lua", "lua"),
     ("nix", "nix"),
+    ("md", "markdown"),
+    ("markdown", "markdown"),
 ];
+
+/// Languages parsed in two layers: the second grammar parses the first's nodes of some kinds
+/// (Markdown's blocks, then the `inline` text in them and in table cells: emphasis, links, code spans).
+const INLINE: &[(&str, &str, &[&str])] = &[("markdown", "markdown_inline", &["inline", "pipe_table_cell"])];
 
 /// Grammar repositories at the commits the shipped queries were taken from.
 pub const GRAMMARS: &[(&str, &str, &str)] = &[
@@ -41,6 +47,9 @@ pub const GRAMMARS: &[(&str, &str, &str)] = &[
     ("json", "tree-sitter/tree-sitter-json", "254c42a6476413b776221e03982ac8ae159eeb72"),
     ("lua", "tree-sitter-grammars/tree-sitter-lua", "10fe0054734eec83049514ea2e718b2a56acd0c9"),
     ("nix", "nix-community/tree-sitter-nix", "527c06cdd967fd5ad89204057ce9c1b1839b7645"),
+    // Two grammars in one repository: `owner/repo/folder`.
+    ("markdown", "tree-sitter-grammars/tree-sitter-markdown/tree-sitter-markdown", "41ff24a6c775492c543b09228aeb98d1cd2b3a0f"),
+    ("markdown_inline", "tree-sitter-grammars/tree-sitter-markdown/tree-sitter-markdown-inline", "41ff24a6c775492c543b09228aeb98d1cd2b3a0f"),
 ];
 
 fn check(c: &mut Command) -> Result<(), String> {
@@ -57,6 +66,10 @@ fn check(c: &mut Command) -> Result<(), String> {
 /// `<config>/grammars/<name>.so`. Needs git, a C compiler and the tree-sitter CLI. Blocks: run it on a thread.
 pub fn build_grammar(name: &str, config: &Path, cache: &Path) -> Result<(), String> {
     let (_, repo, rev) = GRAMMARS.iter().find(|g| g.0 == name).ok_or(format!("unknown grammar {name}"))?;
+    let (repo, folder) = match repo.match_indices('/').nth(1) {
+        Some((i, _)) => (&repo[..i], &repo[i + 1..]),
+        None => (*repo, ""),
+    };
     let (src, out) = (cache.join(name), config.join("grammars"));
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     if !src.join(".git").exists() {
@@ -66,7 +79,7 @@ pub fn build_grammar(name: &str, config: &Path, cache: &Path) -> Result<(), Stri
     check(Command::new("git").arg("-C").arg(&src).args(["fetch", "-q", "--depth", "1", "origin", rev]))?;
     check(Command::new("git").arg("-C").arg(&src).args(["checkout", "-q", "--force", "FETCH_HEAD"]))?;
     let tmp = out.join(format!(".{name}.tmp.so"));
-    check(Command::new("tree-sitter").arg("build").arg("-o").arg(&tmp).arg(&src))?;
+    check(Command::new("tree-sitter").arg("build").arg("-o").arg(&tmp).arg(src.join(folder)))?;
     // Renamed over the old file, never written into it: a running Prowl has the old one mapped.
     fs::rename(&tmp, out.join(format!("{name}.so"))).map_err(|e| format!("{name}.so: {e}"))
 }
@@ -99,6 +112,8 @@ const QUERIES: &[(&str, &str, &str, &str, &str)] = &[
     lang!("json"),
     lang!("lua"),
     lang!("nix"),
+    lang!("markdown"),
+    lang!("markdown_inline"),
 ];
 
 pub struct Lang {
@@ -107,6 +122,8 @@ pub struct Lang {
     folds: Query,
     textobjects: Query,
     indents: Query,
+    /// The second layer's language and the node kind it parses (`INLINE`).
+    pub inline: Option<(Arc<Lang>, &'static [&'static str])>,
     language: Language,
     // Dropped last: the language and query point into it.
     _lib: libloading::Library,
@@ -159,13 +176,19 @@ fn load(dir: Option<&Path>, name: &'static str) -> Result<Lang, String> {
     let folds = query("folds", shipped.map(|q| q.2))?;
     let textobjects = query("textobjects", shipped.map(|q| q.3))?;
     let indents = query("indents", shipped.map(|q| q.4))?;
-    Ok(Lang { name, highlights, folds, textobjects, indents, language, _lib: lib })
+    let inline = match INLINE.iter().find(|i| i.0 == name) {
+        Some(&(_, inner, kinds)) => Some((Arc::new(load(Some(dir), inner)?), kinds)),
+        None => None,
+    };
+    Ok(Lang { name, highlights, folds, textobjects, indents, inline, language, _lib: lib })
 }
 
 pub struct Syntax {
     pub lang: Arc<Lang>,
     parser: Parser,
     pub tree: Option<Tree>,
+    /// The second layer (`Lang::inline`): its parser and tree, parsed again whole after each parse.
+    inner: Option<(Parser, Option<Tree>)>,
     stale: bool,
     /// Bumped by every parse, so cached highlights know the tree changed.
     pub generation: u64,
@@ -182,7 +205,21 @@ impl Syntax {
     pub fn new(lang: Arc<Lang>) -> Result<Self, String> {
         let mut parser = Parser::new();
         parser.set_language(&lang.language).map_err(|e| format!("{} grammar: {e}", lang.name))?;
-        Ok(Self { lang, parser, tree: None, stale: true, generation: 0 })
+        let inner = match &lang.inline {
+            Some((l, _)) => {
+                let mut p = Parser::new();
+                p.set_language(&l.language).map_err(|e| format!("{} grammar: {e}", l.name))?;
+                Some((p, None))
+            }
+            None => None,
+        };
+        Ok(Self { lang, parser, tree: None, inner, stale: true, generation: 0 })
+    }
+
+    /// The trees to highlight with their languages: the file's, then the second layer's.
+    pub fn layers(&self) -> impl Iterator<Item = (&Lang, &Tree)> {
+        let inner = self.inner.as_ref().and_then(|(_, t)| Some((&*self.lang.inline.as_ref()?.0, t.as_ref()?)));
+        self.tree.as_ref().map(|t| (&*self.lang, t)).into_iter().chain(inner)
     }
 
     /// Call before `rope` changes: chars `at..at + removed` become `inserted`.
@@ -321,6 +358,24 @@ impl Syntax {
             &chunk.as_bytes()[byte - start..]
         };
         self.tree = self.parser.parse_with_options(&mut read, self.tree.as_ref(), None);
+        if let (Some((parser, inner)), Some(tree), Some((_, kinds))) = (&mut self.inner, &self.tree, &self.lang.inline) {
+            // shortcut: the second layer parses whole every time; keep its old tree (edited) if long files lag.
+            let mut ranges = Vec::new();
+            let mut c = tree.walk();
+            'walk: loop {
+                if kinds.contains(&c.node().kind()) {
+                    ranges.push(c.node().range());
+                } else if c.goto_first_child() {
+                    continue;
+                }
+                while !c.goto_next_sibling() {
+                    if !c.goto_parent() {
+                        break 'walk;
+                    }
+                }
+            }
+            *inner = (!ranges.is_empty() && parser.set_included_ranges(&ranges).is_ok()).then(|| parser.parse_with_options(&mut read, None, None)).flatten();
+        }
         self.generation += 1;
         true
     }
@@ -406,9 +461,24 @@ pub fn highlight_file(lang: Arc<Lang>, path: &Path, first: usize, n: usize) -> O
     Some(highlight_rope(lang, &tree, &Rope::from_str(&text), first, n))
 }
 
+/// The tags in a comment's text: (byte offset, length, syntax role) for TODO, FIX (FIXME, BUG),
+/// NOTE (INFO), WARN (WARNING), HACK and PERF as whole uppercase words.
+pub fn comment_tags(text: &str) -> impl Iterator<Item = (usize, usize, &'static str)> + '_ {
+    const TAGS: [(&str, &str); 10] = [("TODO", "comment.todo"), ("FIXME", "comment.fix"), ("FIX", "comment.fix"), ("BUG", "comment.fix"), ("NOTE", "comment.note"), ("INFO", "comment.note"), ("WARNING", "comment.warn"), ("WARN", "comment.warn"), ("HACK", "comment.hack"), ("PERF", "comment.perf")];
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = text.as_bytes();
+    (0..b.len()).filter(move |&i| i == 0 || !word(b[i - 1])).filter_map(move |i| TAGS.iter().find(|t| b[i..].starts_with(t.0.as_bytes()) && !b.get(i + t.0.len()).is_some_and(|&c| word(c))).map(|t| (i, t.0.len(), t.1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_tags_are_whole_words() {
+        let tags: Vec<_> = comment_tags("// TODO: x FIXME(me) NOTES XTODO PERF").collect();
+        assert_eq!(tags, [(3, 4, "comment.todo"), (11, 5, "comment.fix"), (33, 4, "comment.perf")]);
+    }
 
     #[test]
     fn extensions_have_queries_and_grammars() {
@@ -453,6 +523,36 @@ mod tests {
         let h = highlight_rope(s.lang.clone(), s.tree.as_ref().unwrap(), &rope, 1, 1);
         assert_eq!(h.lines.len(), 1);
         assert_eq!(h.lines[0].iter().map(|r| r.2.map(|i| h.lang.highlights.capture_names()[i as usize])).collect::<Vec<_>>(), [Some("string")]);
+    }
+
+    /// Markdown parses in two layers: blocks, then the inline text. Needs both grammars built.
+    #[test]
+    fn markdown_inline_layer() {
+        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
+        let mut l = Languages { dir, ..Default::default() };
+        let Some(Ok(lang)) = l.for_path(Path::new("a.md")) else { return eprintln!("markdown grammars not built, skipped") };
+        let rope = Rope::from_str("# Title\n\nSome **bold** and `code`.\n\n| a | *b* |\n|---|---|\n");
+        let mut s = Syntax::new(lang).unwrap();
+        s.parse(&rope);
+        let caps = |at: usize| -> Vec<String> {
+            let mut out = Vec::new();
+            for (lang, tree) in s.layers() {
+                let mut c = QueryCursor::new();
+                let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
+                let mut caps = c.captures(&lang.highlights, tree.root_node(), text);
+                while let Some((m, i)) = caps.next() {
+                    let cap = m.captures()[*i];
+                    if cap.node.byte_range().contains(&at) {
+                        out.push(lang.highlights.capture_names()[cap.index as usize].to_string());
+                    }
+                }
+            }
+            out
+        };
+        assert!(caps(3).contains(&"markup.heading".to_string()), "{:?}", caps(3));
+        assert!(caps(16).contains(&"markup.strong".to_string()), "{:?}", caps(16));
+        assert!(caps(27).contains(&"markup.raw".to_string()), "{:?}", caps(27));
+        assert!(caps(43).contains(&"markup.italic".to_string()), "a table cell's inline text: {:?}", caps(43));
     }
 
     /// Needs the built rust grammar; skipped when it is not built.

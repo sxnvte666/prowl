@@ -394,6 +394,20 @@ fn hover_lines(contents: lt::HoverContents) -> Vec<(HoverLine, String)> {
     out
 }
 
+/// clangd's fallback flags are C++'s (`-std=c++23`), an error in C: a `.c` file with no compile
+/// database above it gets its own command, C23, through clangd's per-file settings.
+fn c_fallback(path: &Path) -> Option<Value> {
+    if path.extension()? != "c" {
+        return None;
+    }
+    let db = |d: &Path| ["compile_commands.json", "build/compile_commands.json", "compile_flags.txt"].iter().any(|f| d.join(f).is_file());
+    if path.ancestors().skip(1).any(db) {
+        return None;
+    }
+    let p = path.to_str()?;
+    Some(json!({ "settings": { "compilationDatabaseChanges": { p: { "workingDirectory": path.parent()?, "compilationCommand": ["clang", "-std=c23", p] } } } }))
+}
+
 /// The project root for `file`: the nearest ancestor holding the server's first root marker that
 /// any ancestor holds, else the file's directory.
 fn root_for(server: &Server, file: &Path) -> PathBuf {
@@ -561,6 +575,9 @@ impl Editor {
             }
             let uri = file_uri(&abs(path));
             if doc.sent.is_none() {
+                if let Some(settings) = c_fallback(&abs(path)) {
+                    c.notify("workspace/didChangeConfiguration", settings);
+                }
                 c.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": doc.lang, "version": b.version, "text": b.rope.to_string() } }));
             } else {
                 let _ = c.tx.send(Out::Change { uri, version: b.version, text: b.rope.clone() });
@@ -1228,6 +1245,20 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c_files_without_a_database_get_c23() {
+        let t = std::env::temp_dir().join(format!("prowl-cfb-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("a/src")).unwrap();
+        let c = t.join("a/src/x.c");
+        let cmd = c_fallback(&c).unwrap()["settings"]["compilationDatabaseChanges"][c.to_str().unwrap()]["compilationCommand"].clone();
+        assert_eq!(cmd, json!(["clang", "-std=c23", c.to_str().unwrap()]));
+        assert_eq!(c_fallback(&t.join("a/src/x.cpp")), None);
+        std::fs::create_dir_all(t.join("a/build")).unwrap();
+        std::fs::write(t.join("a/build/compile_commands.json"), "[]").unwrap();
+        assert_eq!(c_fallback(&c), None);
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn uris_and_positions_roundtrip() {

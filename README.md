@@ -13,7 +13,7 @@ cargo test
 ./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
 ```
 
-Syntax highlighting needs the tree-sitter grammars (rust c cpp css json lua nix). Build or update
+Syntax highlighting needs the tree-sitter grammars (rust c cpp css json lua nix markdown markdown_inline). Build or update
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
 `tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/`. Grammars
 that were already loaded are replaced after a restart.
@@ -52,7 +52,7 @@ either finds it.
 | Completion (Insert) | opens as you type a word or after `.`/`::`; Down/Up or Ctrl+N/P select, Tab, Enter or Ctrl+Y accept, Ctrl+E close, Ctrl+Space open; layer `completion` |
 | Terminal | `SPC t` opens the terminal (a tab named `terminal`; the shell's title is at the right of the status line) (your login shell in Prowl's directory; the existing one if there is one), "New Terminal" in the palette starts another. Keys go to the shell, except Esc, which leaves them to Prowl (status `NORMAL`): `j k` (arrows) and Ctrl+D/U, Ctrl+F/B (PageDown/Up) scroll back, `g g`/`G` top/prompt, `p` paste, `:`, `SPC` leader and Ctrl+W window keys; `i`, `a` or Enter type again, Esc sends Esc to the shell (so Esc Esc reaches a program like vim). Ctrl+Shift+V or Shift+Insert paste (bracketed when the program asks). From a code buffer, `g s` puts the cursor's line (Visual: the selection) at the terminal's prompt without running it. Drag with the mouse to select (double click: a word, triple click: lines), Ctrl+Shift+C (or `y` after Esc) copies; a program that uses the mouse (htop, vim with `mouse=a`) gets clicks (all three buttons), drags and the wheel instead (hold Shift to select anyway). Otherwise the wheel scrolls back (in less: arrow keys); scroll and cursor glide. Programs can copy to the clipboard (OSC 52) and ask for the colors (vim's light/dark detection). Bold and italic use the font's faces. Shown in several panes, the focused one sizes it and the others show its bottom. `exit` closes the buffer; closing the buffer ends the shell. Layers `terminal`, `terminal.normal` |
 | Keymap | `SPC k m` or "Show Keymap" in the palette: every key in effect for the current buffer and mode, by title with its keys; `j k` move, `/` search (titles and keys, e.g. `split` or `ctrl+w`; Enter keeps it, Esc clears it), `q`/Esc, a click outside or the window losing focus close it; layers `keymap`, `keymap.search` |
-| Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp this pane's tabs, `SPC b d` close the tab (the buffer too when no other pane has it; Normal), drag the line between two panes to resize them, windows as in Vim: Ctrl+W then `v` split right, `s` split down, `q`/`c` close, `h j k l` (or arrows) focus that way, `w`/Ctrl+W next, `W` previous; Ctrl+Tab/Ctrl+Shift+Tab focus next/previous, F5 reload config and theme, Ctrl+Q quit |
+| Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp this pane's tabs, `SPC b d` close the tab (the buffer too when no other pane has it; Normal), drag the line between two panes to resize them, windows as in Vim: Ctrl+W then `v` split right, `s` split down, `q`/`c` close, `h j k l` (or arrows) focus that way, `w`/Ctrl+W next, `W` previous; Ctrl+Tab/Ctrl+Shift+Tab focus next/previous, Ctrl+Q quit (config and theme reload by themselves; "Reload Config and Theme" in the palette forces it), `Ctrl +`/`Ctrl -`/`Ctrl 0` code font bigger/smaller/back (the UI keeps its size); Normal: `SPC` + arrow resizes the window and enters resize mode (status `RESIZE`): arrows or `h j k l` move its dividers (gliding), `=` makes all equal, Esc or Enter leaves |
 
 Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),
 `* #` (word under the cursor), also as motions (`d/foo`) and in Visual mode. Matches stay
@@ -65,8 +65,11 @@ Substitute: `:[range]s/pat/rep/[gniI]` with any delimiter (`:s#a#b#`), ranges `%
 `y` replace, `n` skip, `a` replace the rest, `l` replace and stop, `q`/Esc stop (layer `confirm`).
 `:&` / `:s` repeat without flags, `:&&` with them, `&` in Normal mode. One `:s` is one undo step.
 
-Command line: `:w`, `:w path` (a scratch buffer gets that file; a buffer with a file writes a copy; `:w!` overwrites), `:enew` (new empty buffer, also `buffer.new`), `:q`, `:q!`, `:wq`/`:x`, `:wq!`/`:x!` (quit even with other buffers unsaved), `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
-command name (`:window.split_right`).
+Command line: `:w`, `:w path` (a scratch buffer gets that file; a buffer with a file writes a copy; `:w!` overwrites), `:enew` (new empty buffer, also `buffer.new`), `:bd` (close the buffer, as `SPC b d`; `:bd!` drops unsaved changes), `:q`, `:q!`, `:wq`/`:x`, `:wq!`/`:x!` (quit even with other buffers unsaved), `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
+command name (`:window.split_right`). Up/Down (Ctrl+P/N) go through the history (lines starting
+with what is typed; kept across restarts), Tab/Shift+Tab complete the word from the list under the line (command names;
+theme names after `:theme `, paths after `:e `/`:w `); Enter runs the line as typed. The palette
+lists the commands you ran last first.
 
 Palette: type to fuzzy-filter, Up/Down or Tab/Ctrl+N/Ctrl+P to move, Enter to run, Esc to close.
 In the file picker, Enter on a directory goes into it; with no match, Enter opens the typed path.
@@ -142,6 +145,8 @@ Git buffer: `git.bg`, `git.panel`, `git.border`, `git.key_bg`, `git.text`, `git.
 (status letters), `git.added` and `git.removed` (diff lines), `git.hash` (commit hashes).
 
 Debugger: `debug.bg`, `debug.panel`, `debug.border`, `debug.key_bg` (buttons, key caps), `debug.text`, `debug.muted`,
+`debug.accent` (the focused panel, the shown frame, the stopped line's number and bar), `debug.selected`, `debug.line` (the
+stopped line's band), `debug.breakpoint` and `debug.condition` (marks), `debug.name`, `debug.value`, `debug.type` (variables),
 `debug.error`, `debug.go` (Continue); `ui.breakpoint` is the gutter mark (default `●`).
 
 ## Measuring latency (Hyprland)

@@ -74,6 +74,12 @@ pub struct Editor {
     pub message: String,
     pub quit: bool,
     pub reload_theme: bool,
+    /// Code font size steps from the theme's (`font.bigger`/`smaller`/`reset`); the app applies it.
+    pub font_zoom: i32,
+    /// Resize mode (`SPC <arrow>`): arrows and h j k l move the focused window's dividers until Esc.
+    pub resize_mode: bool,
+    /// Up/Down on the `:` line: what was typed before the first Up, and the history entry shown.
+    pub(crate) ex_nav: Option<(String, usize)>,
     /// Theme to switch to, by name (`theme.set`); the app loads it.
     pub theme_request: Option<String>,
     /// `syntax.update_grammars` was run; the app builds them on a thread.
@@ -137,7 +143,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 29] = [
+        let cmds: [(&'static str, Command); 38] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -174,6 +180,18 @@ impl Registry {
             ("window.focus_up", |e| e.focus_toward(0.0, -1.0)),
             ("window.focus_down", |e| e.focus_toward(0.0, 1.0)),
             ("theme.reload", |e| e.reload_theme = true),
+            ("font.bigger", |e| e.zoom_font(e.font_zoom + 1)),
+            ("font.smaller", |e| e.zoom_font(e.font_zoom - 1)),
+            ("font.reset", |e| e.zoom_font(0)),
+            ("window.resize_left", |e| e.resize(true, -1.0)),
+            ("window.resize_right", |e| e.resize(true, 1.0)),
+            ("window.resize_up", |e| e.resize(false, -1.0)),
+            ("window.resize_down", |e| e.resize(false, 1.0)),
+            ("window.equalize", |e| e.layout.equalize()),
+            ("window.resize_done", |e| {
+                e.resize_mode = false;
+                e.message.clear();
+            }),
             ("syntax.update_grammars", |e| e.update_grammars = true),
             ("editor.quit", Editor::request_quit),
             ("editor.noop", |_| {}),
@@ -187,6 +205,7 @@ impl Registry {
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
         crate::build::commands(&mut m);
+        crate::cmdline::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
@@ -211,6 +230,9 @@ impl Editor {
             message: String::new(),
             quit: false,
             reload_theme: false,
+            font_zoom: 0,
+            resize_mode: false,
+            ex_nav: None,
             theme_request: None,
             update_grammars: false,
             themes: Vec::new(),
@@ -617,6 +639,19 @@ impl Editor {
         }
     }
 
+    /// Moves the divider of the focused window's innermost split of that direction a step
+    /// toward `sign`, and stays in resize mode.
+    fn resize(&mut self, vertical: bool, sign: f32) {
+        self.resize_mode = self.layout.nudge(self.focus, vertical, sign * 0.05);
+        self.message = if self.resize_mode { "resize: arrows or h j k l, = equal, Esc done".into() } else { format!("no {} split to resize", if vertical { "side-by-side" } else { "stacked" }) };
+    }
+
+    /// The code font's size, `step` tenths up (down) from the theme's, within 50%..300%.
+    fn zoom_font(&mut self, step: i32) {
+        self.font_zoom = step.clamp(-5, 20);
+        self.message = format!("code font {}%", 100 + 10 * self.font_zoom);
+    }
+
     pub(crate) fn show_buffer(&mut self, buf: usize) {
         let v = &mut self.views[self.focus];
         self.buffers[v.buf].last_sel = v.sel;
@@ -853,6 +888,23 @@ mod tests {
 
     fn run(e: &mut Editor, r: &Registry, name: &'static str) {
         e.run(r.get(name).unwrap_or_else(|| panic!("no command {name}")));
+    }
+
+    #[test]
+    fn resize_mode_moves_the_divider_until_escape() {
+        let (mut e, r) = ed("x");
+        run(&mut e, &r, "window.split_right");
+        for k in ["space", "right", "l", "l"] {
+            e.key(k, None);
+        }
+        assert_eq!(e.mode_name(), "RESIZE");
+        assert!(matches!(e.layout, Layout::Split { ratio, .. } if (ratio - 0.65).abs() < 1e-6));
+        e.key("x", None); // other keys do nothing here
+        assert_eq!(e.buf().rope.to_string(), "x");
+        e.key("escape", None);
+        assert_eq!(e.mode_name(), "NORMAL");
+        run(&mut e, &r, "window.resize_up");
+        assert!(!e.resize_mode, "no stacked split: stays out of resize mode");
     }
 
     #[test]

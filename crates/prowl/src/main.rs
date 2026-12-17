@@ -634,6 +634,11 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 }
                 // The tab under the pointer shows its close button: draw when that changes.
+                let on_link = st.status.link_at(self.pointer.0, self.pointer.1).is_some();
+                if on_link != self.on_md_link {
+                    self.on_md_link = on_link;
+                    st.window.request_redraw();
+                }
                 let tab = st.status.tab_at(self.pointer.0, self.pointer.1);
                 if tab != self.hover_tab {
                     self.hover_tab = tab;
@@ -910,6 +915,20 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a row of a git or debugger panel moves that panel's selection.
+                    // shortcut: one row per wheel event, as in the palette; scale by the delta if touchpads feel slow.
+                    if dy != 0.0
+                        && let Some((pb, link)) = st.status.link_at(self.pointer.0, self.pointer.1)
+                        && (st.editor.buffers[pb].git.is_some() || st.editor.buffers[pb].debug.is_some())
+                    {
+                        if st.editor.buffers[pb].git.is_some() {
+                            st.editor.git_wheel(pb, link, dy < 0.0);
+                        } else {
+                            st.editor.debug_wheel(link, dy < 0.0);
+                        }
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over the debug console scrolls it.
                     if let Some(d) = st.editor.buffers[bi].debug.as_deref_mut().filter(|d| d.console) {
                         let lines = match delta {
@@ -976,6 +995,7 @@ impl ApplicationHandler<Wake> for App {
                 let (w, h) = (st.config.width as f32, st.config.height as f32);
                 let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
                 self.panes.clear();
+                let resizing = st.editor.layout.step(dt, self.theme.popup_anim_ms);
                 st.editor.layout.rects(area, (self.theme.border_width * scale).round(), &mut self.panes);
                 // The tab bar takes the top of each pane.
                 let th = (self.theme.tabbar_height * scale).round();
@@ -1039,7 +1059,7 @@ impl ApplicationHandler<Wake> for App {
                 let mode_color = match mode {
                     "INSERT" | "TERMINAL" => self.theme.mode_insert,
                     "VISUAL" | "V-LINE" => self.theme.mode_visual,
-                    "COMMAND" => self.theme.mode_command,
+                    "COMMAND" | "RESIZE" => self.theme.mode_command,
                     "REPLACE" => self.theme.mode_replace,
                     _ => self.theme.mode_normal,
                 };
@@ -1096,7 +1116,7 @@ impl ApplicationHandler<Wake> for App {
                     self.hand = !self.hand;
                     st.window.set_cursor(if self.hand { CursorIcon::Pointer } else { CursorIcon::Default });
                 }
-                if animating || reparsed || synced || fading || previewed {
+                if animating || reparsed || synced || fading || previewed || resizing {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
