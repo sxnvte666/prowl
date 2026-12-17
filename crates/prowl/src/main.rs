@@ -525,7 +525,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() {
                     st.window.request_redraw();
                 }
             }
@@ -881,6 +881,18 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a build buffer scrolls its output (while it scrolled up, new output does not pull it down).
+                    if let Some(b) = st.editor.buffers[bi].build.as_deref_mut() {
+                        let lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                            MouseScrollDelta::PixelDelta(d) => d.y as f32 / (b.line * st.window.scale_factor() as f32).max(1.0),
+                        };
+                        let max = (b.height - b.page).max(0.0);
+                        b.scroll.target = (b.scroll.target - lines * b.line).clamp(0.0, max);
+                        b.follow = b.scroll.target >= max - 1.0;
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over a terminal scrolls its scrollback (or sends arrows to less, vim).
                     if let Some(t) = &st.editor.buffers[bi].term {
                         // shortcut: a touchpad's small pixel deltas round to no line; sum them if touchpad scrolling feels dead.
@@ -959,6 +971,9 @@ impl ApplicationHandler<Wake> for App {
                     None if let Some(p) = &st.editor.buf().md => {
                         let _ = write!(self.position, "{:.0}%", 100.0 * p.scroll.target / (p.height - p.page).max(1.0));
                     }
+                    None if let Some(b) = &st.editor.buf().build => {
+                        self.position.push_str(b.system.name());
+                    }
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
@@ -986,8 +1001,9 @@ impl ApplicationHandler<Wake> for App {
                     .enumerate()
                     .filter_map(|(bi, b)| {
                         let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
-                        let kind = match b.md.as_deref_mut() {
-                            Some(p) => prowl_ui::PaneKind::Preview(p),
+                        let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut()) {
+                            (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
+                            (_, Some(x)) => prowl_ui::PaneKind::Build(x),
                             _ => return None,
                         };
                         Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor })

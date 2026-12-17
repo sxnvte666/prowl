@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers).
-pub const LAYERS: [&str; 19] = ["image", "markdown", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 20] = ["image", "markdown", "build", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -199,6 +199,30 @@ impl Default for Keymaps {
             ("end", "markdown.bottom"),
             ("q", "markdown.preview"),
             ("tab", "markdown.toggle_details"),
+            (":", "command.line"),
+        ]);
+        bind("build", &[
+            ("c", "build.configure"),
+            ("b", "build.build"),
+            ("t", "build.test"),
+            ("r", "build.run"),
+            ("x", "build.clean"),
+            ("C-c", "build.stop"),
+            ("e", "build.edit"),
+            ("s", "build.switch_system"),
+            ("n", "build.next_problem"),
+            ("p", "build.previous_problem"),
+            ("enter", "build.jump"),
+            ("j", "build.scroll_down"),
+            ("down", "build.scroll_down"),
+            ("k", "build.scroll_up"),
+            ("up", "build.scroll_up"),
+            ("C-d", "build.half_page_down"),
+            ("C-u", "build.half_page_up"),
+            ("g g", "build.top"),
+            ("home", "build.top"),
+            ("G", "build.bottom"),
+            ("end", "build.bottom"),
             (":", "command.line"),
         ]);
         bind("terminal", &[
@@ -392,6 +416,7 @@ impl Default for Keymaps {
             ("space t", "terminal.open"),
             ("space m p", "markdown.preview"),
             ("space m d", "markdown.toggle_details"),
+            ("space c b", "build.open"),
             ("g s", "terminal.send"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),

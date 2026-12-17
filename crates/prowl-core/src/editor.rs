@@ -184,6 +184,7 @@ impl Registry {
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
+        crate::build::commands(&mut m);
         crate::picture::commands(&mut m);
         crate::terminal::commands(&mut m);
         crate::markdown::commands(&mut m);
@@ -594,6 +595,9 @@ impl Editor {
         let s = self.buffers[buf].last_sel;
         self.set_sel(Sel { anchor: s.anchor.min(len), head: s.head.min(len) });
         self.message = self.buffers[buf].name();
+        if let Some(b) = self.buffers[buf].build.as_deref_mut() {
+            b.check_stale();
+        }
     }
 
     /// The buffer picker's choice: the pane already showing `buf` takes the focus; else this

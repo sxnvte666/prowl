@@ -56,6 +56,13 @@ return {
     note = "info", tip = "ok", important = "syntax.keyword", warning = "warn", caution = "error",
     font_size = 15, h1 = 30, h2 = 23, h3 = 19, h4 = 15, h5 = 13, h6 = 13, max_width = 880,
   },
+  -- build buffer: background, panels, borders, key caps, text, dim text, accent and text on it,
+  -- paths, passed/warning/failed, a problem's background, target kinds
+  build = {
+    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted",
+    accent = "accent", on_accent = "bg", link = "info", ok = "ok", warn = "warn", error = "error",
+    problem_bg = "diagnostic.error_bg", executable = "syntax.property", library = "syntax.keyword", test = "warn",
+  },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor
   terminal = {

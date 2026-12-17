@@ -337,6 +337,7 @@ impl StatusBar {
                 let area = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)) / ui.ctx().pixels_per_point();
                 animating |= match &mut pane.kind {
                     PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
+                    PaneKind::Build(b) => draw_build(p, area, theme, pane.buf, b, &mut self.md.links, dt),
                 };
             }
             let seen = &self.md.seen;
@@ -1144,6 +1145,7 @@ pub struct PreviewPane<'a> {
 
 pub enum PaneKind<'a> {
     Preview(&'a mut prowl_core::markdown::Preview),
+    Build(&'a mut prowl_core::build::Build),
 }
 
 /// The preview's own text state: textures of its pictures (by decode, with their fade), the
@@ -1563,5 +1565,330 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         pv.scroll.value = pv.scroll.target;
     }
     moving | pv.scroll.step(dt, theme.scroll_anim_ms)
+}
+
+/// A key cap: `key` in mono, colors `[bg, fg]`, its left edge at `x`, centered on `y`. Its width.
+fn key_cap(p: &egui::Painter, x: f32, y: f32, key: &str, theme: &Theme, [bg, fg]: [Rgb; 2]) -> f32 {
+    let g = p.layout_no_wrap(key.to_string(), FontId::monospace(theme.ui_font_size * 0.85), color(fg));
+    let r = Rect::from_min_size(Pos2::new(x, y - g.size().y / 2.0 - 1.0), g.size() + Vec2::new(theme.padding, 2.0));
+    p.rect_filled(r, theme.radius / 2.0, color(bg));
+    p.galley(Pos2::new(x + theme.padding / 2.0, r.top() + 1.0), g, Color32::PLACEHOLDER);
+    r.width()
+}
+
+/// A build buffer (design artboard "Build"): the build system and the five steps with their
+/// keys, a note when the build file changed since configuring, targets, options and tests on the
+/// left, and the step's output on the right under its status and progress, problems marked and
+/// their paths clickable. Fades and rises in like the preview. True while anything moves.
+fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut prowl_core::build::Build, links: &mut Vec<(Rect, usize, usize)>, dt: f32) -> bool {
+    use prowl_core::build::{BUTTON, Step, System};
+    b.fade.target = 1.0;
+    let mut moving = b.fade.step(dt, theme.popup_anim_ms);
+    let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
+    p.multiply_opacity(b.fade.value);
+    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
+    let font = FontId::proportional(fs);
+    let mono = FontId::monospace(fs);
+    let small = FontId::proportional((fs * 0.85).round());
+    let stroke = Stroke::new(theme.border_width, color(theme.build_border));
+    let inner = area.shrink(pad).translate(Vec2::new(0.0, (1.0 - b.fade.value) * pad / 2.0));
+
+    // Toolbar: the build system, then the steps as buttons with their keys.
+    let bh = (fs * 2.4).round();
+    let mid = inner.top() + bh / 2.0;
+    let names = [System::Meson, System::Cmake].map(|s| (s, p.layout_no_wrap(s.name().into(), font.clone(), Color32::PLACEHOLDER).size().x + 2.0 * pad));
+    let seg = Rect::from_min_size(inner.min, Vec2::new(names.iter().map(|n| n.1).sum::<f32>() + 6.0, bh));
+    p.rect_filled(seg, rad, color(theme.build_panel));
+    p.rect_stroke(seg, rad, stroke, StrokeKind::Inside);
+    let mut x = seg.left() + 3.0;
+    for (k, (s, w)) in names.into_iter().enumerate() {
+        let on = s == b.system;
+        if !on && b.switchable {
+            links.push((Rect::from_min_size(Pos2::new(x, seg.top()), Vec2::new(w, bh)), buf, BUTTON + 6 + k));
+        }
+        if on {
+            p.rect_filled(Rect::from_min_size(Pos2::new(x, seg.top() + 3.0), Vec2::new(w, bh - 6.0)), rad * 0.75, color(theme.build_accent));
+        }
+        let f = if on { FontId::new(fs, egui::FontFamily::Name(BOLD.into())) } else { font.clone() };
+        p.text(Pos2::new(x + w / 2.0, mid), Align2::CENTER_CENTER, s.name(), f, color(if on { theme.build_on_accent } else { theme.build_muted }));
+        x += w;
+    }
+    x = seg.right() + pad;
+    // The steps, then Config (`build.edit`); button i runs `BUTTONS[i]` when clicked.
+    let keys = ["c", "b", "t", "r", "x", "e"];
+    let icons = ["\u{f013}", "\u{f0ad}", "\u{f0c3}", "\u{f04b}", "\u{f1f8}", "\u{f044}"];
+    let names = Step::ALL.map(Step::name);
+    for i in 0..keys.len() {
+        let label = p.layout_no_wrap(names.get(i).copied().unwrap_or("Config").into(), font.clone(), color(theme.build_text));
+        let icon = p.layout_no_wrap(icons[i].into(), font.clone(), color(theme.build_accent));
+        let kw = p.layout_no_wrap(keys[i].into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
+        let w = icon.size().x + label.size().x + kw + 2.5 * pad;
+        let r = Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(w, bh));
+        let on = b.step.is_some_and(|s| s as usize == i);
+        links.push((r, buf, BUTTON + i));
+        p.rect_filled(r, rad, color(if on { theme.build_key_bg } else { theme.build_panel }));
+        p.rect_stroke(r, rad, stroke, StrokeKind::Inside);
+        if on {
+            p.rect_filled(Rect::from_min_max(Pos2::new(r.left() + rad, r.bottom() - 2.0), Pos2::new(r.right() - rad, r.bottom())), 0.0, color(theme.build_accent));
+        }
+        let mut cx = r.left() + pad * 0.75;
+        let iw = icon.size().x;
+        p.galley(Pos2::new(cx, mid - icon.size().y / 2.0), icon, Color32::PLACEHOLDER);
+        cx += iw + pad / 2.0;
+        let lw = label.size().x;
+        p.galley(Pos2::new(cx, mid - label.size().y / 2.0), label, Color32::PLACEHOLDER);
+        cx += lw + pad / 2.0;
+        key_cap(&p, cx, mid, keys[i], theme, [theme.build_key_bg, theme.build_muted]);
+        x = r.right() + pad / 2.0;
+    }
+    // Chips on the right: the build directory, compiler, standard and build type.
+    let mut cx = inner.right();
+    let dir = format!("{}/", b.dir.file_name().unwrap_or_default().to_string_lossy());
+    let kind = b.options.iter().find(|o| o.0 == "buildtype" || o.0 == "CMAKE_BUILD_TYPE").map(|o| o.1.clone()).filter(|v| !v.is_empty() && v != "none");
+    for chip in [kind, prowl_core::build::standard(&b.options), b.compiler.clone(), Some(dir)].iter().flatten() {
+        let g = p.layout_no_wrap(chip.clone(), small.clone(), color(theme.build_muted));
+        let w = g.size().x + 2.0 * pad;
+        if cx - w < x {
+            break;
+        }
+        let r = Rect::from_min_size(Pos2::new(cx - w, mid - fs * 0.85), Vec2::new(w, fs * 1.7));
+        p.rect_filled(r, r.height() / 2.0, color(theme.build_panel));
+        p.galley(Pos2::new(r.left() + pad, mid - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+        cx = r.left() - pad / 2.0;
+    }
+    let mut y = inner.top() + bh + pad;
+
+    // The build file changed since configuring.
+    if b.stale {
+        let h = (fs * 2.4).round();
+        let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), h));
+        p.rect_filled(r, rad, color(theme.build_warn).gamma_multiply(0.08));
+        p.rect_stroke(r, rad, Stroke::new(theme.border_width, color(theme.build_warn).gamma_multiply(0.3)), StrokeKind::Inside);
+        let file = match b.system {
+            System::Meson => "meson.build",
+            System::Cmake => "CMakeLists.txt",
+        };
+        let f = p.text(Pos2::new(r.left() + pad, r.center().y), Align2::LEFT_CENTER, file, font.clone(), color(theme.build_warn));
+        p.text(Pos2::new(f.right() + pad / 2.0, r.center().y), Align2::LEFT_CENTER, "changed since the last configure.", font.clone(), color(theme.build_muted));
+        let mut kx = r.right() - pad;
+        for (k, what) in [("e", "edit"), ("c", "reconfigure")] {
+            let g = p.layout_no_wrap(what.into(), small.clone(), color(theme.build_muted));
+            let g_w = g.size().x;
+            kx -= g_w;
+            p.galley(Pos2::new(kx, r.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            let kw = p.layout_no_wrap(k.into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
+            kx -= kw + pad / 3.0;
+            key_cap(&p, kx, r.center().y, k, theme, [theme.build_key_bg, theme.build_muted]);
+            links.push((Rect::from_min_max(Pos2::new(kx, r.top()), Pos2::new(kx + kw + pad / 3.0 + g_w, r.bottom())), buf, BUTTON + if k == "e" { 5 } else { 0 }));
+            kx -= pad;
+        }
+        y = r.bottom() + pad;
+    }
+
+    // Left column: targets, options, tests.
+    let rh = (fs * 2.0).round();
+    let lw = (inner.width() * 0.28).clamp(fs * 12.0, fs * 24.0);
+    let bottom = inner.bottom();
+    let panel = |p: &egui::Painter, top: f32, rows: usize, fill: bool, title: &str| {
+        let h = if fill { bottom - top } else { pad * 1.5 + rh * (rows.max(1) as f32 + 0.8) };
+        let r = Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(lw, h.max(rh)));
+        p.rect_filled(r, rad, color(theme.build_panel));
+        p.text(Pos2::new(r.left() + pad, r.top() + pad), Align2::LEFT_TOP, title.to_uppercase(), small.clone(), color(theme.build_muted));
+        r
+    };
+    let row_y = |r: &Rect, i: usize| r.top() + pad + rh * (i as f32 + 0.8) + rh / 2.0;
+    let none = |p: &egui::Painter, r: &Rect, what: &str| {
+        p.text(Pos2::new(r.left() + pad, row_y(r, 0)), Align2::LEFT_CENTER, what, small.clone(), color(theme.build_muted));
+    };
+    let configured = !b.targets.is_empty() || !b.options.is_empty();
+    let r = panel(&p, y, b.targets.len(), false, "Targets");
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    for (i, (name, kind, _)) in b.targets.iter().enumerate() {
+        let cy = row_y(&r, i);
+        let k = match kind.as_str() {
+            "executable" => theme.build_kinds[0],
+            "test" => theme.build_kinds[2],
+            _ => theme.build_kinds[1],
+        };
+        pc.rect_filled(Rect::from_center_size(Pos2::new(r.left() + pad + 4.0, cy), Vec2::splat(8.0)), 2.0, color(k));
+        pc.text(Pos2::new(r.left() + pad + 16.0, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.build_text));
+        pc.text(Pos2::new(r.right() - pad, cy), Align2::RIGHT_CENTER, kind, small.clone(), color(theme.build_muted));
+    }
+    if b.targets.is_empty() {
+        none(&pc, &r, if configured { "none" } else { "not configured: press c" });
+    }
+    let r = panel(&p, r.bottom() + pad, b.options.len(), false, "Options");
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    for (i, (name, value)) in b.options.iter().enumerate() {
+        let cy = row_y(&r, i);
+        pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, name, font.clone(), color(theme.build_muted));
+        let g = pc.layout_no_wrap(value.clone(), FontId::monospace(fs * 0.9), color(theme.build_text));
+        let vr = Rect::from_min_size(Pos2::new(r.right() - pad - g.size().x - pad, cy - g.size().y / 2.0 - 2.0), g.size() + Vec2::new(pad, 4.0));
+        pc.rect_filled(vr, rad / 2.0, color(theme.build_key_bg));
+        pc.galley(vr.min + Vec2::new(pad / 2.0, 2.0), g, Color32::PLACEHOLDER);
+    }
+    if b.options.is_empty() {
+        none(&pc, &r, "none");
+    }
+    let r = panel(&p, r.bottom() + pad, b.tests.len(), true, "Tests");
+    let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+    for (i, (name, pass)) in b.tests.iter().enumerate() {
+        let cy = row_y(&r, i);
+        let c = match pass {
+            Some(true) => theme.build_ok,
+            Some(false) => theme.build_error,
+            None => theme.build_border,
+        };
+        pc.circle_filled(Pos2::new(r.left() + pad + 4.0, cy), 4.0, color(c));
+        pc.text(Pos2::new(r.left() + pad + 16.0, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.build_text));
+    }
+    if b.tests.is_empty() {
+        none(&pc, &r, "none");
+    }
+
+    // Right: the step's status, progress and output.
+    let out_r = Rect::from_min_max(Pos2::new(inner.left() + lw + pad, y), inner.max);
+    p.rect_filled(out_r, rad, color(theme.build_panel));
+    let head_h = (fs * 3.2).round();
+    let (status, sc) = {
+        let o = b.output.lock().expect("build output");
+        match (b.step, o.done) {
+            (None, _) => ("Ready".to_string(), theme.build_muted),
+            (Some(s), None) => (["Configuring…", "Building…", "Testing…", "Running…", "Cleaning…"][s as usize].to_string(), theme.build_accent),
+            (Some(s), Some((Some(0), _))) => (format!("{} finished", s.name()), theme.build_ok),
+            (Some(s), Some((Some(c), _))) => (format!("{} failed (exit {c})", s.name()), theme.build_error),
+            (Some(s), Some((None, _))) => (format!("{} stopped", s.name()), theme.build_warn),
+        }
+    };
+    let ty = out_r.top() + pad * 1.2;
+    let st = p.text(Pos2::new(out_r.left() + 1.5 * pad, ty), Align2::LEFT_TOP, &status, FontId::new(fs, egui::FontFamily::Name(BOLD.into())), color(sc));
+    let done = b.output.lock().expect("build output").done;
+    if let Some((d, t)) = b.progress {
+        let pct = 100 * d / t.max(1);
+        let text = if t == 100 { format!("{pct}%") } else { format!("[{d}/{t}] {pct}%") }; // Make gives a percentage only
+        p.text(Pos2::new(st.right() + pad, ty), Align2::LEFT_TOP, text, font.clone(), color(theme.build_muted));
+    }
+    let (errors, warnings) = (b.problems.iter().filter(|p| p.error).count(), b.problems.iter().filter(|p| !p.error).count());
+    let mut right = format!("{errors} error{}   {warnings} warning{}", if errors == 1 { "" } else { "s" }, if warnings == 1 { "" } else { "s" });
+    if let Some((_, secs)) = done {
+        right += &format!("   {secs:.1} s");
+    }
+    p.text(Pos2::new(out_r.right() - 1.5 * pad, ty), Align2::RIGHT_TOP, right, font.clone(), color(theme.build_muted));
+    // The bar: ninja's progress, full when done, in the status color.
+    let bar = Rect::from_min_size(Pos2::new(out_r.left() + 1.5 * pad, ty + fs * 1.6), Vec2::new(out_r.width() - 3.0 * pad, 6.0));
+    p.rect_filled(bar, 3.0, color(theme.build_key_bg));
+    let frac = match (done, b.progress) {
+        (Some(_), _) if b.step.is_some() => 1.0,
+        (_, Some((d, t))) => d as f32 / t.max(1) as f32,
+        _ => 0.0,
+    };
+    if frac > 0.0 {
+        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), 3.0, color(sc));
+    }
+    let sep = out_r.top() + head_h;
+    p.rect_filled(Rect::from_min_size(Pos2::new(out_r.left(), sep), Vec2::new(out_r.width(), theme.border_width)), 0.0, color(theme.build_border));
+    let foot_h = (fs * 2.4).round();
+    let foot = out_r.bottom() - foot_h;
+    p.rect_filled(Rect::from_min_size(Pos2::new(out_r.left(), foot), Vec2::new(out_r.width(), theme.border_width)), 0.0, color(theme.build_border));
+    let mut hx = out_r.left() + 1.5 * pad;
+    for (k, what) in [("n", "next problem"), ("p", "previous"), ("Enter", "jump to source"), ("C-c", "stop")] {
+        hx += key_cap(&p, hx, foot + foot_h / 2.0, k, theme, [theme.build_key_bg, theme.build_muted]) + pad / 3.0;
+        hx = p.text(Pos2::new(hx, foot + foot_h / 2.0), Align2::LEFT_CENTER, what, small.clone(), color(theme.build_muted)).right() + 1.5 * pad;
+    }
+    p.text(Pos2::new(out_r.right() - 1.5 * pad, foot + foot_h / 2.0), Align2::RIGHT_CENTER, "click a path to open it", small.clone(), color(theme.build_muted));
+
+    // The output, scrolled; problems on a tinted strip with a bar (the current one's in the accent).
+    let view = Rect::from_min_max(Pos2::new(out_r.left(), sep + pad / 2.0), Pos2::new(out_r.right(), foot - pad / 2.0));
+    let lh = (fs * 1.55).round();
+    let o = b.output.lock().expect("build output");
+    let tx = view.left() + 1.5 * pad;
+    // Long lines wrap at a character count: the output font is monospace.
+    // shortcut: a tab or a wide character counts as one column, so such a line may wrap a row later than counted; measure rows by layout if compiler output shows it.
+    let cw = p.layout_no_wrap("0".into(), mono.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
+    let cols = (((view.right() - pad - tx) / cw).floor() as usize).max(8);
+    if cols != b.cols || b.rows.len() > o.lines.len() {
+        (b.cols, b.rows) = (cols, Vec::new());
+    }
+    for l in &o.lines[b.rows.len()..] {
+        let end = b.rows.last().copied().unwrap_or(0) + l.chars().count().div_ceil(cols).max(1);
+        b.rows.push(end);
+    }
+    let start = |rows: &[usize], i: usize| if i == 0 { 0 } else { rows[i - 1] };
+    b.height = b.rows.last().copied().unwrap_or(0) as f32 * lh + pad;
+    b.page = view.height();
+    b.line = lh;
+    let max = (b.height - b.page).max(0.0);
+    if let Some(l) = b.goto.take() {
+        let t = start(&b.rows, l.min(b.rows.len())) as f32 * lh;
+        if t < b.scroll.target || t > b.scroll.target + b.page - 2.0 * lh {
+            b.scroll.target = t - b.page / 3.0;
+        }
+    }
+    if b.follow {
+        b.scroll.target = max;
+    }
+    b.scroll.target = b.scroll.target.clamp(0.0, max);
+    moving |= b.scroll.step(dt, theme.scroll_anim_ms);
+    let pv = p.with_clip_rect(view.intersect(p.clip_rect()));
+    let first = b.rows.partition_point(|&r| r as f32 * lh <= b.scroll.value);
+    for (li, text) in o.lines.iter().enumerate().skip(first) {
+        let ly = view.top() + start(&b.rows, li) as f32 * lh - b.scroll.value;
+        let h = (b.rows[li] - start(&b.rows, li)) as f32 * lh;
+        if ly > view.bottom() {
+            break;
+        }
+        let pi = b.problems.binary_search_by_key(&li, |p| p.at).ok();
+        let mut job = LayoutJob::default();
+        let fmt = |c: Rgb| TextFormat::simple(mono.clone(), color(c));
+        let mut path_chars = 0;
+        match pi.map(|i| &b.problems[i]) {
+            Some(pr) => {
+                let strip = Rect::from_min_size(Pos2::new(view.left() + pad, ly), Vec2::new(view.width() - 2.0 * pad, h));
+                let c = if pr.error { theme.build_error } else { theme.build_warn };
+                pv.rect_filled(strip, rad / 2.0, color(if pr.error { theme.build_problem_bg } else { theme.build_panel }));
+                pv.rect_filled(Rect::from_min_size(strip.min, Vec2::new(3.0, h)), 1.0, color(c));
+                if b.current == pi {
+                    pv.rect_stroke(strip, rad / 2.0, Stroke::new(theme.border_width, color(theme.build_accent)), StrokeKind::Inside);
+                }
+                // `path:line:col:` as a link, then `error:` in its color, then the message.
+                let (head, rest) = text.split_once(": ").unwrap_or((text, ""));
+                let mut f = fmt(theme.build_link);
+                f.underline = Stroke::new(1.0, color(theme.build_link));
+                job.append(head, 0.0, f);
+                path_chars = head.chars().count();
+                job.append(": ", 0.0, fmt(theme.build_muted));
+                let (word, msg) = rest.split_once(':').map_or((rest, ""), |(w, m)| (w, m));
+                job.append(word, 0.0, fmt(c));
+                if !msg.is_empty() {
+                    job.append(":", 0.0, fmt(c));
+                    job.append(msg, 0.0, fmt(theme.build_text));
+                }
+            }
+            None => {
+                let c = if li == 0 || text.starts_with('[') || text.starts_with("ninja:") {
+                    theme.build_muted
+                } else if text.starts_with("FAILED") {
+                    theme.build_error
+                } else {
+                    theme.build_text
+                };
+                job.append(text, 0.0, fmt(c));
+            }
+        }
+        job.sections.iter_mut().for_each(|s| s.format.line_height = Some(lh));
+        job.wrap = TextWrapping { max_width: cols as f32 * cw + 0.5, break_anywhere: true, ..Default::default() };
+        let g = pv.layout_job(job);
+        let at = Pos2::new(tx, ly);
+        if let Some(i) = pi {
+            let mut rects = Vec::new();
+            link_rects(&g, at, &[(0..path_chars, i)], buf, &mut rects);
+            links.extend(rects.into_iter().filter(|r| view.contains(r.0.center())));
+        }
+        pv.galley(at, g, Color32::PLACEHOLDER);
+    }
+    if o.lines.is_empty() {
+        pv.text(view.center(), Align2::CENTER_CENTER, "c configure   b build   t test   r run   x clean", font.clone(), color(theme.build_muted));
+    }
+    moving
 }
 

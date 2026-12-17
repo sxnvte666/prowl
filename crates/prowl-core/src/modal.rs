@@ -203,6 +203,9 @@ impl Editor {
         if self.buf().md.is_some() {
             return &["markdown", "text"];
         }
+        if self.buf().build.is_some() {
+            return &["build", "text"];
+        }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
         }
@@ -1144,6 +1147,9 @@ impl Editor {
         }
         if self.buf().md.is_some() {
             return "PREVIEW";
+        }
+        if self.buf().build.is_some() {
+            return "BUILD";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

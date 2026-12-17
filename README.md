@@ -131,6 +131,11 @@ Markdown preview: `markdown.bg`, `markdown.text`, `markdown.heading`, `markdown.
 `markdown.caution`; sizes `markdown.font_size`, `markdown.h1` … `markdown.h6`, `markdown.max_width` (the text column).
 
 Build buffer: `build.bg`, `build.panel`, `build.border`, `build.key_bg` (key caps, option values),
+`build.text`, `build.muted`, `build.accent` and `build.on_accent` (the active step and build system),
+`build.link` (problem paths), `build.ok`, `build.warn`, `build.error`, `build.problem_bg` (an error's
+line), target kinds `build.executable`, `build.library`, `build.test`.
+
+Git buffer: `git.bg`, `git.panel`, `git.border`, `git.key_bg`, `git.text`, `git.muted`, `git.accent`,
 
 ## Measuring latency (Hyprland)
 
