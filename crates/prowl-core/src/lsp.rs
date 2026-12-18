@@ -53,6 +53,7 @@ pub const SERVERS: &[Server] = &[
     Server { cmd: "bash-language-server", args: &["start"], exts: &[("sh", "shellscript"), ("bash", "shellscript")], roots: &[".git"], options: || Value::Null },
     Server { cmd: "nil", args: &[], exts: &[("nix", "nix")], roots: &["flake.nix", ".git"], options: || Value::Null },
     Server { cmd: "qmlls", args: &[], exts: &[("qml", "qml")], roots: &[".git"], options: || Value::Null },
+    Server { cmd: "marksman", args: &["server"], exts: &[("md", "markdown"), ("markdown", "markdown")], roots: &[".marksman.toml", ".git"], options: || Value::Null },
 ];
 
 /// How long a save waits for the server's formatting before it saves unformatted.
@@ -1140,7 +1141,8 @@ impl Editor {
         self.lsp.hover = Some(Hover { lines, server, mouse, range: (buf, start, end), id });
     }
 
-    /// `grn`: asks for the new name, prefilled with the word under the cursor.
+    /// `grn`: asks for the new name, prefilled with the word under the cursor (a Markdown
+    /// heading: all of it, which is what gets renamed).
     fn rename_prompt(&mut self) {
         if self.at_cursor().is_none() {
             return;
@@ -1151,7 +1153,11 @@ impl Editor {
         while end < rope.len_chars() && is_word(rope.char(end)) {
             end += 1;
         }
-        let word: String = rope.slice(word_start(rope, head)..end).into();
+        let mut word: String = rope.slice(word_start(rope, head)..end).into();
+        let line = rope.line(rope.char_to_line(head)).to_string();
+        if line.starts_with('#') && self.buf().path.as_deref().is_some_and(crate::markdown::is_markdown) {
+            word = line.trim_matches(|c: char| c == '#' || c.is_whitespace()).into();
+        }
         self.palette = Some(Palette::new(PaletteKind::Rename, Vec::new(), word));
     }
 

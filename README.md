@@ -19,7 +19,8 @@ them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C co
 that were already loaded are replaced after a restart.
 
 Language servers come from the system and start when a file of their type opens: `rust-analyzer`
-(with clippy), `clangd`, `lua-language-server`, `bash-language-server`, `nil`, `qmlls`. A server
+(with clippy), `clangd`, `lua-language-server`, `bash-language-server`, `nil`, `qmlls`, `marksman` (Markdown: links,
+headings, completion in links; `grn` on a heading changes the links to it too). A server
 that is not installed is reported once in the status line. Diagnostics show as an underline and
 as text at the end of the line. Saving formats the file first when the server can (up to 1 s,
 then it saves unformatted). See [decision 0006](docs/decisions/0006-m4-lsp.md).
