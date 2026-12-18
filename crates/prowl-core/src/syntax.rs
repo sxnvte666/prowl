@@ -62,6 +62,19 @@ fn check(c: &mut Command) -> Result<(), String> {
     Err(format!("{program} failed: {}", err.trim().lines().last().unwrap_or("no output")))
 }
 
+/// `<config>/grammars`, made when missing, with a .gitignore that keeps the built files out of a
+/// dotfiles repository. One already there is left as it is.
+fn grammar_dir(config: &Path) -> Result<PathBuf, String> {
+    let out = config.join("grammars");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let ignore = out.join(".gitignore");
+    if !ignore.exists() {
+        let text = "# Added by Prowl: compiled for this machine, made again by \"Update Tree-sitter Grammars\".\n*\n";
+        fs::write(&ignore, text).map_err(|e| format!("{}: {e}", ignore.display()))?;
+    }
+    Ok(out)
+}
+
 /// Fetches grammar `name` at its pinned commit into `cache/<name>` and builds it into
 /// `<config>/grammars/<name>.so`. Needs git, a C compiler and the tree-sitter CLI. Blocks: run it on a thread.
 pub fn build_grammar(name: &str, config: &Path, cache: &Path) -> Result<(), String> {
@@ -70,8 +83,7 @@ pub fn build_grammar(name: &str, config: &Path, cache: &Path) -> Result<(), Stri
         Some((i, _)) => (&repo[..i], &repo[i + 1..]),
         None => (*repo, ""),
     };
-    let (src, out) = (cache.join(name), config.join("grammars"));
-    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let (src, out) = (cache.join(name), grammar_dir(config)?);
     if !src.join(".git").exists() {
         check(Command::new("git").args(["init", "-q"]).arg(&src))?;
         check(Command::new("git").arg("-C").arg(&src).args(["remote", "add", "origin", &format!("https://github.com/{repo}")]))?;
@@ -490,6 +502,17 @@ mod tests {
         let mut l = Languages { dir: Some(PathBuf::from("/nonexistent")), ..Default::default() };
         assert!(l.for_path(Path::new("x.txt")).is_none());
         assert!(l.for_path(Path::new("x.rs")).unwrap().err().unwrap().contains("syntax.update_grammars"));
+    }
+
+    #[test]
+    fn built_grammars_stay_out_of_git() {
+        let config = std::env::temp_dir().join(format!("prowl-grammar-dir-{}", std::process::id()));
+        let ignore = grammar_dir(&config).unwrap().join(".gitignore");
+        assert!(fs::read_to_string(&ignore).unwrap().ends_with("\n*\n"));
+        fs::write(&ignore, "mine").unwrap();
+        grammar_dir(&config).unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "mine", "the user's own is kept");
+        fs::remove_dir_all(config).unwrap();
     }
 
     /// Every built grammar loads with the shipped queries (missing grammars are skipped).
