@@ -5,31 +5,31 @@
 -- palette, and every theme layers on this one, so a theme can be just the base colors.
 return {
   -- base palette
-  bg = "#15141A",
-  surface = "#1C1B23",
-  surface_alt = "#2B2A35",
-  line = "#2B2A35",
-  text = "#D8D5E2",
-  text_muted = "#8A879A",
-  accent = "#F0A45D",
-  error = "#E27C8D",
-  warn = "#E5C77B",
-  info = "#8CB4F0",
-  ok = "#8FCB8B",
+  bg = "#131214",
+  surface = "#1B1A1D",
+  surface_alt = "#2C2A2E",
+  line = "#2C2A2F",
+  text = "#E0DDD8",
+  text_muted = "#938F8C",
+  accent = "#F2A65A",
+  error = "#EE8088",
+  warn = "#E3C27A",
+  info = "#92B8F2",
+  ok = "#98CB90",
 
   -- UI roles
   cursor = "accent",
   cursor_text = "bg",
-  cursorline = "#1E1D26",
-  selection = "#34333F",
+  cursorline = "#1A191B",
+  selection = "#38353A",
   split = { border = "line" },
   statusline = {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "selection", match = "accent", doc = "#B9B6C6",
+  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#B8B4AF",
     -- picker: selected row bar, filter chips, preview strip, key caps in the hints
-    accent = "accent", chip = "#23222B", strip = "#1F1E27", key = "line" },
+    accent = "accent", chip = "#232225", strip = "#1F1E21", key = "line" },
   files = { dir = "info" }, -- directory names in the file manager
   -- Nerd Font file icons (file manager, file pickers), by kind; a kind left out is drawn in `text`
   icon = {
@@ -40,13 +40,13 @@ return {
     build = "text_muted", debug = "error", start = "accent", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
   },
   search = { match = "#3D3326", current = "#6A4B24" },
-  fold = "#23222C", fold_text = "text_muted",
+  fold = "#222124", fold_text = "text_muted",
   scrollbar = "text_muted", -- shown while the wheel scrolls
   link = "accent", -- Ctrl held over something Ctrl+click can go to
   -- LSP diagnostics: underline and end-of-line text, and that text's background
   diagnostic = {
     error = "error", warn = "warn", info = "info", hint = "text_muted",
-    error_bg = "#302229", warn_bg = "#312C27", info_bg = "#252936", hint_bg = "surface",
+    error_bg = "#322124", warn_bg = "#302B22", info_bg = "#252933", hint_bg = "surface",
   },
   -- Markdown preview: body text, headings, quote text, links, inline code, code block background,
   -- rules and table lines, quote bars, task checkboxes, table header; GitHub alerts by kind;
@@ -79,7 +79,7 @@ return {
   -- variable names, values and types, errors, the continue button
   debug = {
     bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
-    selected = "surface_alt", line = "#2B2320", breakpoint = "error", condition = "warn", name = "info",
+    selected = "surface_alt", line = "#2F251D", breakpoint = "error", condition = "warn", name = "info",
     value = "syntax.number", type = "text_muted", error = "error", go = "ok",
   },
   -- start page: background, cards, borders, the palette bar's border, key caps and their text, text,
@@ -103,15 +103,15 @@ return {
   -- syntax roles, by tree-sitter capture name; `function.method` falls back to `function`, and a
   -- capture with no role at all (like plain `variable`) is drawn in `text`.
   syntax = {
-    keyword = "#C49BE8", ["function"] = "info", type = "warn", constructor = "warn",
-    string = "ok", escape = "#E5A0C8", comment = "text_muted", ["comment.documentation"] = "#A19DB3",
+    keyword = "#C6A7EA", ["function"] = "info", type = "warn", constructor = "warn",
+    string = "ok", escape = "#D9A0B4", comment = "text_muted", ["comment.documentation"] = "#A8A39F",
     ["comment.todo"] = "info", ["comment.fix"] = "error", ["comment.note"] = "ok", ["comment.warn"] = "warn",
     ["comment.hack"] = "warn", ["comment.perf"] = "accent",
     ["markup.heading"] = "accent", ["markup.strong"] = "warn", ["markup.italic"] = "info", ["markup.strikethrough"] = "text_muted",
     ["markup.raw"] = "ok", ["markup.link.label"] = "info", ["markup.link.url"] = "text_muted", ["markup.list"] = "accent", ["markup.quote"] = "text_muted",
-    constant = "accent", number = "accent", boolean = "accent", operator = "#A9A5B8",
-    punctuation = "text_muted", property = "#9DCBD6", attribute = "warn", label = "accent",
-    tag = "error", module = "#9DCBD6", ["variable.builtin"] = "error", ["variable.parameter"] = "#E3CDA8",
+    constant = "#F0A37A", number = "#F0A37A", boolean = "#F0A37A", operator = "text",
+    punctuation = "text", property = "#A9CFD3", attribute = "#D9A0B4", label = "accent",
+    tag = "error", module = "#A9CFD3", ["variable.builtin"] = "#C6A7EA", ["variable.parameter"] = "text",
   },
 
   -- appearance (logical pixels, milliseconds)

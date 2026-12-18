@@ -3,7 +3,7 @@
 //!
 //! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme;
 //! grammars/<lang>.so are tree-sitter grammars (the syntax.update_grammars command builds them).
-//! Theme: themes/dark.lua, then the active theme by name (built-in light, or themes/<name>.lua in the
+//! Theme: themes/dark.lua, then the active theme by name (built-in dark-legacy or light, or themes/<name>.lua in the
 //! config dir), then theme.lua (or $PROWL_THEME) as overrides. All of them reload when they change.
 //! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
 //! Env: PROWL_PRESENT=fifo|mailbox|immediate, PROWL_FRAME_LATENCY=<n>, PROWL_BENCH_KEYS=<n> (exit after n keys),
@@ -43,7 +43,7 @@ use winit::{
 };
 
 const DEFAULT_THEME: &str = include_str!("../../../themes/dark.lua");
-const BUILTIN_THEMES: [(&str, &str); 2] = [("dark", DEFAULT_THEME), ("light", include_str!("../../../themes/light.lua"))];
+const BUILTIN_THEMES: [(&str, &str); 3] = [("dark", DEFAULT_THEME), ("dark-legacy", include_str!("../../../themes/dark-legacy.lua")), ("light", include_str!("../../../themes/light.lua"))];
 /// How long the mouse rests on text before its hover opens.
 const HOVER_DELAY: Duration = Duration::from_millis(500);
 /// Two presses on one cell closer than this are a double click (terminal word selection).

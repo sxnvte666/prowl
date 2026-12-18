@@ -168,7 +168,7 @@ runs longer than 2 seconds at once is stopped. Plugins are programs with access 
 
 ## Theme
 
-Built in: [themes/dark.lua](themes/dark.lua) and [themes/light.lua](themes/light.lua). Switch with
+Built in: [themes/dark.lua](themes/dark.lua), [themes/dark-legacy.lua](themes/dark-legacy.lua) (the old dark colors) and [themes/light.lua](themes/light.lua). Switch with
 `theme.set` in the palette or `:theme light`. Your own themes go in `~/.config/prowl/themes/<name>.lua`
 (copy a built-in one; any token you leave out comes from the dark theme). Small tweaks go in
 `~/.config/prowl/theme.lua` (or `PROWL_THEME`), which layers on whichever theme is active. All of

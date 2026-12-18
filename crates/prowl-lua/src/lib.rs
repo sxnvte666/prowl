@@ -134,14 +134,16 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_layers_on_dark() {
-        let mut t = Tokens::new();
-        load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
-        let dark = Theme::from_tokens(&t).unwrap();
-        load_theme(include_str!("../../../themes/light.lua"), "light.lua", &mut t).unwrap();
-        let light = Theme::from_tokens(&t).unwrap();
-        assert_ne!(light.bg, dark.bg);
-        assert_eq!(light.font_size, dark.font_size);
+    fn other_shipped_themes_layer_on_dark() {
+        for src in [include_str!("../../../themes/light.lua"), include_str!("../../../themes/dark-legacy.lua")] {
+            let mut t = Tokens::new();
+            load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+            let dark = Theme::from_tokens(&t).unwrap();
+            load_theme(src, "other", &mut t).unwrap();
+            let other = Theme::from_tokens(&t).unwrap();
+            assert_ne!(other.bg, dark.bg);
+            assert_eq!(other.font_size, dark.font_size);
+        }
     }
 
     #[test]
