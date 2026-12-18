@@ -76,7 +76,7 @@ impl Editor {
 
     /// Tab (Shift+Tab): the word becomes the selected candidate; again, the next (previous) one.
     fn ex_complete(&mut self, forward: bool) {
-        let Some(p) = self.palette.as_mut().filter(|p| p.kind == Kind::Ex && !p.matches.is_empty()) else { return };
+        let Some(p) = self.palette.as_mut().filter(|p| matches!(p.kind, Kind::Ex | Kind::ProjectPath) && !p.matches.is_empty()) else { return };
         if p.input.get(p.skip..) == Some(p.item(p.matches[p.selected].0)) {
             p.step(forward);
         }

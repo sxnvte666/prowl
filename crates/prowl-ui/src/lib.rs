@@ -2038,7 +2038,8 @@ fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &
     let stacked = w < fs * 48.0;
     let (bar_h, row_h, card_h) = ((fs * 4.0).round(), (fs * 3.5).round(), (fs * 5.6).round());
     let head_h = fs * 0.9 + pad * 1.5;
-    let cards_h = 3.0 * card_h + 2.0 * pad;
+    let lines = CARDS.len().div_ceil(2) as f32;
+    let cards_h = lines * card_h + (lines - 1.0) * pad;
     let list_h = row_h * d.recent.len().max(1) as f32;
     let top_h = theme.dash_icon_size + 3.0 * pad + bar_h + 2.5 * pad;
     let notes_h = fs * 4.0;

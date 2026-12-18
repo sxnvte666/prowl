@@ -38,14 +38,15 @@ impl Editor {
         self.palette = Some(Palette::new(crate::palette::Kind::Agent, AGENTS.iter().map(|a| a.0.to_string()).collect(), String::new()));
     }
 
-    /// The palette's choice: starts that agent in the project (the git repository around this
-    /// file, else the working directory) and shows it.
+    /// The palette's choice: starts that agent in the open project (else the git repository
+    /// around this file, else the working directory) and shows it.
     pub(crate) fn ai_start(&mut self, row: &str) {
         let Some(&(_, prog, args)) = AGENTS.iter().find(|a| a.0 == row) else { return };
         if let Some(a) = self.agent() {
             return self.message = format!("{} is running already (SPC a c shows it)", self.buffers[a].name());
         }
-        let dir = self.buf().path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let file = self.buf().path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        let dir = self.project.clone().or(file).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         let root = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim_end())).unwrap_or(dir);
         let shell = (prog.to_string(), args.iter().map(|a| a.to_string()).collect());
         match Terminal::spawn(Some(root.clone()), Some(shell), self.lsp.wake.clone()) {

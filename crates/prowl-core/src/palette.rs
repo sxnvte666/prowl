@@ -42,6 +42,15 @@ pub enum Kind {
     /// `git.status` away from a repository: the path of one, its folders listed as for Open, with
     /// `./` (the folder typed so far) first when that is in a repository.
     Repo,
+    /// Projects (project.rs): `project.open`'s path, listed as for Repo; the recent ones;
+    /// `project.new`'s question, name and path (Tab completes folders, Enter takes the path as
+    /// typed); the question whether a file's repository is to be the project.
+    Project,
+    Projects,
+    NewProject,
+    ProjectName,
+    ProjectPath,
+    UseProject,
     /// The git buffer's new branch name: no list.
     Branch,
     /// The debugger's prompts (debug.rs), by what they ask: no list.
@@ -115,7 +124,9 @@ pub struct Palette {
     pub back: usize,
     /// Kind::Color: the color being picked.
     pub pick: Option<crate::color::Pick>,
-    /// Kind::List: the script it belongs to, and its name.
+    /// Kind::Projects: each row's folder.
+    pub roots: Vec<String>,
+    /// Kind::List: the script it belongs to, and its name. A question: what it is about, and its text.
     pub list: (String, String),
     pub searching: bool,
     /// Item index and matched char positions, best match first.
@@ -164,7 +175,7 @@ pub fn expand(path: &str) -> PathBuf {
 
 impl Palette {
     pub fn new(kind: Kind, items: Vec<String>, input: String) -> Self {
-        let config = if matches!(kind, Kind::Open | Kind::Repo) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
+        let config = if matches!(kind, Kind::Open | Kind::Repo | Kind::Project) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
         let mut p = Self {
             kind,
             input,
@@ -187,6 +198,7 @@ impl Palette {
             job: None,
             skip: 0,
             pick: None,
+            roots: Vec::new(),
             list: Default::default(),
             back: 0,
         };
@@ -233,7 +245,7 @@ impl Palette {
         match self.kind {
             Kind::Diagnostics | Kind::Locations(_) => false,
             Kind::Keymap | Kind::About => self.searching,
-            Kind::Color => false,
+            Kind::Color | Kind::NewProject | Kind::UseProject => false,
             _ => true,
         }
     }
@@ -263,6 +275,11 @@ impl Palette {
             Kind::FileNew => "new (end with / for a folder)",
             Kind::FileRename => "rename to",
             Kind::Repo => "git repository",
+            Kind::Project => "open project",
+            Kind::Projects => "projects",
+            Kind::NewProject | Kind::UseProject => &self.list.1,
+            Kind::ProjectName => "project name",
+            Kind::ProjectPath => "project path",
             Kind::Branch => "new branch",
             Kind::Agent => "agent",
             Kind::Debug(what) => what,
@@ -401,6 +418,16 @@ impl Palette {
         &self.input[..self.input.rfind('/').map_or(0, |i| i + 1)]
     }
 
+    /// Kind::Repo and Project: the path picked, and whether it is a folder of the list (else the
+    /// one typed so far, or a typed path that is not listed).
+    pub fn picked_folder(&self) -> (String, bool) {
+        match self.selected_item() {
+            Some("./") => (self.dir_part().to_string(), false),
+            Some(d) => (format!("{}{d}", self.dir_part()), true),
+            None => (self.input.clone(), false),
+        }
+    }
+
     pub fn step(&mut self, forward: bool) {
         let n = self.matches.len().max(1);
         self.selected = if forward { (self.selected + 1) % n } else { (self.selected + n - 1) % n };
@@ -409,24 +436,27 @@ impl Palette {
     /// Re-filters after the input changed.
     pub fn refresh(&mut self) {
         let mut needle = self.input.as_str();
-        if matches!(self.kind, Kind::Open | Kind::Repo) {
+        if matches!(self.kind, Kind::Open | Kind::Repo | Kind::Project | Kind::ProjectPath) {
             let dir = self.dir_part().to_string();
             needle = &self.input[dir.len()..];
             if self.listed.as_deref() != Some(&dir) {
                 self.items = list_dir(&dir);
-                if self.kind == Kind::Repo {
+                if self.kind != Kind::Open {
                     self.items.retain(|i| i.ends_with('/') && i != ".git/");
+                }
+                if matches!(self.kind, Kind::Repo | Kind::Project) {
                     let here = std::fs::canonicalize(if dir.is_empty() { PathBuf::from(".") } else { expand(&dir) });
                     if here.is_ok_and(|d| d.ancestors().any(|a| a.join(".git").exists())) {
                         self.items.insert(0, "./".into());
                     }
                 }
+                self.skip = dir.len();
                 self.listed = Some(dir);
             }
         }
         self.matches.clear();
         self.selected = 0;
-        if self.kind == Kind::Ex {
+        if matches!(self.kind, Kind::Ex | Kind::ProjectPath) {
             // By prefix, as Vim completes: `wq` is `wq`, not `window.equalize`.
             let needle = self.input.get(self.skip..).unwrap_or_default();
             let n = needle.chars().count() as u32;

@@ -8,12 +8,12 @@ use std::collections::HashMap;
 
 /// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
 /// while the completion menu is open), then the palette buffer type (`picker` first for pickers
-/// that take no typing, like diagnostics), the `:s///c` confirm prompt, the file manager (with
+/// that take no typing, like diagnostics), yes or no questions, the `:s///c` confirm prompt, the file manager (with
 /// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 28] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 29] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -388,6 +388,8 @@ impl Default for Keymaps {
             ("6", "dashboard.recent_6"),
             ("n", "buffer.new"),
             ("f", "files.open_cwd"),
+            ("p", "project.open"),
+            ("P", "project.new"),
             ("g", "git.status"),
             ("t", "terminal.open"),
             ("T", "theme.set"),
@@ -587,6 +589,9 @@ impl Default for Keymaps {
             ("space f g", "find.grep"),
             ("space f o", "find.recent"),
             ("space b l", "buffer.list"),
+            ("space p o", "project.open"),
+            ("space p l", "project.list"),
+            ("space p n", "project.new"),
             ("space b d", "buffer.close"),
             ("space k m", "help.keymap"),
             ("space .", "files.open_here"),
@@ -719,6 +724,10 @@ impl Default for Keymaps {
             ("C-k", "palette.prev"),
             ("backspace", "palette.backspace"),
             ("S-backspace", "palette.backspace"),
+        ]);
+        bind("question", &[
+            ("y", "palette.accept"),
+            ("n", "palette.close"),
         ]);
         bind("picker", &[
             ("j", "palette.next"),

@@ -113,6 +113,8 @@ pub struct Editor {
     /// Breakpoints and the debug session (debug.rs).
     pub debug: crate::debug::Debug,
     pub compile: crate::compile::Compile,
+    /// The open project's folder (project.rs), which is the working directory then.
+    pub project: Option<std::path::PathBuf>,
     /// Where the recent files list is kept, set by the app (None: not kept).
     pub recent_file: Option<std::path::PathBuf>,
     /// What scripts have to do next (plugin.rs), what they show in the status line by (script,
@@ -224,6 +226,7 @@ impl Registry {
         crate::fold::commands(&mut m);
         crate::lsp::commands(&mut m);
         crate::export::commands(&mut m);
+        crate::project::commands(&mut m);
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
@@ -282,6 +285,7 @@ impl Editor {
             lsp: Default::default(),
             debug: Default::default(),
             compile: Default::default(),
+            project: None,
             recent_file: None,
             calls: Vec::new(),
             script_status: Default::default(),

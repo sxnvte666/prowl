@@ -286,7 +286,8 @@ impl Editor {
             let layers: &[&str] = match self.palette.as_ref().map(|p| p.kind) {
                 Some(PaletteKind::Keymap | PaletteKind::About) if typed => &["keymap.search", "palette"],
                 Some(PaletteKind::Keymap | PaletteKind::About) => &["keymap", "palette"],
-                Some(PaletteKind::Ex) => &["cmdline", "palette"],
+                Some(PaletteKind::Ex | PaletteKind::ProjectPath) => &["cmdline", "palette"],
+                Some(PaletteKind::NewProject | PaletteKind::UseProject) => &["question", "palette"],
                 Some(PaletteKind::Color) => &["color", "palette"],
                 _ if typed => &["palette"],
                 _ => &["picker", "palette"],
@@ -1068,6 +1069,7 @@ impl Editor {
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
             PaletteKind::Repo => self.git_repo_accept(p),
+            PaletteKind::Project | PaletteKind::Projects | PaletteKind::NewProject | PaletteKind::ProjectName | PaletteKind::ProjectPath | PaletteKind::UseProject => self.project_accept(p),
             PaletteKind::Branch => self.git_branch_new(&p.input),
             PaletteKind::Debug(what) => self.debug_prompt(what, &p.input),
             PaletteKind::Compile => self.compile_set(&p.input),

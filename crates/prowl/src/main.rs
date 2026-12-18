@@ -73,7 +73,8 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 fn user_theme_path() -> Option<PathBuf> {
-    std::env::var_os("PROWL_THEME").map(PathBuf::from).or_else(|| Some(config_dir()?.join("theme.lua")))
+    // Opening a project changes the working directory.
+    std::env::var_os("PROWL_THEME").and_then(|p| std::path::absolute(p).ok()).or_else(|| Some(config_dir()?.join("theme.lua")))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -607,6 +608,7 @@ impl ApplicationHandler<Wake> for App {
         if self.files.is_empty() && editor.search.opts.startup_dashboard {
             editor.start_dashboard(); // after init.lua: it shows the keys in effect
         }
+        editor.start_project();
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
@@ -1259,6 +1261,10 @@ impl ApplicationHandler<Wake> for App {
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
+                }
+                if let Some(project) = st.editor.project_name() {
+                    self.position.insert_str(0, "   ");
+                    self.position.insert_str(0, &project);
                 }
                 for text in st.editor.script_status.values().rev() {
                     self.position.insert_str(0, "   ");

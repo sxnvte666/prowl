@@ -94,7 +94,7 @@ fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, Str
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     git_in(root, args, None)
 }
 
@@ -449,11 +449,7 @@ impl Editor {
     /// Enter on a path: `./`, a repository or a typed path opens it, another folder is gone into.
     /// A path that is not in a repository says so and stays in the prompt.
     pub(crate) fn git_repo_accept(&mut self, p: &Palette) {
-        let (typed, into) = match p.selected_item() {
-            Some("./") => (p.dir_part().to_string(), false),
-            Some(d) => (format!("{}{d}", p.dir_part()), true),
-            None => (p.input.clone(), false),
-        };
+        let (typed, into) = p.picked_folder();
         let path = crate::palette::expand(if typed.is_empty() { "." } else { &typed });
         if !(into && !path.join(".git").exists()) {
             match self.open_repo(&path) {

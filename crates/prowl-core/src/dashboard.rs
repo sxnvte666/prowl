@@ -9,9 +9,11 @@ use crate::{anim::Smooth, buffer::Buffer, editor::{Command, Editor}};
 /// Recent files listed, opened with the keys 1 to 6.
 pub const RECENT: usize = 6;
 /// The cards: icon (Nerd Font glyph), label, command.
-pub const CARDS: [(&str, &str, &str); 6] = [
+pub const CARDS: [(&str, &str, &str); 8] = [
     ("\u{ea7f}", "New file", "buffer.new"),
     ("\u{f07b}", "Browse files", "files.open_cwd"),
+    ("\u{f02d}", "Open project", "project.open"),
+    ("\u{f067}", "Create project", "project.new"),
     ("\u{e725}", "Git", "git.status"),
     ("\u{f120}", "Terminal", "terminal.open"),
     ("\u{f042}", "Themes", "theme.set"),
@@ -181,7 +183,7 @@ mod tests {
         assert_eq!(e.mode_name(), "START");
         let d = e.buf().dashboard.as_ref().unwrap();
         assert_eq!(d.recent.iter().map(|r| (r.name.as_str(), r.when.as_str())).collect::<Vec<_>>(), [("c.txt", "just now"), ("b.txt", "just now"), ("a.txt", "")]);
-        assert_eq!(d.keys, ["n", "f", "g", "t", "T", "c", "Ctrl+P"]);
+        assert_eq!(d.keys, ["n", "f", "p", "P", "g", "t", "T", "c", "Ctrl+P"]);
         assert!(d.hints.starts_with("j / k move"), "{}", d.hints);
 
         e.key("?", Some("?"));
