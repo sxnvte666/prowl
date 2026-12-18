@@ -1,6 +1,6 @@
 # 0011: Projects
 
-Date: 2026-12-18. Status: done (M7), to be judged in use (owner).
+Date: 2026-12-18. Status: done (M7).
 
 - **A project is a folder with a git repository** (owner): the innermost folder with a `.git`. No
   project file, no settings. A folder without one is no project; Prowl works in it as before.

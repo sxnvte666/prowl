@@ -3,7 +3,7 @@
 A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
 Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
 
-Status: M6 done (Markdown preview, build buffer, git buffer and git in code buffers, terminal, Claude Code/Codex pane, debugger, line wrapping; see [decision 0008](docs/decisions/0008-m6.md)). Next: M7. Grep and the file finder need `rg`; the file manager's trash needs `gio`.
+Status: M7 done (start page, projects, compile command, color picker, config export, Lua plugins, new colors and icon; see decisions [0009](docs/decisions/0009-m7.md), [0010](docs/decisions/0010-plugins.md) and [0011](docs/decisions/0011-projects.md)). Next: M8, languages from Lua. Grep and the file finder need `rg`; the file manager's trash needs `gio`.
 
 ## Build and run
 
