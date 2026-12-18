@@ -28,6 +28,11 @@ Date: 2026-12-18. Status: done (M7).
 - **`prowl.store`** writes a Lua table to `<state>/store/<name>.lua` (no new dependency), beside and
   renamed over; one that does not read back is an error, so it is never written over.
 - **playtime** starts from zero (owner). The sorting by last use and the time formats of the Emacs
-  one are left out. **doctor** answers on one Enter, with about 20 rules of its own;
-  M8 replaces them with a port of Emacs's answers and grammar (owner).
+  one are left out.
+- **doctor is a port of Emacs's `doctor.el`** (owner, brought forward from M8): lists and answers taken
+  from it by a script, the grammar by hand, compared with Emacs on about 3000 sentences (made
+  ones, random ones; chance switched off) without a difference. On purpose: Enter once (owner);
+  where Emacs asks "to what ?" in the minibuffer, the next line of the buffer is the answer (the
+  grammar runs in a coroutine that waits for it); "rape" is no word about sex; "craves" does not
+  fail. The file carries Emacs's GPL notice; the rest of Prowl is not derived from it.
 - An error in init.lua at start is now shown; it was lost before.

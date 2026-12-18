@@ -588,12 +588,22 @@ mod tests {
             assert!(text.starts_with(&format!("{said}\n\n")) && text.ends_with("\n\n") && t.e.message.is_empty(), "{text:?} {}", t.e.message);
             text[said.len()..].trim().to_string()
         };
-        assert_eq!(ask("I hate my compiler errors"), "Do machines worry you?");
-        assert_eq!(ask("i am afraid of my own code!").matches("code").count(), 0, "the code rule comes first");
-        assert_eq!(ask("I hate my neighbour's dog."), "Why do you hate your neighbour's dog?");
-        assert_eq!(ask("I feel that you hate me"), "How long have you been that I hate you?");
-        assert!(!ask("what a day it was outside").is_empty() && !ask("hm").is_empty());
-        assert_eq!(ask(""), "Please, say something.");
+        // What Emacs's own doctor answers to the same lines (no chance in these).
+        for (line, answer) in [
+            ("Hello", "How do you do?  What brings you to see me?"),
+            ("I hate my compiler.", "Why do you hate your compiler?"),
+            ("i am very depressed", "Are you depressed often?"),
+            ("because my mother does not love me", "Is it because your mother does not love you that you came to me?"),
+            ("i want to", "To what ?"), // the next line is the word
+            ("sleep", "Why do you say you might want sleep?"),
+            ("i want a new car", "How does it feel to want?"),
+            ("why are you asking me this", "What do you think?"),
+            ("my computer is too slow", "You have your mind on computers, it seems."),
+            ("i am afraid of the dark", "What makes you believe you are afraid of the dark?"),
+            ("", "Can you elaborate on that?"),
+        ] {
+            assert_eq!(ask(line), answer);
+        }
     }
 
     #[test]
