@@ -1391,6 +1391,23 @@ fn draw_pic(p: &egui::Painter, st: &mut PreviewState, pic: &prowl_core::markdown
     moving
 }
 
+/// Column widths that fit in `room`: columns narrower than an equal share of it keep their width,
+/// the wider ones share what is left equally.
+fn fit_columns(mut widths: Vec<f32>, room: f32) -> Vec<f32> {
+    let mut sorted = widths.clone();
+    sorted.sort_by(f32::total_cmp);
+    let mut left = room;
+    for (i, w) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - i) as f32;
+        if *w > share {
+            widths.iter_mut().for_each(|w| *w = w.min(share));
+            break;
+        }
+        left -= w;
+    }
+    widths
+}
+
 /// A Markdown preview (GitHub's look): blocks in a column at most `markdown.max_width` wide,
 /// scrolled smoothly, following the source's cursor; fades and rises in when opened. True
 /// while anything moves.
@@ -1504,7 +1521,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), 0.0, color(theme.md_border));
             }
             Kind::Table(align, rows) => {
-                // Columns as wide as their widest cell, shrunk together (their cells wrapping) when the table is too wide.
+                // Columns as wide as their widest cell; when the table is too wide the widest wrap (`fit_columns`).
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
                 let cell_job = |spans: &[_], r: usize, wrap: f32, links: &mut Vec<_>| spans_job(spans, fs, if r == 0 { STRONG } else { 0 }, base, theme, wrap, links);
                 // A cell holding a picture shows it instead of text.
@@ -1521,9 +1538,8 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                         natural[c] = natural[c].max(cw + 2.0 * pad);
                     }
                 }
-                let total: f32 = natural.iter().sum();
-                let scale = if total > w { w / total } else { 1.0 };
-                let x = if b.center { x + (w - total * scale) / 2.0 } else { x };
+                let widths = fit_columns(natural, w);
+                let x = if b.center { x + (w - widths.iter().sum::<f32>()) / 2.0 } else { x };
                 let mut ry = ty;
                 for (r, row) in rows.iter().enumerate() {
                     let mut cell_links: Vec<Vec<_>> = vec![Vec::new(); row.len()];
@@ -1531,7 +1547,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                         .iter()
                         .enumerate()
                         .map(|(c, cell)| {
-                            let inner = natural[c] * scale - 2.0 * pad;
+                            let inner = (widths[c] - 2.0 * pad).max(1.0);
                             match pic(cell) {
                                 Some(pc) => Err((pc, pic_layout(&p, pc, inner, ppp, theme))),
                                 None => Ok(p.layout_job(cell_job(cell, r, inner, &mut cell_links[c]))),
@@ -1547,7 +1563,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                         let mut cx = x;
                         for (c, g) in gs.into_iter().enumerate() {
                             let gsize = size(&g);
-                            let cw = natural[c] * scale;
+                            let cw = widths[c];
                             let cell = Rect::from_min_size(Pos2::new(cx, ry), Vec2::new(cw, rh));
                             if r == 0 {
                                 p.rect_filled(cell, 0.0, color(theme.md_table_header));
@@ -2596,4 +2612,17 @@ fn draw_debug_console(p: &egui::Painter, area: Rect, theme: &Theme, d: &prowl_co
         pv.text(view.center(), Align2::CENTER_CENTER, "no output yet", font, color(theme.debug_muted));
     }
     moving
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_column_leaves_short_ones_their_width() {
+        assert_eq!(fit_columns(vec![80.0, 5000.0], 400.0), [80.0, 320.0]);
+        assert_eq!(fit_columns(vec![900.0, 60.0, 900.0], 460.0), [200.0, 60.0, 200.0]);
+        assert_eq!(fit_columns(vec![100.0, 200.0], 400.0), [100.0, 200.0], "it fits: left alone");
+        assert_eq!(fit_columns(vec![300.0, 300.0], 200.0), [100.0, 100.0]);
+    }
 }
