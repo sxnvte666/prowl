@@ -185,6 +185,8 @@ fn indent(rope: &Rope, line: usize) -> String {
 }
 
 enum Found {
+    /// A script's command.
+    Script(String),
     /// The command, and whether it runs at every cursor (`mc::per_cursor`).
     Run(Command, bool),
     Unknown(String),
@@ -236,6 +238,7 @@ impl Editor {
 
     fn find_command(&self, chain: &[&str], seq: &str) -> Found {
         match self.keymaps.lookup(chain, seq) {
+            Lookup::Command(name) if self.registry.get(name).is_none() && self.registry.has(name) => Found::Script(name.into()),
             Lookup::Command(name) => self.registry.get(name).map_or_else(|| Found::Unknown(name.into()), |c| Found::Run(c, crate::mc::per_cursor(name))),
             Lookup::Prefix => Found::Prefix,
             Lookup::None => Found::Nothing,
@@ -269,6 +272,7 @@ impl Editor {
             let typing = self.files.as_ref().is_some_and(|fm| fm.typing);
             match self.find_command(if typing { &["files.search"] } else { &["files"] }, key) {
                 Found::Run(cmd, _) => self.run(cmd),
+                Found::Script(name) => self.call_command(&name),
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ if typing && text.is_some() => self.files_search_edit(text),
                 _ => {}
@@ -292,6 +296,7 @@ impl Editor {
                     self.record(Input::Key(key.into()));
                     self.run(cmd);
                 }
+                Found::Script(name) => self.call_command(&name),
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ => {
                     if let (Some(t), Some(p), true) = (text, &mut self.palette, typed) {
@@ -390,7 +395,20 @@ impl Editor {
         let seq = if self.vim.seq.is_empty() { key.to_string() } else { format!("{} {key}", self.vim.seq) };
         // The leader works on images too: `SPC` sequences come from Normal mode's bindings.
         let chain = if special && seq.starts_with("space") { &["text.normal"] } else { self.chain() };
-        match self.find_command(chain, &seq) {
+        // A script's buffer: the layer of its name comes first, in every mode.
+        let own = self.buf().label.as_deref().filter(|_| self.vim.op.is_none() && !self.resize_mode).map(|l| self.find_command(&[l], &seq));
+        let found = match own {
+            None | Some(Found::Nothing) => self.find_command(chain, &seq),
+            Some(f) => f,
+        };
+        match found {
+            Found::Script(name) => {
+                self.vim.mc_local = true;
+                self.vim.seq.clear();
+                self.record(Input::Key(key.into()));
+                self.call_command(&name);
+                self.settle();
+            }
             Found::Run(cmd, every) => {
                 self.vim.mc_local |= !every;
                 self.vim.seq.clear();
@@ -1010,6 +1028,18 @@ impl Editor {
                 if let Some(cmd) = p.selected_id().and_then(|n| self.registry.get(n)) {
                     cmd(self);
                     self.settle();
+                } else if let Some(name) = p.selected_id().filter(|n| self.registry.has(n)) {
+                    self.call_command(name);
+                }
+            }
+            PaletteKind::List => {
+                if let (Some(&(i, _)), Some(item)) = (p.matches.get(p.selected), item) {
+                    self.calls.push(crate::plugin::Call::Pick(p.list.0.clone(), item, i + 1));
+                }
+            }
+            PaletteKind::Plugins => {
+                if let Some(plugin) = p.matches.get(p.selected).and_then(|m| self.plugins.get(m.0)) {
+                    self.calls.push(crate::plugin::Call::Toggle(plugin.name.clone()));
                 }
             }
             PaletteKind::Themes => self.theme_request = item.or(Some(p.input.clone())).filter(|s| !s.is_empty()),
@@ -1142,13 +1172,14 @@ impl Editor {
                         c(self);
                         self.settle();
                     }
+                    None if self.registry.has(cmd) => self.call_command(cmd),
                     None => self.message = format!("not a command: {cmd}"),
                 }
             }
         }
     }
 
-    pub(crate) fn open_path(&mut self, path: &str) {
+    pub fn open_path(&mut self, path: &str) {
         let path = palette::expand(path);
         let canon = std::fs::canonicalize(&path).ok();
         let open = self.buffers.iter().position(|b| b.path.as_ref().is_some_and(|p| *p == path || std::fs::canonicalize(p).ok() == canon && canon.is_some()));
@@ -1173,6 +1204,7 @@ impl Editor {
         self.show_buffer(i);
         self.remember(&path);
         if open.is_none() {
+            self.calls.push(crate::plugin::Call::Event("buffer.open"));
             self.attach_syntax(i); // after show_buffer, so a missing grammar's message stays
             self.attach_lsp(i);
         }
@@ -1347,10 +1379,12 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
         ("help.keymap", |e| {
             // The keys in effect here: the chain of the buffer and mode it was opened from.
-            let rows = e.keymaps.bindings(e.chain());
+            let chain: Vec<&str> = e.buf().label.as_deref().into_iter().chain(e.chain().iter().copied()).collect();
+            let rows = e.keymaps.bindings(&chain);
             e.palette = Some(Palette::keymap(rows));
         }),
         ("help.about", |e| e.palette = Some(Palette::about())),
+        ("plugin.list", |e| e.open_plugins(0)),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
         ("palette.close", |e| {

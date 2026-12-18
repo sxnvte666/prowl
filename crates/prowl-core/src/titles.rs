@@ -346,6 +346,7 @@ const TITLES: &[(&str, &str)] = &[
     ("picker.quick_fix", "Problems: Quick Fix"),
     ("picker.scope", "Problems: Buffer or Project"),
     ("picker.show_all", "Problems: Show All"),
+    ("plugin.list", "Plugins"),
     ("search.backward", "Search Backward (?)"),
     ("search.clear", "Clear Search Highlight"),
     ("search.forward", "Search (/)"),

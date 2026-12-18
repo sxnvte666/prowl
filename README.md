@@ -128,6 +128,40 @@ Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text
 `dashboard` (the start page).
 Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
 
+## Plugins
+
+A plugin is a Lua file. Yours go in `~/.config/prowl/plugins/<name>.lua`: read when Prowl starts, and
+again when saved, nothing to build. [doctor](plugins/doctor.lua) (the psychotherapist, `doctor.open`) and
+[playtime](plugins/playtime.lua) (hours on record: `playtime.report`, `playtime.show`, `playtime.forget`)
+are built in; a file of yours with the same name replaces one. "Plugins" in the palette (`plugin.list`)
+lists them all, Enter switches one on or off, and Prowl remembers it.
+
+```lua
+-- Word of the day            (the first line is what the plugin list shows)
+prowl.command.set("hello.say", function() prowl.message.show("hello") end)
+prowl.keymap.set("text.normal", "space h", "hello.say")
+```
+
+| Function | |
+|---|---|
+| `prowl.command.set(name, fn)` | a new command, `<domain>.<action>`, for the palette, `:` and keys |
+| `prowl.command.run(name)` | runs any command (a script's own after the function that asked returns) |
+| `prowl.event.on(name, fn)` | `fn` after `buffer.open`, `buffer.save`, or before `editor.quit` (also when the plugin is switched off) |
+| `prowl.timer.every(seconds, fn)` | `fn` again and again |
+| `prowl.buffer.new(name, text)` | a new scratch buffer; keys set in the layer `name` work in it, in every mode |
+| `prowl.buffer.open(path)` | opens a file |
+| `prowl.buffer.path()` `.text()` `.append(text)` | of the buffer shown: its file (or nil), its text, text added at the end |
+| `prowl.palette.open(name, items, fn)` | a list; `fn(item, i)` gets the row picked |
+| `prowl.status.set(name, text)` | text at the right of the status line; nil takes it away |
+| `prowl.message.show(text)` | a message, until the next command |
+| `prowl.store.set(name, value)` `.get(name)` | keeps text, numbers, booleans and tables of them between sessions |
+| `prowl.editor.idle()` `.focused()` | seconds since the last key, click or wheel; whether the window has the focus |
+
+The functions above this section (`prowl.keymap.set`, `prowl.option.set`, `prowl.cc.set`) work in plugins too,
+while the file loads; `prowl.theme.set` is init.lua's. init.lua can use everything here, the ones that act on
+the editor inside a command, event or timer. A plugin that fails says so in the status line; one that
+runs longer than 2 seconds at once is stopped. Plugins are programs with access to your files: only use ones you trust.
+
 ## Theme
 
 Built in: [themes/dark.lua](themes/dark.lua) and [themes/light.lua](themes/light.lua). Switch with

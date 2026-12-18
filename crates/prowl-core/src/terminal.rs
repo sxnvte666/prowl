@@ -454,6 +454,7 @@ impl Editor {
         };
         match cmd {
             Some(Ok(c)) => self.run(c),
+            Some(Err(name)) if self.registry.has(&name) => self.call_command(&name),
             Some(Err(name)) => self.message = format!("unknown command {name}"),
             None => {
                 if let Some(t) = self.term() {

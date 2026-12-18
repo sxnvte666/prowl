@@ -25,6 +25,7 @@ pub mod modal;
 pub mod motion;
 pub mod palette;
 pub mod picture;
+pub mod plugin;
 pub mod search;
 pub mod syntax;
 pub mod terminal;

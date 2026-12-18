@@ -276,7 +276,7 @@ pub fn uri_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-pub(crate) fn abs(path: &Path) -> PathBuf {
+pub fn abs(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or(path.to_path_buf())
 }
 

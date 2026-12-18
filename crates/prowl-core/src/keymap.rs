@@ -18,7 +18,8 @@ pub const LAYERS: [&str; 28] = ["resize", "color", "cmdline", "image", "markdown
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
 
-pub struct Keymaps(pub(crate) HashMap<&'static str, HashMap<String, String>>);
+/// By layer: the built-in `LAYERS`, and one for each domain of the scripts' commands (`add_layer`).
+pub struct Keymaps(pub(crate) HashMap<String, HashMap<String, String>>);
 
 pub enum Lookup<'a> {
     Command(&'a str),
@@ -44,17 +45,24 @@ impl Keymaps {
 
     /// Binds `keys` in `layer`, or unbinds them when `cmd` is None.
     pub fn set(&mut self, layer: &str, keys: &str, cmd: Option<&str>) -> Result<(), String> {
-        let name = LAYERS.iter().find(|l| **l == layer).ok_or_else(|| format!("unknown keymap layer {layer:?} (layers: {})", LAYERS.join(", ")))?;
+        if !LAYERS.contains(&layer) && !self.0.contains_key(layer) {
+            return Err(format!("unknown keymap layer {layer:?} (layers: {})", LAYERS.join(", ")));
+        }
         let keys = keys.split_whitespace().collect::<Vec<_>>().join(" ");
         if keys.is_empty() {
             return Err("empty key sequence".into());
         }
-        let map = self.0.entry(name).or_default();
+        let map = self.0.entry(layer.to_string()).or_default();
         match cmd {
             Some(c) => map.insert(keys, c.into()),
             None => map.remove(&keys),
         };
         Ok(())
+    }
+
+    /// Lets keys be bound in `layer`: a script with `doctor.open` gets the layer `doctor`.
+    pub fn add_layer(&mut self, layer: &str) {
+        self.0.entry(layer.to_string()).or_default();
     }
 
     /// The key that runs `cmd` in the first of `chain`'s layers that binds it, as a key hint shows

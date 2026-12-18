@@ -115,6 +115,14 @@ pub struct Editor {
     pub compile: crate::compile::Compile,
     /// Where the recent files list is kept, set by the app (None: not kept).
     pub recent_file: Option<std::path::PathBuf>,
+    /// What scripts have to do next (plugin.rs), what they show in the status line by (script,
+    /// name), and the rows of the plugin palette (filled by the app).
+    pub calls: Vec<crate::plugin::Call>,
+    pub script_status: std::collections::BTreeMap<(String, String), String>,
+    pub plugins: Vec<crate::plugin::Plugin>,
+    /// The last key, click or turn of the wheel, and whether the window has the focus (the app says).
+    pub last_input: std::time::Instant,
+    pub focused: bool,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
     armed: Option<&'static str>,
     was_armed: Option<&'static str>,
@@ -122,15 +130,26 @@ pub struct Editor {
 
 pub type Command = fn(&mut Editor);
 
-pub struct Registry(HashMap<&'static str, Command>);
+/// The built-in commands, and the names of those Lua scripts made.
+pub struct Registry(HashMap<&'static str, Command>, Vec<String>);
 
 impl Registry {
     pub fn get(&self, name: &str) -> Option<Command> {
         self.0.get(name).copied()
     }
 
-    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.keys().copied()
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.0.keys().copied().chain(self.1.iter().map(String::as_str))
+    }
+
+    /// There is a command called `name`, built in (`get`) or a script's.
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name) || self.1.iter().any(|n| n == name)
+    }
+
+    /// The scripts' commands, all of them.
+    pub fn set_scripts(&mut self, names: Vec<String>) {
+        self.1 = names;
     }
 
     pub fn builtin() -> Self {
@@ -225,7 +244,7 @@ impl Registry {
         crate::picture::commands(&mut m);
         crate::terminal::commands(&mut m);
         crate::markdown::commands(&mut m);
-        Self(m)
+        Self(m, Vec::new())
     }
 }
 
@@ -268,6 +287,11 @@ impl Editor {
             debug: Default::default(),
             compile: Default::default(),
             recent_file: None,
+            calls: Vec::new(),
+            script_status: Default::default(),
+            plugins: Vec::new(),
+            last_input: std::time::Instant::now(),
+            focused: true,
             armed: None,
             was_armed: None,
         }
@@ -549,6 +573,7 @@ impl Editor {
             Ok(()) => format!("saved {}", b.name()),
             Err(e) => return self.message = format!("save failed: {e}"),
         };
+        self.calls.push(crate::plugin::Call::Event("buffer.save"));
         self.lsp_saved(bi);
         self.git_file_refresh(bi);
     }

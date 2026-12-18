@@ -23,7 +23,7 @@ use prowl_core::{
     buffer::Buffer,
     terminal::Mouse,
     editor::{Clipboard, Editor},
-    keymap::Keymaps,
+    keymap::{Keymaps, LAYERS},
     latency::Samples,
     layout::Rect,
     motion::line_col,
@@ -34,7 +34,7 @@ use prowl_render::TextRenderer;
 use prowl_ui::{Overlays, Popups, Status, StatusBar, winit};
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState},
     platform::wayland::WindowAttributesExtWayland,
@@ -109,45 +109,68 @@ fn theme_names() -> Vec<String> {
     names
 }
 
-fn read_config(path: Option<&Path>) -> Result<prowl_lua::Config, String> {
+/// Where Prowl keeps what it remembers: $XDG_STATE_HOME/prowl or ~/.local/state/prowl.
+fn state_dir() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("prowl"))
+}
+
+/// What init.lua set, and the Lua state it ran in.
+fn read_config(path: Option<&Path>) -> Result<(prowl_lua::Config, prowl_lua::Lua), String> {
     match path.filter(|p| p.exists()) {
-        Some(p) => prowl_lua::load_config(&read(p)?, &p.display().to_string()),
-        None => Ok(Default::default()),
+        Some(p) => prowl_lua::load_init(&read(p)?, &p.display().to_string(), state_dir().as_deref()),
+        None => prowl_lua::load_init("", "init.lua", None),
     }
 }
 
-/// Default keymaps and options with init.lua's applied to the editor; bad ones are skipped and reported.
-fn apply_config(config: &prowl_lua::Config, editor: &mut Editor) -> Option<String> {
+/// Default keymaps and options with the plugins' and then init.lua's applied to the editor; bad ones
+/// are skipped and reported.
+fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: &mut Editor) -> Option<String> {
     let registry = &editor.registry;
     let mut keymaps = Keymaps::default();
     let mut errors = Vec::new();
+    // A script's commands `doctor.…` come with the key layer `doctor`.
+    registry.names().filter(|n| registry.get(n).is_none()).filter_map(|n| n.split_once('.')).for_each(|(domain, _)| keymaps.add_layer(domain));
+    let sleeping = plugins.sleeping();
     editor.search.opts = Default::default();
     editor.debug.adapter = 0;
-    editor.compile.commands = config.compile.iter().cloned().collect();
-    for (name, value) in &config.options {
-        let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
-        if let Err(e) = set {
-            errors.push(e);
+    editor.compile.commands.clear();
+    for (who, config) in plugins.configs().chain([("init.lua", init)]) {
+        let n = errors.len();
+        editor.compile.commands.extend(config.compile.iter().cloned());
+        for (name, value) in &config.options {
+            let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
+            if let Err(e) = set {
+                errors.push(e);
+            }
         }
-    }
-    for (layer, keys, cmd) in &config.binds {
-        if let Some(c) = cmd.as_deref().filter(|c| registry.get(c).is_none()) {
-            errors.push(format!("{keys:?}: unknown command {c:?}"));
-        } else if let Err(e) = keymaps.set(layer, keys, cmd.as_deref()) {
-            errors.push(e);
+        for (layer, keys, cmd) in &config.binds {
+            // Keys for a plugin that is switched off wait for it.
+            let domain = cmd.as_deref().filter(|c| !registry.has(c)).and_then(|c| c.split_once('.'));
+            if sleeping.iter().any(|p| domain.is_some_and(|(d, _)| d == p) || p == layer && !LAYERS.contains(&p.as_str())) {
+                continue;
+            }
+            if let Some(c) = cmd.as_deref().filter(|c| !registry.has(c)) {
+                errors.push(format!("{keys:?}: unknown command {c:?}"));
+            } else if let Err(e) = keymaps.set(layer, keys, cmd.as_deref()) {
+                errors.push(e);
+            }
+        }
+        if let Some(first) = errors.get_mut(n) {
+            *first = format!("{who}: {first}");
         }
     }
     editor.keymaps = keymaps;
-    (!errors.is_empty()).then(|| format!("init.lua: {}", errors.join("; ")))
+    (!errors.is_empty()).then(|| errors.join("; "))
 }
 
 /// Polls the config files' mtimes and wakes the event loop when any changes: one stat per file
-/// every 300 ms. The themes directory is listed each time, so new theme files count too.
-fn watch(files: Vec<PathBuf>, themes: Option<PathBuf>, proxy: EventLoopProxy<Wake>) {
+/// every 300 ms. The directories (themes, plugins) are listed each time, so new files count too.
+fn watch(files: Vec<PathBuf>, dirs: Vec<PathBuf>, proxy: EventLoopProxy<Wake>) {
     std::thread::spawn(move || {
         let stamp = || {
             let mut paths = files.clone();
-            if let Some(Ok(dir)) = themes.as_ref().map(std::fs::read_dir) {
+            for dir in dirs.iter().flat_map(std::fs::read_dir) {
                 paths.extend(dir.flatten().map(|e| e.path()));
             }
             paths.sort();
@@ -265,6 +288,9 @@ struct App {
     /// The theme init.lua asked for when it last loaded; a palette choice stands until it changes.
     init_theme: Option<String>,
     config: prowl_lua::Config,
+    /// init.lua's Lua state until the editor is there to take it.
+    init_lua: Option<prowl_lua::Lua>,
+    plugins: prowl_lua::Plugins,
     config_error: Option<String>,
     st: Option<State>,
     proxy: EventLoopProxy<Wake>,
@@ -366,7 +392,7 @@ impl App {
     /// Re-reads init.lua. A file that fails to run keeps the previous keys.
     fn reload_config(&mut self) {
         match read_config(self.init_path.as_deref()) {
-            Ok(c) => {
+            Ok((c, lua)) => {
                 if c.theme != self.init_theme {
                     self.init_theme.clone_from(&c.theme);
                     if let Some(t) = &c.theme {
@@ -376,11 +402,26 @@ impl App {
                 self.config = c;
                 self.config_error = None;
                 if let Some(st) = &mut self.st {
-                    self.config_error = apply_config(&self.config, &mut st.editor);
+                    let init = self.plugins.set_init(&mut st.editor, lua);
+                    self.plugins.refresh(&mut st.editor);
+                    self.plugins.changed = false;
+                    self.config_error = apply_config(&self.config, &self.plugins, &mut st.editor).or(init.err().map(|e| format!("init.lua: {e}")));
                     st.editor.themes = theme_names();
                 }
             }
             Err(e) => self.config_error = Some(e),
+        }
+    }
+
+    /// Runs what keys, clicks and timers left for the plugins.
+    fn run_plugins(&mut self) {
+        let Some(st) = self.st.as_mut() else { return };
+        if self.plugins.run(&mut st.editor) | self.plugins.tick(&mut st.editor) {
+            // Their keys changed with them.
+            if std::mem::take(&mut self.plugins.changed) {
+                self.config_error = apply_config(&self.config, &self.plugins, &mut st.editor);
+            }
+            st.window.request_redraw();
         }
     }
 
@@ -538,7 +579,7 @@ impl ApplicationHandler<Wake> for App {
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.languages.dir = config_dir();
-        editor.recent_file = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"))).map(|d| d.join("prowl/recent"));
+        editor.recent_file = state_dir().map(|d| d.join("recent"));
         for p in self.files.iter().filter(|p| p.exists()) {
             editor.remember(p);
         }
@@ -556,14 +597,20 @@ impl ApplicationHandler<Wake> for App {
         }
         editor.themes = theme_names();
         (editor.theme_name, editor.theme_tokens) = (self.theme_name.clone(), self.theme.tokens.clone());
-        self.config_error = apply_config(&self.config, &mut editor);
+        if !self.files.is_empty() {
+            editor.calls.push(prowl_core::plugin::Call::Event("buffer.open"));
+        }
+        let init = self.init_lua.take().map_or(Ok(()), |lua| self.plugins.set_init(&mut editor, lua));
+        self.plugins.refresh(&mut editor);
+        self.plugins.changed = false;
+        self.config_error = apply_config(&self.config, &self.plugins, &mut editor).or(init.err().map(|e| format!("init.lua: {e}"))).or(self.config_error.take());
         if self.files.is_empty() && editor.search.opts.startup_dashboard {
             editor.start_dashboard(); // after init.lua: it shows the keys in effect
         }
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
-        watch(files, config_dir().map(|d| d.join("themes")), self.proxy.clone());
+        watch(files, config_dir().into_iter().flat_map(|d| [d.join("themes"), d.join("plugins")]).collect(), self.proxy.clone());
         let mut st = State { editor, renderer, status, surface, device, queue, config, window, fonts: Default::default() };
         apply_fonts(&mut st, &self.theme);
         self.st = Some(st);
@@ -598,6 +645,7 @@ impl ApplicationHandler<Wake> for App {
 
     /// The timers: a resting pointer asks for a hover, a scroll bar starts to fade out.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.run_plugins();
         let due = |d: Option<Instant>| d.is_some_and(|d| Instant::now() >= d);
         if due(self.hover_due) {
             self.hover_due = None;
@@ -616,7 +664,7 @@ impl ApplicationHandler<Wake> for App {
                 st.window.request_redraw(); // it fades out
             }
         }
-        el.set_control_flow([self.hover_due, self.bar_due].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        el.set_control_flow([self.hover_due, self.bar_due, self.plugins.due()].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -624,6 +672,11 @@ impl ApplicationHandler<Wake> for App {
         st.status.on_window_event(&st.window, &event);
         if self.keylog && let WindowEvent::KeyboardInput { event: k, .. } = &event {
             eprintln!("{:?} {:?} repeat={} text={:?} mods={:?}", k.state, k.logical_key, k.repeat, k.text, self.mods);
+        }
+        match &event {
+            WindowEvent::Focused(on) => st.editor.focused = *on,
+            WindowEvent::KeyboardInput { event: KeyEvent { state: ElementState::Pressed, .. }, .. } | WindowEvent::MouseInput { state: ElementState::Pressed, .. } | WindowEvent::MouseWheel { .. } => st.editor.last_input = Instant::now(),
+            _ => {}
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -666,6 +719,8 @@ impl ApplicationHandler<Wake> for App {
                 if self.keylog {
                     eprintln!("  -> key={key:?} text={text:?} mode={} pending={:?}", st.editor.mode_name(), st.editor.vim.pending);
                 }
+                self.run_plugins(); // before the next key: a command may change where it goes
+                let st = self.st.as_mut().unwrap();
                 if st.editor.reload_theme {
                     st.editor.reload_theme = false;
                     self.reload_config();
@@ -1205,6 +1260,10 @@ impl ApplicationHandler<Wake> for App {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
                 }
+                for text in st.editor.script_status.values().rev() {
+                    self.position.insert_str(0, "   ");
+                    self.position.insert_str(0, text);
+                }
                 let _ = write!(self.position, "   {}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
                 let hints = st.editor.buf().dashboard.as_ref().filter(|_| st.editor.files.is_none() && st.editor.palette.is_none()).map(|d| d.hints.clone()).unwrap_or_default();
@@ -1286,6 +1345,9 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
+                    if let Some(st) = self.st.as_mut() {
+                        self.plugins.quit(&mut st.editor);
+                    }
                     self.report();
                     el.exit();
                 }
@@ -1299,9 +1361,9 @@ fn main() {
     let event_loop = EventLoop::<Wake>::with_user_event().build().unwrap();
     let theme_path = user_theme_path();
     let init_path = config_dir().map(|d| d.join("init.lua"));
-    let (config, config_error) = match read_config(init_path.as_deref()) {
-        Ok(c) => (c, None),
-        Err(e) => (Default::default(), Some(e)),
+    let (config, init_lua, config_error) = match read_config(init_path.as_deref()) {
+        Ok((c, lua)) => (c, Some(lua), None),
+        Err(e) => (Default::default(), None, Some(e)),
     };
     let theme_name = config.theme.clone().unwrap_or_else(|| "dark".into());
     let (theme, theme_error) = match load_theme(&theme_name, theme_path.as_deref()) {
@@ -1318,6 +1380,8 @@ fn main() {
         init_path,
         init_theme: config.theme.clone(),
         config,
+        init_lua,
+        plugins: prowl_lua::Plugins::new(config_dir(), state_dir()),
         config_error,
         st: None,
         proxy: event_loop.create_proxy(),

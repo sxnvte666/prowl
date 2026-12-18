@@ -1,7 +1,13 @@
 //! Lua 5.4 through mlua: theme files and the user's init.lua (key configuration and the theme).
 
-use mlua::{Lua, LuaOptions, StdLib, Table, Value};
+use std::path::Path;
+
+use mlua::{LuaOptions, StdLib, Table, Value};
 use prowl_core::theme::{Token, Tokens};
+
+mod plugins;
+pub use mlua::Lua;
+pub use plugins::Plugins;
 
 /// Evaluates a theme file (a Lua chunk returning a table) and flattens nested tables into
 /// dotted token names: `statusline = { bg = "surface" }` becomes `statusline.bg`.
@@ -47,10 +53,20 @@ function prowl.theme.set(name) assert(type(name) == "string", "theme.set(name)")
 
 /// Runs init.lua (the user's own file, so the full standard library is available).
 pub fn load_config(src: &str, name: &str) -> Result<Config, String> {
-    let lua = Lua::new();
+    load_init(src, name, None).map(|(config, _)| config)
+}
+
+/// The same, with the state it ran in, for `Plugins::set_init`: its commands, events and timers
+/// live there. `state` is the directory `prowl.store` keeps its files in.
+pub fn load_init(src: &str, name: &str, state: Option<&Path>) -> Result<(Config, Lua), String> {
+    let lua = plugins::new_state(state).map_err(|e| e.to_string())?;
+    lua.load(src).set_name(name).exec().map_err(|e| e.to_string())?;
+    Ok((recorded(&lua)?, lua))
+}
+
+/// What the script that ran in `lua` asked for.
+fn recorded(lua: &Lua) -> Result<Config, String> {
     let err = |e: mlua::Error| e.to_string();
-    lua.load(PRELUDE).exec().map_err(err)?;
-    lua.load(src).set_name(name).exec().map_err(err)?;
     let prowl: Table = lua.globals().get("prowl").map_err(err)?;
     let keymap: Table = prowl.get("keymap").map_err(err)?;
     let theme: Table = prowl.get("theme").map_err(err)?;

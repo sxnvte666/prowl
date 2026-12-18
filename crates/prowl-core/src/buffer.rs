@@ -128,6 +128,8 @@ pub struct Buffer {
     pub debug: Option<Box<crate::debug::Pane>>,
     /// The start page (dashboard.rs); its text stays empty and it is never saved.
     pub dashboard: Option<Box<crate::dashboard::Dashboard>>,
+    /// The name a script gave it, and its key layer; until it is saved to a file it is scratch.
+    pub label: Option<String>,
     /// A file's git: gutter marks, state, blame (`Editor::git_file_refresh`).
     pub vcs: Option<Box<crate::vcs::FileGit>>,
     /// Cells a row holds when lines wrap (set by the renderer from the view's width); 0: no wrap.
@@ -149,7 +151,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -237,7 +239,7 @@ impl Buffer {
     }
 
     pub fn dirty(&self) -> bool {
-        self.current != self.saved
+        self.current != self.saved && (self.label.is_none() || self.path.is_some())
     }
 
     /// An image, terminal, preview, build, git or debug buffer, or the start page: no text of its own, no modes, never saved.
@@ -284,7 +286,7 @@ impl Buffer {
         if let Some(g) = &self.git {
             return format!("git: {}", g.root.file_name().unwrap_or_default().to_string_lossy());
         }
-        self.path.as_ref().and_then(|p| p.file_name()).map_or("[scratch]".into(), |n| n.to_string_lossy().into_owned())
+        self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).or_else(|| self.label.clone()).unwrap_or("[scratch]".into())
     }
 
     /// Replaces `range` (chars) with `text`, recording it for undo.

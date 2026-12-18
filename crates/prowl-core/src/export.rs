@@ -17,7 +17,12 @@ use crate::{
 pub fn keymap(k: &Keymaps) -> String {
     let defaults = Keymaps::default();
     let mut s = String::from("-- Keys: layer, keys, command\n");
-    for layer in LAYERS {
+    // The scripts' layers last.
+    let mut layers = LAYERS.to_vec();
+    let mut more: Vec<&str> = k.0.keys().map(String::as_str).filter(|l| !LAYERS.contains(l)).collect();
+    more.sort();
+    layers.extend(more);
+    for layer in layers {
         let (now, was) = (k.0.get(layer), defaults.0.get(layer));
         let mut lines: Vec<(&String, String)> = now.into_iter().flatten().map(|(keys, cmd)| (keys, format!("prowl.keymap.set({layer:?}, {keys:?}, {cmd:?})\n"))).collect();
         let gone = was.into_iter().flatten().filter(|(keys, _)| !now.is_some_and(|m| m.contains_key(*keys)));

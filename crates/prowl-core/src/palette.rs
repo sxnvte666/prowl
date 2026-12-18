@@ -54,6 +54,10 @@ pub enum Kind {
     About,
     /// `compile.override`: the compile command, filled in for editing.
     Compile,
+    /// A script's list (`prowl.palette.open`): Enter gives it the row.
+    List,
+    /// `plugin.list`: the plugins, on or off; Enter switches one.
+    Plugins,
     /// The color picker (color.rs): a row per channel, `h l` change it, Enter inserts.
     Color,
 }
@@ -111,6 +115,8 @@ pub struct Palette {
     pub back: usize,
     /// Kind::Color: the color being picked.
     pub pick: Option<crate::color::Pick>,
+    /// Kind::List: the script it belongs to, and its name.
+    pub list: (String, String),
     pub searching: bool,
     /// Item index and matched char positions, best match first.
     pub matches: Vec<(usize, Vec<u32>)>,
@@ -181,6 +187,7 @@ impl Palette {
             job: None,
             skip: 0,
             pick: None,
+            list: Default::default(),
             back: 0,
         };
         p.refresh();
@@ -236,7 +243,7 @@ impl Palette {
         self.matches.get(self.selected).and_then(|(i, _)| self.locs.get(*i))
     }
 
-    pub fn prompt(&self) -> &'static str {
+    pub fn prompt(&self) -> &str {
         match self.kind {
             Kind::Commands => "command",
             Kind::Themes => "theme",
@@ -264,6 +271,8 @@ impl Palette {
             Kind::Keymap => "keymap · j k move, / search, q closes",
             Kind::About => "about prowl · q closes",
             Kind::Color => "color",
+            Kind::List => &self.list.1,
+            Kind::Plugins => "plugins · Enter switches",
             Kind::Compile => "compile command",
         }
     }
@@ -274,7 +283,7 @@ impl Palette {
 
     /// The command palette, items titled (titles.rs): the `recent` ones first, most recent first,
     /// then the rest sorted by title.
-    pub fn commands(names: impl Iterator<Item = &'static str>, recent: &[String]) -> Self {
+    pub fn commands<'a>(names: impl Iterator<Item = &'a str>, recent: &[String]) -> Self {
         let mut rows: Vec<_> = names.map(|n| (recent.iter().rev().position(|r| r == n).unwrap_or(usize::MAX), crate::titles::title(n).into_owned(), n.to_string())).collect();
         rows.sort();
         let (items, ids) = rows.into_iter().map(|(_, t, n)| (t, n)).unzip();
