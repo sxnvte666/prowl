@@ -17,6 +17,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - Never hardcode a color or other appearance value. Everything comes from theme tokens (spec section 3.5). No hex literals outside theme files.
 - Performance is a feature: measure key-to-screen latency, keep rendering off the editing critical path, do not allocate in the render loop.
 - Use existing crates for solved problems; write own code for the renderer, modal editing and the UI.
+- Lua API: ridiculously simple, intuitive, consistent and reusable; nothing hardcoded for one plugin. Keep the `prowl.<domain>.<action>()` convention and the `<domain>.<action>` command names. No needless abstractions, nesting or boilerplate: what a function does, its arguments and how to use it must be predictable from its name and the existing API, without documentation. Extend it, never rewrite it: what exists keeps its name, arguments and behavior.
 - Make only the changes the current milestone needs. No extra features, abstractions or dependencies.
 - Record architectural decisions briefly in `docs/decisions/`.
 
