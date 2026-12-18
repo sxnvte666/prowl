@@ -724,6 +724,8 @@ impl Default for Keymaps {
             ("C-k", "palette.prev"),
             ("backspace", "palette.backspace"),
             ("S-backspace", "palette.backspace"),
+            ("A-backspace", "palette.delete_word"),
+            ("A-delete", "palette.delete_word"),
         ]);
         bind("question", &[
             ("y", "palette.accept"),
@@ -777,6 +779,8 @@ impl Default for Keymaps {
             ("escape", "files.search_cancel"),
             ("enter", "files.search_done"),
             ("backspace", "files.search_backspace"),
+            ("A-backspace", "palette.delete_word"),
+            ("A-delete", "palette.delete_word"),
             ("down", "files.down"),
             ("up", "files.up"),
         ]);

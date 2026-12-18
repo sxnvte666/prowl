@@ -332,6 +332,7 @@ const TITLES: &[(&str, &str)] = &[
     ("palette.accept", "Palette: Run Selected"),
     ("palette.backspace", "Palette: Backspace"),
     ("palette.close", "Palette: Close"),
+    ("palette.delete_word", "Palette: Delete Word"),
     ("palette.left", "Palette: Caret Left"),
     ("palette.next", "Palette: Next Item"),
     ("palette.open", "Command Palette"),

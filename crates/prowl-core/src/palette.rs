@@ -173,6 +173,12 @@ pub fn expand(path: &str) -> PathBuf {
     }
 }
 
+/// Where the last word of `s` starts, as Emacs's M-DEL sees it: past what is no letter or digit,
+/// then past the word (`~/dev/prowl/` leaves `~/dev/`).
+pub fn last_word(s: &str) -> usize {
+    s.trim_end_matches(|c: char| !c.is_alphanumeric()).trim_end_matches(char::is_alphanumeric).len()
+}
+
 impl Palette {
     pub fn new(kind: Kind, items: Vec<String>, input: String) -> Self {
         let config = if matches!(kind, Kind::Open | Kind::Repo | Kind::Project) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
@@ -351,6 +357,12 @@ impl Palette {
         let Some(c) = self.input[..at].chars().next_back() else { return false };
         self.input.remove(at - c.len_utf8());
         true
+    }
+
+    /// Deletes the word before the caret.
+    pub fn delete_word(&mut self) {
+        let at = self.caret();
+        self.input.replace_range(last_word(&self.input[..at])..at, "");
     }
 
     /// Moves the caret a char left (`-1`) or right (`1`) within the input.

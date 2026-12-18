@@ -1100,6 +1100,18 @@ impl Editor {
         self.picker_input_changed();
     }
 
+    /// `palette.delete_word`: in the open prompt, or the file manager's search.
+    fn palette_delete_word(&mut self) {
+        if let Some(p) = &mut self.palette {
+            p.delete_word();
+            p.refresh();
+            self.picker_input_changed();
+        } else if let Some(fm) = &mut self.files {
+            fm.filter.truncate(palette::last_word(&fm.filter));
+            self.files_search_edit(Some("")); // lists again
+        }
+    }
+
     /// The `:` command line.
     fn ex(&mut self, line: &str) {
         self.vim.rec = None; // `.` does not repeat command lines
@@ -1399,6 +1411,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),
         ("palette.backspace", Editor::palette_backspace),
+        ("palette.delete_word", Editor::palette_delete_word),
         ("palette.left", |e| e.palette.iter_mut().for_each(|p| p.move_caret(-1))),
         ("palette.right", |e| e.palette.iter_mut().for_each(|p| p.move_caret(1))),
         ("palette.word_left", |e| e.palette.iter_mut().for_each(|p| p.move_word(false))),
@@ -1529,6 +1542,26 @@ mod tests {
         let mut e = ed("    keep\n");
         keys(&mut e, "ccnew<esc>");
         assert_eq!(text(&e), "    new\n", "cc keeps the indent");
+    }
+
+    #[test]
+    fn alt_backspace_deletes_a_word_in_prompts() {
+        let mut e = ed("x\n");
+        keys(&mut e, ":");
+        for (typed, left) in [("e ~/dev/prowl/", "e ~/dev/"), ("foo_bar", "e ~/dev/foo_"), ("żółw  ", "e ~/dev/foo_")] {
+            e.key("", Some(typed));
+            e.key("A-backspace", None);
+            assert_eq!(e.palette.as_ref().unwrap().input, left);
+        }
+        for _ in 0..4 {
+            e.key("left", None);
+        }
+        e.key("A-delete", None); // before the caret only
+        assert_eq!(e.palette.as_ref().unwrap().input, "e ~/foo_");
+        for _ in 0..5 {
+            e.key("A-backspace", None);
+        }
+        assert_eq!(e.palette.as_ref().unwrap().input, "foo_", "the prompt stays open");
     }
 
     #[test]

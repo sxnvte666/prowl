@@ -83,6 +83,7 @@ theme names after `:theme `, paths after `:e `/`:w `); Enter runs the line as ty
 lists the commands you ran last first.
 
 Palette: type to fuzzy-filter, Up/Down or Tab/Ctrl+N/Ctrl+P to move, Enter to run, Esc to close.
+In every prompt Alt+Backspace (or Alt+Delete) deletes the word before the caret, as in Emacs.
 In the file picker, Enter on a directory goes into it; with no match, Enter opens the typed path.
 
 The status line shows the keys of an unfinished command (`"a2d`) left of the position.
