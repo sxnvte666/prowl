@@ -86,6 +86,9 @@ pub struct Editor {
     pub theme_request: Option<String>,
     /// `syntax.update_grammars` was run; the app builds them on a thread.
     pub update_grammars: bool,
+    /// The active theme's name and tokens, set by the app (`config.export`).
+    pub theme_name: String,
+    pub theme_tokens: crate::theme::Tokens,
     /// Theme names offered by `theme.set`, filled by the app.
     pub themes: Vec<String>,
     pub registry: Registry,
@@ -146,7 +149,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 38] = [
+        let cmds: [(&'static str, Command); 39] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -165,6 +168,7 @@ impl Registry {
                 }
             }),
             ("buffer.save", Editor::save),
+            ("buffer.count", Editor::count_text),
             ("buffer.next", |e| e.cycle_buffer(true)),
             ("buffer.prev", |e| e.cycle_buffer(false)),
             ("buffer.close", Editor::close_buffer),
@@ -204,6 +208,7 @@ impl Registry {
         crate::search::commands(&mut m);
         crate::fold::commands(&mut m);
         crate::lsp::commands(&mut m);
+        crate::export::commands(&mut m);
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
@@ -244,6 +249,8 @@ impl Editor {
             ex_nav: None,
             theme_request: None,
             update_grammars: false,
+            theme_name: String::new(),
+            theme_tokens: Default::default(),
             themes: Vec::new(),
             registry: Registry::builtin(),
             keymaps: Keymaps::default(),
@@ -435,6 +442,18 @@ impl Editor {
         self.move_marks();
     }
 
+    /// `buffer.count`: lines, words and characters of the buffer, or of the Visual selection.
+    fn count_text(&mut self) {
+        if self.buf().special() {
+            return self.message = "no text to count here".into();
+        }
+        let visual = matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let rope = &self.buf().rope;
+        let text = if visual { rope.slice(self.sel_range(self.focus)).to_string() } else { rope.to_string() };
+        let n = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        self.message = format!("{}{}, {}, {}", if visual { "selected: " } else { "" }, n(text.lines().count(), "line"), n(text.split_whitespace().count(), "word"), n(text.chars().count(), "character"));
+    }
+
     /// Replaces the selection with `text`.
     fn insert(&mut self, text: &str, group: Option<Group>) {
         let r = self.view().sel.range();
@@ -556,9 +575,17 @@ impl Editor {
             };
             return false; // the buffer itself is not saved
         }
+        // The config directory (its themes/ too) may not be there yet.
+        if let (Some(config), Some(dir)) = (&self.languages.dir, path.parent())
+            && dir.starts_with(config)
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            self.message = format!("{}: {e}", dir.display());
+            return false;
+        }
         self.buffers[bi].path = Some(path.clone());
         self.save();
-        if self.buffers[bi].dirty() {
+        if self.buffers[bi].disk.is_none() {
             self.buffers[bi].path = None; // failed: stays a scratch buffer
             return false;
         }
@@ -897,6 +924,56 @@ impl Editor {
         }
     }
 
+    /// What view `vi` shows of its content, for its scroll bar: the first row, rows shown, rows in
+    /// all (in whatever unit that pane scrolls). None when it all fits.
+    pub fn scroll_span(&self, vi: usize) -> Option<[f32; 3]> {
+        let v = &self.views[vi];
+        let b = &self.buffers[v.buf];
+        let [at, page, all] = if let Some(t) = &b.term {
+            t.scrolled()
+        } else if let Some(p) = &b.md {
+            [p.scroll.value, p.page, p.height]
+        } else if let Some(x) = &b.build {
+            [x.scroll.value, x.page, x.height]
+        } else if let Some(g) = &b.git {
+            [g.scroll.value, g.page, g.height]
+        } else if let Some(d) = &b.debug {
+            [d.scroll.value, d.page, d.height]
+        } else if b.special() {
+            return None;
+        } else {
+            // The last row can be scrolled up to the top.
+            let last = b.rope.len_lines().saturating_sub(1);
+            let page = v.rows.max(1) as f32;
+            [v.scroll_y.value, page, (b.srow_of(last) + b.line_rows(last) - 1) as f32 + page]
+        };
+        (all > page && page > 0.0).then(|| [at.clamp(0.0, all - page), page, all])
+    }
+
+    /// Scrolls view `vi` (smoothly) to `at`, in `scroll_span`'s unit: its scroll bar was dragged.
+    pub fn scroll_to(&mut self, vi: usize, at: f32) {
+        let Some([_, page, all]) = self.scroll_span(vi) else { return };
+        let at = at.clamp(0.0, all - page);
+        let v = &mut self.views[vi];
+        let b = &mut self.buffers[v.buf];
+        // At the end, output that still comes keeps the end in view, as with the wheel.
+        let follow = at >= all - page - 1.0;
+        if let Some(t) = &b.term {
+            t.scroll_to(at);
+        } else if let Some(p) = &mut b.md {
+            p.scroll.target = at;
+        } else if let Some(x) = &mut b.build {
+            (x.scroll.target, x.follow) = (at, follow);
+        } else if let Some(g) = &mut b.git {
+            g.scroll.target = at;
+        } else if let Some(d) = &mut b.debug {
+            (d.scroll.target, d.follow) = (at, follow);
+        } else {
+            self.lsp.hover = None; // it would float over other text
+            v.scroll_y.target = at.round();
+        }
+    }
+
     /// Focuses the view and places the cursor; `extend` keeps the anchor (mouse drag).
     pub fn click(&mut self, view: usize, at: usize, extend: bool) {
         self.lsp.hover = None;
@@ -950,6 +1027,39 @@ mod tests {
         assert_eq!(e.mode_name(), "NORMAL");
         run(&mut e, &r, "window.resize_up");
         assert!(!e.resize_mode, "no stacked split: stays out of resize mode");
+    }
+
+    #[test]
+    fn scroll_span_reaches_both_ends() {
+        let (mut e, _) = ed("a\nb\nc\nd");
+        e.views[0].rows = 2;
+        assert_eq!(e.scroll_span(0), Some([0.0, 2.0, 5.0]));
+        e.views[0].scroll_y.value = 3.0; // the last line at the top: as far as the wheel goes
+        assert_eq!(e.scroll_span(0), Some([3.0, 2.0, 5.0]));
+        for (to, at) in [(1.4, 1.0), (99.0, 3.0), (-5.0, 0.0)] {
+            e.scroll_to(0, to);
+            assert_eq!(e.views[0].scroll_y.target, at);
+        }
+        let (mut e, _) = ed("a");
+        assert_eq!(e.scroll_span(0), None, "one line: nothing to scroll");
+        e.start_dashboard();
+        assert_eq!(e.scroll_span(0), None);
+        // Shorter than its pane, as a small git diff.
+        e.buffers[0] = Buffer::new("", None);
+        e.buffers[0].debug = Some(Box::new(crate::debug::Pane { console: true, fade: Smooth::default(), scroll: Smooth::default(), height: 100.0, page: 524.0, line: 20.0, follow: false }));
+        assert_eq!(e.scroll_span(0), None);
+        e.scroll_to(0, 50.0);
+    }
+
+    #[test]
+    fn counts_the_buffer_or_the_selection() {
+        let (mut e, _) = ed("one two\nżółw\n");
+        for (keys, want) in [(&["g", "C-g"][..], "2 lines, 3 words, 13 characters"), (&["v", "e", "g", "C-g"], "selected: 1 line, 1 word, 3 characters"), (&["V", "g", "C-g"], "selected: 1 line, 2 words, 8 characters")] {
+            for k in keys {
+                e.key(k, None);
+            }
+            assert_eq!(e.message, want);
+        }
     }
 
     #[test]

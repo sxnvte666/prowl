@@ -143,6 +143,8 @@ pub struct Status<'a> {
     /// "recording @a" while a macro records.
     pub recording: &'a str,
     pub position: &'a str,
+    /// The scroll bar's thumb (physical pixels: x, y, w, h) and its opacity.
+    pub scrollbar: Option<([f32; 4], f32)>,
     pub tabs: Tabs<'a>,
     /// Diagnostics in every file.
     pub errors: usize,
@@ -378,6 +380,10 @@ impl StatusBar {
             }
             let seen = &self.md.seen;
             self.md.images.retain(|k, _| seen.contains(k)); // pictures no longer in any preview
+            if let Some(([x, y, w, h], opacity)) = s.scrollbar {
+                let thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)) / ui.ctx().pixels_per_point();
+                p.rect_filled(thumb, if theme.rounded { thumb.width() / 2.0 } else { 0.0 }, color(theme.scrollbar).gamma_multiply(opacity));
+            }
             p.rect_filled(bar, 0.0, color(theme.statusline_bg));
             let y = bar.center().y;
             let mode = p.text(Pos2::new(bar.left() + theme.padding, y), Align2::LEFT_CENTER, s.mode, font.clone(), color(s.mode_color));

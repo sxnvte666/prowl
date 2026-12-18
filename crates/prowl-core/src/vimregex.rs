@@ -27,6 +27,20 @@ impl Default for Opts {
 }
 
 impl Opts {
+    /// Every option with its value, as `set` takes them.
+    pub fn values(&self) -> [(&'static str, &'static str); 7] {
+        let flag = |on| if on { "true" } else { "false" };
+        [
+            ("cmdline.completion", flag(self.cmdline_completion)),
+            ("regex.flavor", if self.rust { "rust" } else { "vim" }),
+            ("regex.ignorecase", flag(self.ignorecase)),
+            ("regex.smartcase", flag(self.smartcase)),
+            ("startup.dashboard", flag(self.startup_dashboard)),
+            ("text.colors", flag(self.text_colors)),
+            ("text.wrap", flag(self.text_wrap)),
+        ]
+    }
+
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         let flag = || match value {
             "true" => Ok(true),
@@ -47,7 +61,7 @@ impl Opts {
             "text.wrap" => self.text_wrap = flag()?,
             "text.colors" => self.text_colors = flag()?,
             "startup.dashboard" => self.startup_dashboard = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, text.colors, text.wrap)")),
+            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, startup.dashboard, text.colors, text.wrap)")),
         }
         Ok(())
     }

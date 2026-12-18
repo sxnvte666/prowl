@@ -515,6 +515,7 @@ impl Default for Keymaps {
         ]);
         bind("text.normal", &[
             ("g j", "cursor.row_down"),
+            ("g C-g", "buffer.count"),
             ("g k", "cursor.row_up"),
             ("escape", "mode.normal"),
             ("i", "mode.insert"),
@@ -658,6 +659,7 @@ impl Default for Keymaps {
         bind("text.visual", objects);
         bind("text.visual", &[
             ("g j", "cursor.row_down"),
+            ("g C-g", "buffer.count"),
             ("g k", "cursor.row_up"),
             ("C-n", "mc.add_next"),
             ("g z d", "mc.add_next"),

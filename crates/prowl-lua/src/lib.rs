@@ -136,6 +136,76 @@ mod tests {
     }
 
     #[test]
+    fn exported_config_and_theme_load_back_the_same() {
+        use prowl_core::{editor::{Clipboard, Editor}, export, keymap::Keymaps, vimregex::Opts};
+        struct NoClip;
+        impl Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(Vec::new(), Box::new(NoClip));
+        e.theme_name = "light".into();
+        e.keymaps.set("text.normal", "x", None).unwrap();
+        e.keymaps.set("text.normal", "space \"", Some("buffer.save")).unwrap();
+        e.keymaps.set("text.insert", "\\", Some("buffer.save")).unwrap();
+        e.search.opts.set("regex.flavor", "rust").unwrap();
+        e.search.opts.set("startup.dashboard", "false").unwrap();
+        e.debug.set_adapter("gdb").unwrap();
+        e.compile.commands.insert("c".into(), "cc {file} -o {out}".into());
+        e.compile.overrides.insert("c".into(), "cc -DX='\"a\"' {file} -o {out}".into());
+        e.compile.overrides.insert("h".into(), "make".into());
+        let c = load_config(&e.export_config(), "export").unwrap();
+        assert_eq!(c.theme.as_deref(), Some("light"));
+        assert_eq!(c.compile, [("c".to_string(), e.compile.overrides["c"].clone())]);
+        let mut opts = Opts::default();
+        for (n, v) in &c.options {
+            if n == "debug.adapter" { assert_eq!(v, "gdb") } else { opts.set(n, v).unwrap() }
+        }
+        assert_eq!(opts, e.search.opts);
+        let mut k = Keymaps::default();
+        for (layer, keys, cmd) in &c.binds {
+            k.set(layer, keys, cmd.as_deref()).unwrap();
+        }
+        assert_eq!(export::keymap(&k), export::keymap(&e.keymaps));
+        assert!(c.binds.contains(&("text.normal".into(), "x".into(), None)), "an unbound default stays unbound");
+
+        // A saved theme over the dark one, as the app layers it, is the theme it came from.
+        let mut t = Tokens::new();
+        load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+        let mut again = t.clone();
+        load_theme(include_str!("../../../themes/light.lua"), "light.lua", &mut t).unwrap();
+        load_theme(&export::theme(&t), "export", &mut again).unwrap();
+        let (a, mut b) = (Theme::from_tokens(&t).unwrap(), Theme::from_tokens(&again).unwrap());
+        b.tokens = a.tokens.clone(); // it names the fallbacks too
+        assert!(a == b);
+
+        // Saving: a failed save is not taken for one, a missing themes/ is made, no silent overwrite.
+        let dir = std::env::temp_dir().join(format!("prowl-export-{}", std::process::id()));
+        e.languages.dir = Some(dir.join("config"));
+        e.theme_tokens = t;
+        let run = |e: &mut Editor, line: String| {
+            e.key(":", Some(":"));
+            for c in line.chars() {
+                e.key(&c.to_string(), Some(&c.to_string()));
+            }
+            e.key("enter", None);
+        };
+        run(&mut e, "config.export_theme".into());
+        assert!(e.buf().path.is_none() && !dir.exists(), "only a buffer");
+        run(&mut e, format!("w {}/no/x.lua", dir.display()));
+        assert!(e.buf().path.is_none() && e.message.contains("failed"), "{}", e.message);
+        let file = dir.join("config/themes/mine.lua");
+        run(&mut e, format!("w {}", file.display()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), e.buf().rope.to_string(), "{}", e.message);
+        run(&mut e, "config.export".into());
+        run(&mut e, format!("w {}", file.display()));
+        assert!(e.message.contains("exists"), "{}", e.message);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn config_records_binds_and_theme() {
         let c = load_config(r#"prowl.keymap.set("text.normal", "space f f", "buffer.open")
             prowl.keymap.del("text.normal", "x")

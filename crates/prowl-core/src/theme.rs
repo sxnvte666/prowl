@@ -15,7 +15,7 @@ pub enum Token {
 pub type Tokens = HashMap<String, Token>;
 
 /// Roles that may be omitted from a theme, and the token they fall back to.
-const FALLBACKS: &[(&str, &str)] = &[
+pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("cursor", "accent"),
     ("cursorline", "surface"),
     ("cursor_extra", "cursor"),
@@ -55,6 +55,7 @@ const FALLBACKS: &[(&str, &str)] = &[
     ("search.current", "selection"),
     ("fold", "surface_alt"),
     ("fold_text", "text_muted"),
+    ("scrollbar", "text_muted"),
     ("link", "accent"),
     ("gutter.number", "text_muted"),
     ("gutter.number_current", "accent"),
@@ -171,6 +172,8 @@ pub enum LineNumbers {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
+    /// The tokens it was made from (`config.export_theme`).
+    pub tokens: Tokens,
     pub bg: Rgb,
     pub text: Rgb,
     pub cursor: Rgb,
@@ -228,6 +231,12 @@ pub struct Theme {
     pub diagnostic: [Rgb; 4],
     /// Text that Ctrl+click goes to the definition of, while Ctrl is held.
     pub link: Rgb,
+    /// The bar at a pane's right edge while the wheel scrolls it: color, opacity (0..1), width
+    /// (logical pixels; 0: none), and how long it stays after the last turn of the wheel.
+    pub scrollbar: Rgb,
+    pub scrollbar_opacity: f32,
+    pub scrollbar_width: f32,
+    pub scrollbar_ms: f32,
     /// Line numbers in the gutter, and the cursor line's.
     pub gutter_number: Rgb,
     pub gutter_number_current: Rgb,
@@ -421,6 +430,7 @@ fn num(t: &Tokens, name: &str) -> Result<f32, String> {
 impl Theme {
     pub fn from_tokens(t: &Tokens) -> Result<Self, String> {
         Ok(Self {
+            tokens: t.clone(),
             bg: color(t, "bg")?,
             text: color(t, "text")?,
             cursor: color(t, "cursor")?,
@@ -463,6 +473,10 @@ impl Theme {
             fold: color(t, "fold")?,
             fold_text: color(t, "fold_text")?,
             link: color(t, "link")?,
+            scrollbar: color(t, "scrollbar")?,
+            scrollbar_opacity: num(t, "ui.scrollbar_opacity")?.clamp(0.0, 1.0),
+            scrollbar_width: num(t, "ui.scrollbar_width")?,
+            scrollbar_ms: num(t, "anim.scrollbar_ms")?.max(0.0),
             gutter_number: color(t, "gutter.number")?,
             gutter_number_current: color(t, "gutter.number_current")?,
             gutter_diff: [color(t, "gutter.diff.add")?, color(t, "gutter.diff.change")?, color(t, "gutter.diff.delete")?],

@@ -19,6 +19,7 @@ use std::{
 };
 
 use prowl_core::{
+    anim::Smooth,
     buffer::Buffer,
     terminal::Mouse,
     editor::{Clipboard, Editor},
@@ -281,6 +282,14 @@ struct App {
     /// When the resting mouse asks for a hover, and where it was when it did.
     hover_due: Option<Instant>,
     hover_pointer: [f32; 2],
+    /// The scroll bar: its view, until when it stays after the wheel, whether the pointer is on
+    /// it, where on its thumb it is held while dragged, and its fade and highlight.
+    bar_view: usize,
+    bar_due: Option<Instant>,
+    bar_over: bool,
+    bar_drag: Option<f32>,
+    bar_fade: Smooth,
+    bar_lit: Smooth,
     /// The pointer shows a hand (over a Ctrl link).
     hand: bool,
     panes: Vec<(usize, Rect)>,
@@ -326,6 +335,7 @@ impl App {
                 if let Some(st) = &mut self.st {
                     st.renderer.set_theme(&self.theme, st.window.scale_factor() as f32);
                     apply_fonts(st, &self.theme);
+                    (st.editor.theme_name, st.editor.theme_tokens) = (self.theme_name.clone(), self.theme.tokens.clone());
                     st.window.request_redraw();
                 }
             }
@@ -404,6 +414,50 @@ impl App {
     fn divider_at(&self, x: f32, y: f32) -> Option<(usize, bool, Rect)> {
         let grab = 4.0 * self.st.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32);
         self.dividers.iter().find(|(d, ..)| Rect { x: d.x - grab, y: d.y - grab, w: d.w + 2.0 * grab, h: d.h + 2.0 * grab }.contains(x, y)).map(|&(_, i, v, r)| (i, v, r))
+    }
+
+    /// Shows view `vi`'s scroll bar for a while.
+    fn show_bar(&mut self, vi: usize) {
+        if self.bar_view != vi {
+            (self.bar_view, self.bar_fade, self.bar_lit) = (vi, Smooth::default(), Smooth::default());
+        }
+        self.bar_due = Some(Instant::now() + Duration::from_secs_f32(self.theme.scrollbar_ms / 1000.0));
+    }
+
+    /// The scroll bar of view `vi`: its thumb, the track's top, and how far the thumb can move
+    /// (physical pixels). None when the pane has nothing to scroll, or the theme no bar.
+    fn scroll_thumb(&self, vi: usize) -> Option<(Rect, f32, f32)> {
+        let st = self.st.as_ref()?;
+        let &(_, r) = self.panes.iter().find(|p| p.0 == vi)?;
+        let bw = self.theme.scrollbar_width * st.window.scale_factor() as f32;
+        let [at, page, all] = st.editor.scroll_span(vi).filter(|_| bw > 0.0)?;
+        let (top, track) = (r.y + bw / 2.0, (r.h - bw).max(0.0));
+        // In a long file still long enough to see and grab.
+        let h = (track * page / all).max(4.0 * bw).min(track);
+        let room = track - h;
+        Some((Rect { x: r.x + r.w - 1.5 * bw, y: top + room * at / (all - page), w: bw, h }, top, room))
+    }
+
+    /// The view whose scroll bar is under the point: anywhere from a little left of it to the
+    /// pane's edge, with no overlay open.
+    fn bar_at(&self, x: f32, y: f32) -> Option<usize> {
+        let e = &self.st.as_ref()?.editor;
+        if e.palette.is_some() || e.files.is_some() || e.menu.is_some() || self.divider_at(x, y).is_some() {
+            return None;
+        }
+        let (vi, _) = self.pane_at(x, y)?;
+        let (thumb, ..) = self.scroll_thumb(vi)?;
+        (x >= thumb.x - thumb.w).then_some(vi)
+    }
+
+    /// The dragged thumb follows the pointer, held where it was grabbed.
+    fn drag_bar(&mut self) {
+        let (Some(grab), Some((_, top, room))) = (self.bar_drag, self.scroll_thumb(self.bar_view)) else { return };
+        let Some(st) = self.st.as_mut() else { return };
+        if let Some([_, page, all]) = st.editor.scroll_span(self.bar_view) {
+            st.editor.scroll_to(self.bar_view, (self.pointer.1 - grab - top) / room.max(1.0) * (all - page));
+            st.window.request_redraw();
+        }
     }
 
     fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
@@ -501,6 +555,7 @@ impl ApplicationHandler<Wake> for App {
             editor.message = errors.join("; ");
         }
         editor.themes = theme_names();
+        (editor.theme_name, editor.theme_tokens) = (self.theme_name.clone(), self.theme.tokens.clone());
         self.config_error = apply_config(&self.config, &mut editor);
         if self.files.is_empty() && editor.search.opts.startup_dashboard {
             editor.start_dashboard(); // after init.lua: it shows the keys in effect
@@ -541,24 +596,27 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    /// The rest timer: asks for a hover at the pointer when it runs out.
+    /// The timers: a resting pointer asks for a hover, a scroll bar starts to fade out.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        match self.hover_due {
-            Some(due) if Instant::now() >= due => {
-                self.hover_due = None;
-                el.set_control_flow(ControlFlow::Wait);
-                if let Some((buf, c)) = self.text_at_pointer()
-                    && let Some(st) = self.st.as_mut()
-                {
-                    if st.editor.lsp.hover.is_none() {
-                        self.hover_pointer = [self.pointer.0, self.pointer.1];
-                    }
-                    st.editor.hover_at(buf, c);
+        let due = |d: Option<Instant>| d.is_some_and(|d| Instant::now() >= d);
+        if due(self.hover_due) {
+            self.hover_due = None;
+            if let Some((buf, c)) = self.text_at_pointer()
+                && let Some(st) = self.st.as_mut()
+            {
+                if st.editor.lsp.hover.is_none() {
+                    self.hover_pointer = [self.pointer.0, self.pointer.1];
                 }
+                st.editor.hover_at(buf, c);
             }
-            Some(due) => el.set_control_flow(ControlFlow::WaitUntil(due)),
-            None => el.set_control_flow(ControlFlow::Wait),
         }
+        if due(self.bar_due) {
+            self.bar_due = None;
+            if let Some(st) = &self.st {
+                st.window.request_redraw(); // it fades out
+            }
+        }
+        el.set_control_flow([self.hover_due, self.bar_due].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -631,6 +689,9 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let last = self.pointer;
                 self.pointer = (position.x as f32, position.y as f32);
+                if self.bar_drag.is_some() {
+                    return self.drag_bar();
+                }
                 // Dragging a color picker knob; past the bar's ends it stays at them.
                 if self.color_drag {
                     if let (Some(f), Some(p)) = (st.status.color_bar(self.pointer.0), &mut st.editor.palette)
@@ -700,11 +761,24 @@ impl ApplicationHandler<Wake> for App {
                             None => CursorIcon::Default,
                         });
                     }
+                    // On the scroll bar it stays; off it, it goes after a while.
+                    let over = self.bar_at(self.pointer.0, self.pointer.1);
+                    if let Some(vi) = over.or(self.bar_over.then_some(self.bar_view)) {
+                        self.show_bar(vi);
+                        self.st.as_ref().unwrap().window.request_redraw();
+                    }
+                    self.bar_over = over.is_some();
                     self.mouse_moved();
+                    if self.bar_over {
+                        self.hover_due = None;
+                    }
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.hover_due = None;
+                if std::mem::take(&mut self.bar_over) {
+                    st.window.request_redraw();
+                }
                 self.pointer = (-1.0, -1.0); // over no pane, so Ctrl alone lights no link
                 if self.hover_tab.take().is_some() | self.on_link.take().is_some() {
                     st.window.request_redraw(); // the close button or highlight fades out
@@ -715,6 +789,12 @@ impl ApplicationHandler<Wake> for App {
                 let pressed = state == ElementState::Pressed;
                 let (x, y) = self.pointer;
                 self.hover_due = None;
+                if !pressed && self.bar_drag.take().is_some() {
+                    self.bar_over = self.bar_at(x, y).is_some();
+                    self.show_bar(self.bar_view);
+                    self.st.as_ref().unwrap().window.request_redraw();
+                    return;
+                }
                 if !pressed && std::mem::take(&mut self.color_drag) {
                     return;
                 }
@@ -818,6 +898,21 @@ impl ApplicationHandler<Wake> for App {
                 }
                 if pressed && let Some(d) = self.divider_at(x, y) {
                     self.resizing = Some(d);
+                    return;
+                }
+                // The scroll bar: the thumb is dragged from where it was grabbed; a press beside it
+                // brings its middle there first.
+                if pressed
+                    && let Some(vi) = self.bar_at(x, y)
+                    && let Some((thumb, ..)) = self.scroll_thumb(vi)
+                {
+                    self.show_bar(vi);
+                    let on = (thumb.y..thumb.y + thumb.h).contains(&y);
+                    self.bar_drag = Some(if on { y - thumb.y } else { thumb.h / 2.0 });
+                    if !on {
+                        self.drag_bar();
+                    }
+                    self.st.as_ref().unwrap().window.request_redraw();
                     return;
                 }
                 if !pressed && self.dragging && self.term_mouse(Mouse::Release, 0) {
@@ -925,6 +1020,9 @@ impl ApplicationHandler<Wake> for App {
                     return;
                 }
                 if let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                    if dy != 0.0 {
+                        self.show_bar(vi);
+                    }
                     let st = self.st.as_mut().unwrap();
                     // The wheel over an image zooms it around the pointer.
                     let bi = st.editor.views[vi].buf;
@@ -965,6 +1063,7 @@ impl ApplicationHandler<Wake> for App {
                         && let Some((pb, link)) = st.status.link_at(self.pointer.0, self.pointer.1)
                         && (st.editor.buffers[pb].git.is_some() || st.editor.buffers[pb].debug.is_some())
                     {
+                        self.bar_due = None; // nothing scrolls
                         if st.editor.buffers[pb].git.is_some() {
                             st.editor.git_wheel(pb, link, dy < 0.0);
                         } else {
@@ -1109,6 +1208,15 @@ impl ApplicationHandler<Wake> for App {
                 let _ = write!(self.position, "   {}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
                 let hints = st.editor.buf().dashboard.as_ref().filter(|_| st.editor.files.is_none() && st.editor.palette.is_none()).map(|d| d.hints.clone()).unwrap_or_default();
+                let held = self.bar_over || self.bar_drag.is_some();
+                self.bar_lit.target = held as u8 as f32;
+                self.bar_fade.target = (held || self.bar_due.is_some()) as u8 as f32;
+                let bar_moving = self.bar_fade.step(dt, self.theme.popup_anim_ms) | self.bar_lit.step(dt, self.theme.popup_anim_ms);
+                let opacity = self.theme.scrollbar_opacity;
+                let opacity = self.bar_fade.value * (opacity + (1.0 - opacity) * 0.6 * self.bar_lit.value);
+                let thumb = if opacity > 0.0 { self.scroll_thumb(self.bar_view) } else { None };
+                let scrollbar = thumb.map(|(t, ..)| ([t.x, t.y, t.w, t.h], opacity));
+                let st = self.st.as_mut().unwrap();
                 let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
                 let mode = st.editor.mode_name();
                 let mode_color = match mode {
@@ -1120,7 +1228,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, hints: &hints, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, hints: &hints, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
                 let git_menu = st.editor.git_menu();
@@ -1174,7 +1282,7 @@ impl ApplicationHandler<Wake> for App {
                     self.hand = !self.hand;
                     st.window.set_cursor(if self.hand { CursorIcon::Pointer } else { CursorIcon::Default });
                 }
-                if animating || reparsed || synced || fading || previewed || resizing {
+                if animating || bar_moving || reparsed || synced || fading || previewed || resizing {
                     st.window.request_redraw();
                 }
                 if self.bench_keys.is_some_and(|n| self.key_to_present.0.len() >= n) || st.editor.quit {
@@ -1223,6 +1331,12 @@ fn main() {
         term_button: 0,
         hover_due: None,
         hover_pointer: [0.0; 2],
+        bar_view: 0,
+        bar_due: None,
+        bar_over: false,
+        bar_drag: None,
+        bar_fade: Smooth::default(),
+        bar_lit: Smooth::default(),
         hand: false,
         panes: Vec::new(),
         tab_panes: Vec::new(),

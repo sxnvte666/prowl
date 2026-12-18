@@ -128,6 +128,19 @@ impl Terminal {
         self.shared.dirty.swap(false, Ordering::Relaxed)
     }
 
+    /// The first row shown, rows shown, and rows with the scrollback.
+    pub fn scrolled(&self) -> [f32; 3] {
+        let term = self.term.lock();
+        let (history, rows) = (term.history_size(), term.screen_lines());
+        [(history - term.grid().display_offset()) as f32, rows as f32, (history + rows) as f32]
+    }
+
+    /// Scrolls so that row `at` (as `scrolled` counts them) is the first one shown.
+    pub fn scroll_to(&self, at: f32) {
+        let [now, ..] = self.scrolled();
+        self.scroll(Scroll::Delta((now - at).round() as i32));
+    }
+
     pub fn exited(&self) -> bool {
         self.shared.exited.load(Ordering::Relaxed)
     }

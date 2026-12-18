@@ -10,6 +10,7 @@ pub mod compile;
 pub mod dashboard;
 pub mod debug;
 pub mod editor;
+pub mod export;
 pub mod find;
 pub mod fm;
 pub mod fold;

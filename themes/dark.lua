@@ -41,6 +41,7 @@ return {
   },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",
+  scrollbar = "text_muted", -- shown while the wheel scrolls
   link = "accent", -- Ctrl held over something Ctrl+click can go to
   -- LSP diagnostics: underline and end-of-line text, and that text's background
   diagnostic = {
@@ -126,10 +127,13 @@ return {
     files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
     emoji_font = "Color Emoji", -- emoji in the chrome and the Markdown preview, likewise
+    scrollbar_width = 6, scrollbar_opacity = 0.5, -- width 0: no scroll bar
     tabbar_height = 38, -- a tab per buffer over each pane; 0 hides it
     line_numbers = "relative", -- "off", "absolute", or "relative" (the cursor line's number, distances elsewhere)
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
     breakpoint = "●", -- in the gutter of a line with a debugger breakpoint
   },
-  anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140 },
+  anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140,
+    scrollbar_ms = 800, -- how long the scroll bar stays after the last turn of the wheel
+  },
 }

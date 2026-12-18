@@ -45,6 +45,7 @@ either finds it.
 | Folds (tree-sitter) | `za` toggle, `zo` open, `zc` close (again: the enclosing one), `zO`/`zC` open/close recursively, `zR` open all, `zM` close all; `j k` step over a closed fold |
 | Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `zz` center the cursor line (`view.center`), `:` command line |
 | Wrapping | Long lines continue on the rows below (word wrap; option `text.wrap`, on by default): the wrapped rows have no line number, relative numbers count lines, `j`/`k` move by lines, `gj`/`gk` by screen rows (Normal and Visual) |
+| Count | `g Ctrl+G` (Count Lines, Words and Characters in the palette): of the buffer, or of the Visual selection, in the status line |
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
 | Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
 | LSP (Normal) | `K` hover, `gd` definition (at a declaration: its references), `grr` references, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic; several results open a picker |
@@ -86,7 +87,8 @@ The status line shows the keys of an unfinished command (`"a2d`) left of the pos
 
 Keyboard trouble: `PROWL_KEYLOG=1 prowl ... 2> keys.txt` logs every key event and what the editor made of it.
 
-Mouse: click to place the cursor and focus a window, drag to select (Visual mode), wheel to scroll.
+Mouse: click to place the cursor and focus a window, drag to select (Visual mode), wheel to scroll
+(a scroll bar shows meanwhile, and when the pointer reaches the pane's right edge: drag it, or click beside it to jump; theme: `scrollbar`, `ui.scrollbar_width`, 0 for none, `ui.scrollbar_opacity`, `anim.scrollbar_ms`).
 Resting the pointer on code for half a second opens its hover card there: diagnostics under the
 pointer in full, then the server's documentation. The card stays while the pointer is on the word
 or the card, and the wheel scrolls it; it fades in and out (`anim.popup_ms`). Holding Ctrl over
@@ -113,6 +115,11 @@ prowl.option.set("text.wrap", false)              -- default true: long lines co
 prowl.option.set("startup.dashboard", false)      -- default true: the start page when started without files; false: an empty buffer
 prowl.option.set("text.colors", false)            -- default true: #rrggbb, rgba(…) shown on their own color
 ```
+
+Export Config in the palette (`config.export`) writes the configuration in effect, every option, key
+and default included, as Lua into a scratch buffer: `:w ~/.config/prowl/init.lua` saves it (`:w!` over an
+existing file). Export Keymap, Export Options and Export Compile Commands give one part; Export Theme
+gives the active theme, `theme.lua` included, as a theme file for `~/.config/prowl/themes/`.
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
 (after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`,
