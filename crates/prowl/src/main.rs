@@ -272,6 +272,8 @@ struct App {
     mods: ModifiersState,
     pointer: (f32, f32),
     dragging: bool,
+    /// The button went down on a bar of the color picker: its knob follows the pointer.
+    color_drag: bool,
     /// The last terminal press (when, button, cell), the click count it made, and the button held.
     last_click: Option<(Instant, u8, i32, usize)>,
     clicks: u8,
@@ -626,6 +628,17 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let last = self.pointer;
                 self.pointer = (position.x as f32, position.y as f32);
+                // Dragging a color picker knob; past the bar's ends it stays at them.
+                if self.color_drag {
+                    if let (Some(f), Some(p)) = (st.status.color_bar(self.pointer.0), &mut st.editor.palette)
+                        && let Some(c) = &mut p.pick
+                    {
+                        c.set_fraction(p.selected, f);
+                        p.color_rows();
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
                 // The menu item under the pointer is the selected one.
                 if let Some(m) = &mut st.editor.menu
                     && let (Some(i), _) = st.status.menu_item(self.pointer.0, self.pointer.1)
@@ -691,6 +704,9 @@ impl ApplicationHandler<Wake> for App {
                 let pressed = state == ElementState::Pressed;
                 let (x, y) = self.pointer;
                 self.hover_due = None;
+                if !pressed && std::mem::take(&mut self.color_drag) {
+                    return;
+                }
                 if pressed && st.status.over_hover(x, y) {
                     return; // the card is not text: the cursor under it stays
                 }
@@ -720,15 +736,15 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
-                // The color picker: a row is selected, a click on its bar sets it there.
-                // shortcut: a click, no drag; follow the pointer while pressed if dragging is missed.
+                // The color picker: a row is selected, a press on its bar (or just beside it) takes the knob there.
                 if pressed
                     && let Some(i) = st.status.palette_row(x, y)
                     && let Some(p) = st.editor.palette.as_mut().filter(|p| p.kind == prowl_core::palette::Kind::Color && i < p.matches.len())
                 {
                     p.selected = i;
-                    if let (Some(f), Some(c)) = (st.status.color_bar(x, y), p.pick.as_mut()) {
+                    if let (Some(f), Some(c)) = (st.status.color_bar(x).filter(|f| (-0.02..=1.02).contains(f)), p.pick.as_mut()) {
                         c.set_fraction(i, f);
+                        self.color_drag = true;
                     }
                     p.color_rows();
                     st.window.request_redraw();
@@ -1184,6 +1200,7 @@ fn main() {
         mods: ModifiersState::empty(),
         pointer: (0.0, 0.0),
         dragging: false,
+        color_drag: false,
         last_click: None,
         clicks: 1,
         term_button: 0,

@@ -276,11 +276,10 @@ impl StatusBar {
         self.pal_hits.row(self.point(x, y))
     }
 
-    /// Where on the color picker's bars (0 to 1) a click at (x, y) is, if on one.
-    pub fn color_bar(&self, x: f32, y: f32) -> Option<f32> {
+    /// Where x is along the color picker's bars: 0 to 1 on them, less or more beside them.
+    pub fn color_bar(&self, x: f32) -> Option<f32> {
         let (l, r) = self.pal_hits.bar?;
-        let p = self.point(x, y);
-        (p.x >= l - self.pal_hits.rows?.1 / 2.0 && p.x <= r + self.pal_hits.rows?.1 / 2.0).then(|| ((p.x - l) / (r - l)).clamp(0.0, 1.0))
+        Some((self.point(x, 0.0).x - l) / (r - l))
     }
 
     /// The file manager column (0 parent, 1 current, 2 preview) at (x, y), and in the current
