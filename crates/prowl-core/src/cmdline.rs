@@ -83,6 +83,7 @@ impl Editor {
         let item = p.item(p.matches[p.selected].0).to_string();
         p.input.truncate(p.skip);
         p.input.push_str(&item);
+        p.back = 0;
     }
 
     /// Up (`back`) / Down: the previous (next) history entry starting with what was typed before
@@ -96,10 +97,12 @@ impl Editor {
             Some(k) => {
                 *i = k;
                 p.input.clone_from(&hist[k]);
+                p.back = 0;
             }
             None if !back => {
                 *i = hist.len();
                 p.input.clone_from(prefix);
+                p.back = 0;
             }
             None => return,
         }

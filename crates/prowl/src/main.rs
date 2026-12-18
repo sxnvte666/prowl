@@ -284,7 +284,7 @@ struct App {
     panes: Vec<(usize, Rect)>,
     /// Each pane's tab strip (view, buffer, rect) and every buffer's name and dirty flag.
     tab_panes: Vec<(usize, usize, [f32; 4], std::ops::Range<usize>)>,
-    tab_names: Vec<(String, bool, Option<prowl_core::theme::Rgb>)>,
+    tab_names: Vec<prowl_ui::TabName>,
     tab_bufs: Vec<usize>,
     /// Each split's divider (gap, split number, side by side, the rect it divides), and the one
     /// being dragged; the pointer shows a resize arrow over one.
@@ -1007,6 +1007,7 @@ impl ApplicationHandler<Wake> for App {
                     }
                 };
                 let work = Instant::now();
+                st.editor.move_marks(); // edits made outside a command (a server's, a reload) too
                 let target = frame.texture.create_view(&Default::default());
                 let scale = st.window.scale_factor() as f32;
                 let (w, h) = (st.config.width as f32, st.config.height as f32);
@@ -1030,7 +1031,7 @@ impl ApplicationHandler<Wake> for App {
                         (r.y, r.h) = (r.y + th, (r.h - th).max(0.0));
                     }
                     let theme = &self.theme;
-                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty(), b.vcs.as_ref().and_then(|g| g.state.color(theme)))));
+                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty(), b.vcs.as_ref().and_then(|g| g.state.color(theme)), b.icon())));
                 }
                 // `font.bigger` and the like: the code font only (shapes again, so only on a change).
                 let zoom = 1.0 + 0.1 * st.editor.font_zoom as f32;

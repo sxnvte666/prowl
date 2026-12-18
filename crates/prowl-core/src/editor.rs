@@ -431,7 +431,7 @@ impl Editor {
         self.buffers[v.buf].edit(r, text, v.sel, after, group);
         self.views[self.focus].want_col = None;
         self.set_sel(after);
-        self.clamp_other_views();
+        self.move_marks();
     }
 
     /// Replaces the selection with `text`.
@@ -499,7 +499,7 @@ impl Editor {
                 // Outside insert mode, undo leaves the cursor at the start of the change, not a selection.
                 let sel = if self.vim.mode.is_typing() { sel } else { Sel::at(sel.range().start) };
                 self.set_sel(sel);
-                self.clamp_other_views();
+                self.move_marks();
             }
             None => self.message = format!("nothing to {}", if redo { "redo" } else { "undo" }),
         }
@@ -603,13 +603,36 @@ impl Editor {
         self.message = m.join("; ");
     }
 
-    pub(crate) fn clamp_other_views(&mut self) {
-        let buf = self.views[self.focus].buf;
-        let len = self.buffers[buf].rope.len_chars();
-        // shortcut: other views on the same buffer are clamped, not shifted by the edit; shift them when it bothers.
-        for v in self.views.iter_mut().filter(|v| v.buf == buf) {
-            v.sel = Sel { anchor: v.sel.anchor.min(len), head: v.sel.head.min(len) };
+    /// Moves what points into edited buffers with their text: the views besides the focused one
+    /// (that one's command placed it) and the debugger's breakpoints, sent again if a session runs.
+    /// Run after edits and once a frame, so every buffer's log is emptied.
+    pub fn move_marks(&mut self) {
+        for b in 0..self.buffers.len() {
+            if self.buffers[b].edits.is_empty() {
+                continue;
+            }
+            let edits = std::mem::take(&mut self.buffers[b].edits);
+            let len = self.buffers[b].rope.len_chars();
+            for (_, v) in self.views.iter_mut().enumerate().filter(|(i, v)| v.buf == b && *i != self.focus) {
+                let (a, h) = edits.iter().fold((v.sel.anchor, v.sel.head), |(a, h), e| (e.char(a), e.char(h)));
+                v.sel = Sel { anchor: a.min(len), head: h.min(len) };
+            }
+            let Some(path) = self.buffers[b].path.clone() else { continue };
+            let Some(bs) = self.debug.breakpoints.get_mut(&path) else { continue };
+            let before: Vec<usize> = bs.iter().map(|bp| bp.line).collect();
+            for bp in bs.iter_mut() {
+                bp.line = edits.iter().fold(bp.line, |l, e| e.line(l));
+            }
+            // Two on one line (theirs merged): one stays.
+            bs.dedup_by_key(|bp| bp.line);
+            if bs.iter().map(|bp| bp.line).ne(before) {
+                self.send_breakpoints(&path);
+            }
         }
+        // The focused view's own buffer can still be shorter than another view expects.
+        let len = self.buffers[self.views[self.focus].buf].rope.len_chars();
+        let v = &mut self.views[self.focus];
+        v.sel = Sel { anchor: v.sel.anchor.min(len), head: v.sel.head.min(len) };
     }
 
     /// Gives buffer `i` a syntax tree when its file is in a known language; reports a missing grammar.
@@ -845,6 +868,11 @@ impl Editor {
     pub fn close_tab(&mut self, view: usize, buf: usize) {
         self.lsp.hover = None;
         self.focus = view;
+        // A pane's only tab, with other panes open (a split the compile output or the agent
+        // opened): the pane goes, the buffer stays (shown again by what opened it).
+        if self.views.len() > 1 && self.views[view].tabs == [buf] {
+            return self.close_window();
+        }
         let shown = self.views[view].buf;
         if shown != buf {
             self.show_buffer(buf);

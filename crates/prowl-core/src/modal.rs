@@ -292,7 +292,7 @@ impl Editor {
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
                 _ => {
                     if let (Some(t), Some(p), true) = (text, &mut self.palette, typed) {
-                        p.input.push_str(t);
+                        p.type_text(t);
                         p.refresh();
                         self.record(Input::Text(t.into()));
                         self.picker_input_changed();
@@ -1053,7 +1053,8 @@ impl Editor {
 
     fn palette_backspace(&mut self) {
         let Some(p) = &mut self.palette else { return };
-        if p.input.pop().is_none() && matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack) {
+        // Backspace on an empty `:` or `/` line closes it, as in Vim; with the caret at the start of text, nothing.
+        if !p.backspace() && p.input.is_empty() && matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack) {
             if let Some(p) = self.palette.take() {
                 self.fade_out(p);
             }
@@ -1355,6 +1356,10 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),
         ("palette.backspace", Editor::palette_backspace),
+        ("palette.left", |e| e.palette.iter_mut().for_each(|p| p.move_caret(-1))),
+        ("palette.right", |e| e.palette.iter_mut().for_each(|p| p.move_caret(1))),
+        ("palette.word_left", |e| e.palette.iter_mut().for_each(|p| p.move_word(false))),
+        ("palette.word_right", |e| e.palette.iter_mut().for_each(|p| p.move_word(true))),
         // The keymap popup's search, like the file manager's: Enter keeps the filter, Esc clears it.
         ("keymap.search", |e| e.palette.iter_mut().for_each(|p| p.searching = true)),
         ("keymap.search_done", |e| e.palette.iter_mut().for_each(|p| p.searching = false)),
@@ -1684,6 +1689,29 @@ mod tests {
     }
 
     #[test]
+    fn edits_move_breakpoints_and_other_views_with_the_text() {
+        let path = std::path::PathBuf::from("/tmp/prowl-marks.c");
+        let mut e = Editor::new(vec![Buffer::new("a\nb\nc\nd\ne\n", Some(path.clone()))], Box::new(Mem(None)));
+        e.views[0].rows = 10;
+        keys(&mut e, "3j");
+        e.run(e.registry.get("debug.toggle_breakpoint").unwrap());
+        keys(&mut e, "<C-w>v");
+        assert_eq!(e.views.len(), 2);
+        let other = 1 - e.focus;
+        let line = |e: &Editor| e.debug.breakpoints[&path].iter().map(|b| b.line).collect::<Vec<_>>();
+        let other_line = |e: &Editor| e.buf().rope.char_to_line(e.views[other].sel.head);
+        keys(&mut e, "ggOx<esc>");
+        e.move_marks(); // as each frame does, for the edits typed in Insert mode
+        assert_eq!((line(&e), other_line(&e)), (vec![4], 4), "a line added above");
+        keys(&mut e, "ggdd");
+        assert_eq!((line(&e), other_line(&e)), (vec![3], 3), "a line removed above");
+        keys(&mut e, "Gkdd");
+        assert_eq!(line(&e), [3], "a line removed below leaves it");
+        keys(&mut e, "4Gdd");
+        assert_eq!(line(&e), [3], "its own line removed: it stays on the line that comes up");
+    }
+
+    #[test]
     fn color_picker_replaces_the_literal_under_the_cursor_or_inserts() {
         let mut e = ed("bg = \"#000000\"\nx\n");
         keys(&mut e, "8l");
@@ -1705,6 +1733,69 @@ mod tests {
         e.run(e.registry.get("color.pick").unwrap());
         e.key("enter", None);
         assert!(e.buf().rope.line(1).to_string().starts_with('#'), "inserted at the cursor: {}", e.buf().rope.line(1));
+    }
+
+    #[test]
+    fn closing_a_panes_only_tab_closes_the_pane_and_keeps_the_buffer() {
+        let mut e = ed("a\n");
+        e.buffers.push(Buffer::new("output\n", None));
+        keys(&mut e, "<C-w>s");
+        e.show_buffer(1);
+        e.views[e.focus].tabs = vec![1];
+        let pane = e.focus;
+        e.close_tab(pane, 1);
+        assert_eq!((e.views.len(), e.buffers.len()), (1, 2), "the pane went, the buffer stayed");
+        assert_eq!(e.view().buf, 0, "the other pane shows its own buffer");
+        e.close_tab(0, 0);
+        assert_eq!(e.views.len(), 1, "the last pane stays");
+    }
+
+    #[test]
+    fn prompt_caret_moves_and_edits_mid_text() {
+        let mut e = ed("abc\n");
+        keys(&mut e, ":testtesst");
+        for k in ["left", "C-h"] {
+            e.key(k, None);
+        }
+        e.key("backspace", None);
+        assert_eq!(e.palette.as_ref().unwrap().input, "testtest", "the extra s before the caret went");
+        e.key("C-l", None);
+        keys(&mut e, "X");
+        assert_eq!(e.palette.as_ref().unwrap().input, "testtesXt");
+        for _ in 0..20 {
+            e.key("left", None);
+        }
+        e.key("backspace", None);
+        assert!(e.palette.is_some(), "Backspace at the start of text does not close the line");
+        keys(&mut e, "é");
+        e.key("right", None);
+        e.key("backspace", None);
+        assert_eq!(e.palette.as_ref().unwrap().input, "éesttesXt", "chars, not bytes");
+        for _ in 0..20 {
+            e.key("right", None);
+        }
+        let p = e.palette.as_ref().unwrap();
+        assert_eq!(p.caret(), p.input.len(), "stops at the end");
+        e.key("escape", None);
+        keys(&mut e, ":cc -O0 gej.c && ./a.out");
+        let caret = |e: &Editor| e.palette.as_ref().map(|p| p.input[p.caret()..].to_string()).unwrap();
+        e.key("C-left", None);
+        assert_eq!(caret(&e), "out", "the word before the caret");
+        e.key("C-left", None);
+        assert_eq!(caret(&e), ".out", "punctuation is a word of its own");
+        e.key("C-left", None);
+        e.key("C-left", None);
+        assert_eq!(caret(&e), "./a.out");
+        for _ in 0..4 {
+            e.key("C-left", None);
+        }
+        assert_eq!(caret(&e), "gej.c && ./a.out", "spaces are skipped");
+        e.key("C-right", None);
+        assert_eq!(caret(&e), ".c && ./a.out", "to the end of the word after it");
+        for _ in 0..10 {
+            e.key("C-right", None);
+        }
+        assert_eq!(caret(&e), "", "stops at the end");
     }
 
     #[test]

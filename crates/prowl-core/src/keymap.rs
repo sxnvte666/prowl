@@ -661,6 +661,12 @@ impl Default for Keymaps {
         ]);
         bind("palette", &[
             ("escape", "palette.close"),
+            ("left", "palette.left"),
+            ("right", "palette.right"),
+            ("C-h", "palette.left"),
+            ("C-l", "palette.right"),
+            ("C-left", "palette.word_left"),
+            ("C-right", "palette.word_right"),
             ("enter", "palette.accept"),
             ("down", "palette.next"),
             ("tab", "palette.next"),

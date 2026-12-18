@@ -37,7 +37,7 @@ return {
     javascript = "warn", typescript = "info", json = "warn", config = "text_muted", markdown = "text",
     shell = "ok", nix = "info", qml = "ok", go = "info", html = "error", css = "info", scheme = "error",
     image = "syntax.keyword", pdf = "error", archive = "warn", text = "text_muted", binary = "text_muted",
-    build = "text_muted", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
+    build = "text_muted", debug = "error", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
   },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",

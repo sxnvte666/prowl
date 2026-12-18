@@ -61,10 +61,13 @@ pub struct StatusBar {
 }
 
 /// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
+/// A buffer's tab: its name, whether it has unsaved changes, its git state's color (None: clean),
+/// and its icon (glyph, `icon.*` color).
+pub type TabName = (String, bool, Option<Rgb>, (&'static str, &'static str));
+
 #[derive(Clone, Copy)]
 pub struct Tabs<'a> {
-    /// Buffer names, whether each has unsaved changes, and its git state's color (None: clean).
-    pub names: &'a [(String, bool, Option<Rgb>)],
+    pub names: &'a [TabName],
     /// Each pane: its view, the buffer it shows, its strip (physical pixels: x, y, w, h), and
     /// where its tabs (buffer numbers) are in `bufs`.
     pub panes: &'a [(usize, usize, [f32; 4], std::ops::Range<usize>)],
@@ -165,6 +168,11 @@ pub struct Popups<'a> {
     pub line_h: f32,
     /// Where the mouse rested to open a mouse hover, physical pixels.
     pub pointer: Option<[f32; 2]>,
+}
+
+/// Where a palette's caret goes: after the input's text up to it, which starts at `left`.
+fn caret_x(p: &egui::Painter, left: f32, pal: &Palette, font: &FontId) -> f32 {
+    left + p.layout_no_wrap(pal.input[..pal.caret()].to_string(), font.clone(), Color32::PLACEHOLDER).size().x
 }
 
 /// Segments of a color picker bar's gradient.
@@ -375,7 +383,6 @@ impl StatusBar {
             if s.dirty {
                 x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "[+]", font.clone(), color(theme.statusline_accent)).right() + theme.padding;
             }
-            p.text(Pos2::new(x, y), Align2::LEFT_CENTER, s.message, font.clone(), color(theme.statusline_accent));
             let mut right = p.text(Pos2::new(bar.right() - theme.padding, y), Align2::RIGHT_CENTER, s.position, font.clone(), color(theme.statusline_text)).left();
             for (n, what, c) in [(s.warnings, "warning", theme.diagnostic[1]), (s.errors, "error", theme.diagnostic[0])] {
                 if n > 0 {
@@ -383,7 +390,17 @@ impl StatusBar {
                     right = p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, text, font.clone(), color(c)).left();
                 }
             }
-            p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, s.pending, font.clone(), color(theme.statusline_accent));
+            if !s.pending.is_empty() {
+                right = p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, s.pending, font.clone(), color(theme.statusline_accent)).left();
+            }
+            // The message takes what is left between the name and the right side, cut with "…".
+            let room = right - theme.padding - x;
+            if room > 0.0 && !s.message.is_empty() {
+                let mut job = LayoutJob::single_section(s.message.to_string(), TextFormat::simple(font.clone(), color(theme.statusline_accent)));
+                job.wrap = TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                let g = p.layout_job(job);
+                p.galley(Pos2::new(x, y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            }
             animating |= draw_tabs(&mut self.tab_glide, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
             // The file manager and palettes fade and rise in like the hover card, and fade out after they closed.
             let room = Rect::from_min_max(screen.min, Pos2::new(screen.right(), bar.top()));
@@ -657,7 +674,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         }
     } else {
         let input = p.text(Pos2::new(prompt.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-        p.rect_filled(Rect::from_min_size(Pos2::new(input.right(), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+        p.rect_filled(Rect::from_min_size(Pos2::new(caret_x(p, input.left(), pal, font), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
     }
 
     let list = Rect::from_min_max(Pos2::new(top.x, top.y + rh), frame.max);
@@ -859,7 +876,7 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
         _ => {
             let prompt = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_muted));
             let input = p.text(Pos2::new(prompt.right() + pad / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-            p.rect_filled(Rect::from_min_size(Pos2::new(input.right(), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+            p.rect_filled(Rect::from_min_size(Pos2::new(caret_x(p, input.left(), pal, font), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
             let count = if pal.kind == Kind::Grep { pal.matches.len().to_string() } else { format!("{} / {}", pal.matches.len(), pal.locs.len()) };
             p.text(Pos2::new(r.right() - pad, y), Align2::RIGHT_CENTER, count, mono.clone(), color(theme.popup_muted));
         }
@@ -1133,11 +1150,10 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
         p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
         let p = p.with_clip_rect(strip);
         // Each tab: its file's icon (as in the file manager) and its name.
-        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty, git))| {
+        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty, git, (glyph, kind)))| {
             let c = if i == shown { theme.tabbar_active_text } else { theme.tabbar_text };
             let c = git.unwrap_or(c);
-            let (glyph, kind) = prowl_core::fm::icon(name, false);
-            let icon = p.layout_no_wrap(glyph.into(), font.clone(), color(theme.icons.get(kind).copied().unwrap_or(c)));
+            let icon = p.layout_no_wrap(glyph.to_string(), font.clone(), color(theme.icons.get(*kind).copied().unwrap_or(c)));
             (icon, p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c)))
         }).collect();
         // The icon in a square cell (icon fonts differ in width), as `draw_icon` does.

@@ -104,6 +104,8 @@ pub struct Palette {
     /// either, the name is what runs, and rows show it dimmed. Kind::Keymap: each item's keys.
     pub ids: Vec<String>,
     /// Kind::Keymap: `/` was pressed, so typing goes to the filter until Enter or Esc.
+    /// Chars after the caret in `input` (0: at its end, where replacing the input leaves it).
+    pub back: usize,
     /// Kind::Color: the color being picked.
     pub pick: Option<crate::color::Pick>,
     pub searching: bool,
@@ -176,6 +178,7 @@ impl Palette {
             job: None,
             skip: 0,
             pick: None,
+            back: 0,
         };
         p.refresh();
         p
@@ -298,6 +301,58 @@ impl Palette {
         p.ids = ids;
         p.refresh();
         p
+    }
+
+    /// Byte index of the caret in `input`.
+    pub fn caret(&self) -> usize {
+        let n = self.input.chars().count();
+        self.input.char_indices().nth(n - self.back.min(n)).map_or(self.input.len(), |(i, _)| i)
+    }
+
+    /// Types `t` at the caret.
+    pub fn type_text(&mut self, t: &str) {
+        let at = self.caret();
+        self.input.insert_str(at, t);
+    }
+
+    /// Deletes the char before the caret; false when there is none.
+    pub fn backspace(&mut self) -> bool {
+        let at = self.caret();
+        let Some(c) = self.input[..at].chars().next_back() else { return false };
+        self.input.remove(at - c.len_utf8());
+        true
+    }
+
+    /// Moves the caret a char left (`-1`) or right (`1`) within the input.
+    pub fn move_caret(&mut self, by: isize) {
+        self.back = self.back.saturating_add_signed(-by).min(self.input.chars().count());
+    }
+
+    /// Moves the caret to the start of the word before it, or past the end of the word after it
+    /// (a word: letters, digits and `_`, or a run of other non-space chars, as in Vim's `b`/`e`).
+    pub fn move_word(&mut self, right: bool) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let n = chars.len();
+        let class = |c: char| if c.is_whitespace() { 0 } else if c.is_alphanumeric() || c == '_' { 1 } else { 2 };
+        let mut i = n - self.back.min(n);
+        if right {
+            while i < n && class(chars[i]) == 0 {
+                i += 1;
+            }
+            let k = chars.get(i).map(|&c| class(c));
+            while i < n && Some(class(chars[i])) == k {
+                i += 1;
+            }
+        } else {
+            while i > 0 && class(chars[i - 1]) == 0 {
+                i -= 1;
+            }
+            let k = i.checked_sub(1).map(|j| class(chars[j]));
+            while i > 0 && Some(class(chars[i - 1])) == k {
+                i -= 1;
+            }
+        }
+        self.back = n - i;
     }
 
     /// The color picker, opened on `pick`.

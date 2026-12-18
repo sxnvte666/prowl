@@ -499,7 +499,7 @@ impl Client {
                     "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true } },
                     "textDocument": {
                         "synchronization": { "didSave": true },
-                        "publishDiagnostics": {},
+                        "publishDiagnostics": { "versionSupport": true },
                         "completion": { "completionItem": { "snippetSupport": false } },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
                         "definition": {}, "typeDefinition": {}, "implementation": {},
@@ -904,7 +904,7 @@ impl Editor {
                 let head = self.view().sel.head;
                 let head = apply_edits(&mut self.buffers[bi], &edits, utf16, head);
                 self.set_sel(Sel::at(head));
-                self.clamp_other_views();
+                self.move_marks();
                 self.clamp_cursor();
             }
             Pending::Ignore => {}
@@ -936,8 +936,11 @@ impl Editor {
                     return;
                 };
                 self.lsp.files.remove(&path);
-                // shortcut: positions are read against the current text even when the server answered
-                // an older version; drop or shift stale ones if it shows while typing.
+                // About text since edited: the ones shown (moved with the edits) stay until the
+                // server answers for the current text. One that sends no version is taken as current.
+                if p.version.is_some_and(|v| v as u64 != b.version) {
+                    return;
+                }
                 b.diagnostics = p
                     .diagnostics
                     .into_iter()
@@ -1013,7 +1016,7 @@ impl Editor {
             let head = apply_edits(&mut self.buffers[*bi], edits, utf16, head);
             if focused {
                 self.set_sel(Sel::at(head));
-                self.clamp_other_views();
+                self.move_marks();
                 self.clamp_cursor();
             }
         }

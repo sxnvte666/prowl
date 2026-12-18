@@ -133,10 +133,12 @@ pub struct Pane {
     pub follow: bool,
 }
 
+/// The most lines the console keeps.
+const CONSOLE_LINES: usize = 10_000;
+
 #[derive(Default)]
 pub struct Debug {
-    /// By the path as its buffer has it.
-    /// shortcut: a breakpoint keeps its line number when edits move lines; shift them in `Buffer::splice` like diagnostics if that bites.
+    /// By the path as its buffer has it; edits move them with the text (`Editor::move_marks`).
     pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
     /// Expressions, and what they gave at the last stop.
     pub watches: Vec<(String, String)>,
@@ -192,8 +194,11 @@ impl Debug {
     }
 
     fn console_add(&mut self, kind: Line, text: &str) {
-        // shortcut: the console keeps everything; cap it if long-running programs flood it.
         self.console.extend(text.trim_end_matches('\n').split('\n').map(|l| (kind, l.trim_end_matches('\r').to_string())));
+        // A chatty program would grow it without end: the oldest lines go.
+        if let Some(over) = self.console.len().checked_sub(CONSOLE_LINES).filter(|&n| n > 0) {
+            self.console.drain(..over);
+        }
     }
 }
 
@@ -450,7 +455,7 @@ impl Editor {
     }
 
     /// Tells the adapter this file's breakpoints (all of them: DAP sets a file's at once).
-    fn send_breakpoints(&mut self, path: &Path) {
+    pub(crate) fn send_breakpoints(&mut self, path: &Path) {
         let Some(s) = &mut self.debug.session else { return };
         let bs = self.debug.breakpoints.get(path).map_or(&[][..], Vec::as_slice);
         let list: Vec<Value> = bs.iter().map(|b| json!({ "line": b.line + 1, "condition": b.condition })).collect();
@@ -794,6 +799,16 @@ mod tests {
             e.debug_poll();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn console_keeps_the_newest_lines() {
+        let mut d = Debug::default();
+        for i in 0..CONSOLE_LINES + 5 {
+            d.console_add(Line::Program, &format!("{i}\n"));
+        }
+        assert_eq!(d.console.len(), CONSOLE_LINES);
+        assert_eq!(d.console[0].1, "5");
     }
 
     #[test]

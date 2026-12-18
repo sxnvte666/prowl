@@ -64,6 +64,35 @@ struct Node {
     open: Option<Group>,
 }
 
+/// One change to the text: `n` chars at `at` replaced by `len`; lines `first..=last` (of the old text)
+/// replaced by `added + 1` lines, `at_start` when the replaced text ends at the start of line `last`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Splice {
+    pub at: usize,
+    pub n: usize,
+    pub len: usize,
+    pub first: usize,
+    pub last: usize,
+    pub added: usize,
+    pub at_start: bool,
+}
+
+impl Splice {
+    /// Where char `p` goes: after the edit it moves with the text, inside it to its start.
+    pub fn char(&self, p: usize) -> usize {
+        if p >= self.at + self.n { p + self.len - self.n } else { p.min(self.at) }
+    }
+
+    /// Where a mark on line `l` (as on its first char) goes.
+    pub fn line(&self, l: usize) -> usize {
+        if l > self.last || (l == self.last && self.at_start) {
+            l + self.added - (self.last - self.first)
+        } else {
+            l.min(self.first)
+        }
+    }
+}
+
 pub struct Buffer {
     pub rope: Rope,
     pub path: Option<PathBuf>,
@@ -84,6 +113,8 @@ pub struct Buffer {
     /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
     /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
     pub cursors: Vec<Cursor>,
+    /// Edits not yet applied to the other views of this buffer and its breakpoints (`Editor::move_marks`).
+    pub(crate) edits: Vec<Splice>,
     /// An image buffer's picture (picture.rs); its text stays empty and it is never saved.
     pub picture: Option<Box<crate::picture::Picture>>,
     /// A terminal buffer's shell (terminal.rs); its text stays empty and it is never saved.
@@ -116,7 +147,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -212,6 +243,23 @@ impl Buffer {
         self.picture.is_some() || self.term.is_some() || self.md.is_some() || self.build.is_some() || self.git.is_some() || self.debug.is_some()
     }
 
+    /// Its tab's icon (Nerd Font glyph) and `icon.*` color: by what the buffer is, a file by its name.
+    pub fn icon(&self) -> (&'static str, &'static str) {
+        if self.term.as_ref().is_some_and(|t| t.compile) {
+            ("\u{f0ad}", "build")
+        } else if self.git.is_some() {
+            ("\u{e702}", "git")
+        } else if self.debug.is_some() {
+            ("\u{f188}", "debug")
+        } else if self.build.is_some() {
+            ("\u{e779}", "build")
+        } else if self.md.is_some() {
+            ("\u{f48a}", "markdown")
+        } else {
+            crate::fm::icon(&self.name(), false) // a terminal by its program's name
+        }
+    }
+
     pub fn name(&self) -> String {
         if let Some(t) = &self.term {
             // the shell's title is in the status line
@@ -252,11 +300,13 @@ impl Buffer {
 
     /// Replaces `n` chars at `at`, keeping the syntax tree in step.
     fn splice(&mut self, at: usize, n: usize, text: &str) {
+        let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
+        let at_start = self.rope.line_to_char(last) == at + n;
+        self.edits.push(Splice { at, n, len: text.chars().count(), first, last, added: text.matches('\n').count(), at_start });
         if let Some(s) = &mut self.syntax {
             s.edit(&self.rope, at, n, text);
         }
         if !self.folds.is_empty() {
-            let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
             self.shift_folds(first, last, text.matches('\n').count() as isize);
         }
         if !self.diagnostics.is_empty() {
