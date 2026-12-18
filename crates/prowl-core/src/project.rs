@@ -1,7 +1,7 @@
 //! Projects (decision 0011): a project is a folder with a git repository. The open one is
 //! Prowl's working directory, so the file finder, grep, the file manager, new terminals and the
-//! agent work in it. `project.open` asks for one, `project.list` offers the recent ones,
-//! `project.new` makes one: "initialize a git repository?", its name, its path.
+//! agent work in it. `project.open` (and `project.list`) offers the ones opened before, or asks
+//! for a folder; `project.new` makes one: "initialize a git repository?", its name, its path.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -79,7 +79,7 @@ impl Editor {
         }
     }
 
-    /// `project.open`: asks for a repository's path, as `git.status` does.
+    /// Asks for a repository's path, as `git.status` does.
     fn ask_project(&mut self) {
         let dir = self.project.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         // Beside the open one: another project is more likely there than in it.
@@ -87,13 +87,17 @@ impl Editor {
         self.palette = Some(Palette::new(Kind::Project, Vec::new(), folder(&dir)));
     }
 
-    /// `project.list`: the projects opened before that are still there, the last one first.
+    /// `project.open`, `project.list`: the projects opened before that are still there, the last
+    /// one first (or a line saying there are none), then a row that asks for a folder.
     fn list_projects(&mut self) {
         let roots: Vec<String> = self.read_list("projects").into_iter().rev().filter(|r| Path::new(r).join(".git").exists()).collect();
+        let mut rows: Vec<String> = roots.iter().map(|r| format!("{}   {}", name(Path::new(r)), tilde(Path::new(r)))).collect();
         if roots.is_empty() {
-            return self.message = "no projects yet: project.open opens one, project.new makes one".into();
+            rows.push("No projects opened yet".into());
         }
-        let mut p = Palette::new(Kind::Projects, roots.iter().map(|r| format!("{}   {}", name(Path::new(r)), tilde(Path::new(r)))).collect(), String::new());
+        rows.push("Find another folder…".into());
+        let mut p = Palette::new(Kind::Projects, rows, String::new());
+        p.selected = roots.is_empty() as usize; // past the line that only says so
         p.roots = roots;
         self.palette = Some(p);
     }
@@ -119,8 +123,10 @@ impl Editor {
                 self.palette = Some(Palette::new(Kind::Project, Vec::new(), typed));
             }
             Kind::Projects => {
-                if let Some(root) = p.matches.get(p.selected).and_then(|m| p.roots.get(m.0)) {
-                    self.open_project(Path::new(root));
+                // The last row, or a name that is not listed: look for it.
+                match p.matches.get(p.selected).and_then(|m| p.roots.get(m.0)) {
+                    Some(root) => self.open_project(Path::new(root)),
+                    None => self.ask_project(),
                 }
             }
             Kind::NewProject => self.palette = Some(Palette::new(Kind::ProjectName, Vec::new(), String::new())),
@@ -175,7 +181,7 @@ fn folder(dir: &Path) -> String {
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
     let cmds: &[(&'static str, Command)] = &[
-        ("project.open", Editor::ask_project),
+        ("project.open", Editor::list_projects),
         ("project.list", Editor::list_projects),
         ("project.new", |e| e.ask(Kind::NewProject, "initialize a git repository? y/n".into(), "")),
     ];

@@ -71,10 +71,31 @@ fn projects_open_are_made_and_remembered() {
         assert_eq!((e.project_name().as_deref(), kind(&e), cwd()), (Some(name), None, t.join(name)));
     }
 
-    // project.open: a folder without a repository says so and stays; one with it opens, in the file manager.
+    // project.open with none opened before: says so, with the row that asks for a folder selected.
+    let mut e = editor("b.txt");
+    e.recent_file = Some(t.join("fresh/recent"));
+    e.run_name("project.open");
+    let p = e.palette.as_ref().unwrap();
+    assert_eq!((p.kind, p.item(0), p.item(1), p.selected), (Kind::Projects, "No projects opened yet", "Find another folder…", 1));
+    e.key("enter", None);
+    assert_eq!(kind(&e), Some(Kind::Project));
+
+    // Else the ones opened before, then a row that asks; so does a name that is not listed.
     let mut e = editor("b.txt");
     e.start_project();
     e.run_name("project.open");
+    let p = e.palette.as_ref().unwrap();
+    assert_eq!((p.kind, p.roots.len(), p.matches.len()), (Kind::Projects, 2, 3));
+    type_(&mut e, "zzz");
+    e.key("enter", None);
+    assert_eq!(kind(&e), Some(Kind::Project));
+    e.key("escape", None);
+    e.run_name("project.open");
+    e.key("down", None);
+    e.key("down", None);
+    e.key("enter", None);
+    assert_eq!(kind(&e), Some(Kind::Project));
+    // A folder without a repository says so and stays; one with it opens, in the file manager.
     retype(&mut e, &format!("{}/plain/deep/", t.display()));
     e.key("enter", None);
     assert!(kind(&e) == Some(Kind::Project) && e.message.contains("no git repository"), "{}", e.message);

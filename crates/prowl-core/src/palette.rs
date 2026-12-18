@@ -42,7 +42,7 @@ pub enum Kind {
     /// `git.status` away from a repository: the path of one, its folders listed as for Open, with
     /// `./` (the folder typed so far) first when that is in a repository.
     Repo,
-    /// Projects (project.rs): `project.open`'s path, listed as for Repo; the recent ones;
+    /// Projects (project.rs): the path of one not listed, as for Repo; the ones opened before;
     /// `project.new`'s question, name and path (Tab completes folders, Enter takes the path as
     /// typed); the question whether a file's repository is to be the project.
     Project,

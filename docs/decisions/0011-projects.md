@@ -12,8 +12,10 @@ Date: 2026-12-18. Status: done (M7), to be judged in use (owner).
 - **At start** the repository Prowl is started in is the project (its root, also from a folder
   inside it: the finder then covers the whole repository). A file given from another repository
   is asked about first (owner). Nothing else switches projects: not opening a file elsewhere.
-- **Opening ends in the file manager,** creating too (owner). `project.open`'s prompt is the git
-  buffer's, beside the open project. `project.new`: question, name, path; nothing is written
+- **Opening ends in the file manager,** creating too (owner). `project.open` lists the projects
+  opened before, the last one first, then "Find another folder…", which asks for a path as the git
+  buffer does, beside the open project; with none opened before, "No projects opened yet" stands above
+  that row (owner, 2026-12-19: it always asked). `project.list` is the same. `project.new`: question, name, path; nothing is written
   before Enter on the path. There Enter takes the path as typed and Tab completes, since a folder
   that looks like it must not be picked instead. A folder that is a project already is opened.
 - **Questions** are a palette kind without typing (layer `question`: `y`, `n`; Enter and Esc too).
