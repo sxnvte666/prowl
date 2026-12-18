@@ -137,6 +137,9 @@ impl Default for Keymaps {
         };
         bind("text", &[
             ("C-s", "buffer.save"),
+            ("C-C", "edit.copy"),
+            ("C-V", "edit.paste"),
+            ("S-insert", "edit.paste"),
             ("C-pagedown", "buffer.next"),
             ("C-pageup", "buffer.prev"),
             // Windows as in Vim: Ctrl+W, then a key.
@@ -401,6 +404,9 @@ impl Default for Keymaps {
             ("S-insert", "terminal.paste"),
         ]);
         bind("terminal.normal", &[
+            ("C-V", "terminal.paste"),
+            ("C-C", "terminal.copy"),
+            ("S-insert", "terminal.paste"),
             ("i", "terminal.input"),
             ("a", "terminal.input"),
             ("I", "terminal.input"),
@@ -693,6 +699,8 @@ impl Default for Keymaps {
             ("P", "edit.paste_after"),
         ]);
         bind("palette", &[
+            ("C-V", "edit.paste"),
+            ("S-insert", "edit.paste"),
             ("escape", "palette.close"),
             ("left", "palette.left"),
             ("right", "palette.right"),
@@ -755,6 +763,8 @@ impl Default for Keymaps {
             ("C-q", "editor.quit"),
         ]);
         bind("files.search", &[
+            ("C-V", "edit.paste"),
+            ("S-insert", "edit.paste"),
             ("escape", "files.search_cancel"),
             ("enter", "files.search_done"),
             ("backspace", "files.search_backspace"),

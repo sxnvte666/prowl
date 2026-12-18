@@ -69,7 +69,7 @@ pub struct Vim {
     count: Option<usize>,
     op: Option<(Op, Option<usize>)>,
     reg_prefix: bool,
-    register: Option<char>,
+    pub(crate) register: Option<char>,
     want_char: Option<fn(&mut Editor, char)>,
     pub registers: HashMap<char, Reg>,
     last_find: Option<(char, bool, bool)>,
@@ -756,7 +756,7 @@ impl Editor {
         }
     }
 
-    fn paste(&mut self, before: bool) {
+    pub(crate) fn paste(&mut self, before: bool) {
         let name = self.vim.register.take().unwrap_or('"');
         let n = self.vim.count.take().unwrap_or(1);
         let Some(reg) = self.read_register(name).filter(|r| !r.text.is_empty()) else {
@@ -1527,6 +1527,50 @@ mod tests {
         let mut e = ed("    keep\n");
         keys(&mut e, "ccnew<esc>");
         assert_eq!(text(&e), "    new\n", "cc keeps the indent");
+    }
+
+    #[test]
+    fn system_clipboard_keys_in_every_mode_and_prompt() {
+        let mut e = ed("one two\nthree\n");
+        // y and p stay inside Prowl.
+        e.clipboard.set("OUT".into());
+        keys(&mut e, "yyp");
+        assert_eq!((e.buf().rope.to_string().as_str(), e.clipboard.get().as_deref()), ("one two\none two\nthree\n", Some("OUT")));
+        keys(&mut e, "$");
+        e.key("C-V", None); // Normal: after the cursor, as `p`
+        assert_eq!(e.buf().rope.line(1).to_string(), "one twoOUT\n");
+        keys(&mut e, "0ve");
+        e.key("S-insert", None); // Visual: over the selection
+        assert_eq!((e.buf().rope.line(1).to_string().as_str(), e.vim.mode), ("OUT twoOUT\n", Mode::Normal));
+        keys(&mut e, "0i");
+        e.key("C-V", None);
+        assert_eq!(e.buf().rope.line(1).to_string(), "OUTOUT twoOUT\n");
+        e.key("escape", None);
+
+        keys(&mut e, "ggve");
+        e.key("C-C", None);
+        assert_eq!((e.clipboard.get().as_deref(), e.vim.mode), (Some("one"), Mode::Visual), "the last char too");
+        e.key("escape", None);
+        keys(&mut e, "V");
+        e.key("C-C", None);
+        assert_eq!(e.clipboard.get().as_deref(), Some("one two\n"));
+        e.key("escape", None);
+
+        // A prompt takes the first line, at the caret.
+        e.clipboard.set("bcd\nmore".into());
+        keys(&mut e, ":ae");
+        e.key("left", None);
+        e.key("C-V", None);
+        assert_eq!(e.palette.as_ref().unwrap().input, "abcde");
+        e.key("escape", None);
+
+        // A buffer without text neither takes any nor empties the clipboard.
+        let mut e = ed("");
+        e.clipboard.set("bcd\nmore".into());
+        e.start_dashboard();
+        e.key("C-V", None);
+        e.key("C-C", None);
+        assert!(e.buf().rope.len_chars() == 0 && e.clipboard.get().as_deref() == Some("bcd\nmore"));
     }
 
     #[test]

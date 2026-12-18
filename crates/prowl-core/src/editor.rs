@@ -181,11 +181,7 @@ impl Registry {
             ("edit.redo", |e| e.undo(true)),
             ("edit.copy", |e| e.copy(false)),
             ("edit.cut", |e| e.copy(true)),
-            ("edit.paste", |e| {
-                if let Some(t) = e.clipboard.get() {
-                    e.insert(&t, None);
-                }
-            }),
+            ("edit.paste", Editor::paste_clipboard),
             ("buffer.save", Editor::save),
             ("buffer.count", Editor::count_text),
             ("buffer.next", |e| e.cycle_buffer(true)),
@@ -549,10 +545,38 @@ impl Editor {
         }
     }
 
+    /// `edit.paste`: the system clipboard where the typing goes: an open prompt (its first line),
+    /// else the buffer: at the cursor in Insert mode, after it in Normal (as `"+p`), over a selection.
+    fn paste_clipboard(&mut self) {
+        let Some(text) = self.clipboard.get().filter(|t| !t.is_empty()) else {
+            return self.message = "the clipboard has no text".into();
+        };
+        let line = text.lines().next().unwrap_or_default();
+        if let Some(p) = &mut self.palette {
+            if p.typed() {
+                p.type_text(line);
+                p.refresh();
+                self.picker_input_changed();
+            }
+        } else if self.files.is_some() {
+            self.files_search_edit(Some(line));
+        } else if self.buf().special() {
+            self.message = "no text to paste into here".into();
+        } else if self.vim.mode.is_typing() {
+            self.insert(&text, None);
+        } else {
+            self.vim.register = Some('+');
+            self.paste(false);
+        }
+    }
+
     /// With no selection, copies or cuts the whole line.
     fn copy(&mut self, cut: bool) {
+        if self.buf().special() {
+            return self.message = "no text to copy here".into();
+        }
         let rope = &self.buf().rope;
-        let mut r = self.view().sel.range();
+        let mut r = self.sel_range(self.focus);
         if r.is_empty() {
             let (line, _) = motion::line_col(rope, r.start);
             r = rope.line_to_char(line)..rope.line_to_char((line + 1).min(rope.len_lines()));
