@@ -841,9 +841,12 @@ impl TextRenderer {
                     let width = self.shaper.get(&text).width;
                     let shaped = &self.shaper.lines[text.as_str()];
                     let y = oy + row as f32 * lh;
+                    let breakpoint = breakpoints.iter().find(|bp| bp.line == l);
                     let color = if stopped == Some(l) {
                         self.instances.push(solid([r.x, y, gw + pad, lh], theme.debug_line));
-                        self.instances.push(solid([r.x, y, 2.0 * thin, lh], theme.debug_accent));
+                        if breakpoint.is_none() {
+                            self.instances.push(solid([r.x, y, 2.0 * thin, lh], theme.debug_accent)); // else under its mark
+                        }
                         theme.debug_accent
                     } else if current {
                         theme.gutter_number_current
@@ -863,13 +866,20 @@ impl TextRenderer {
                     }
                     // A breakpoint: its mark in the padding before the number.
                     // shortcut: with line numbers off there is no gutter and no breakpoint or git mark; give them a column of their own if that setting gets used.
-                    if let Some(bp) = breakpoints.iter().find(|bp| bp.line == l).filter(|_| a == 0) {
+                    if let Some(bp) = breakpoint.filter(|_| a == 0) {
                         let mark = theme.breakpoint.as_str();
-                        let width = self.shaper.get(mark).width;
-                        let shaped = &self.shaper.lines[mark];
+                        self.shaper.get(mark);
+                        // Smaller than the text, so it clears both the pane's edge and the digits.
+                        let small: Vec<_> = self.shaper.lines[mark].glyphs.iter().map(|g| LayoutGlyph { font_size: g.font_size * 0.7, ..g.clone() }).collect();
                         let color = if bp.condition.is_some() { theme.debug_condition } else { theme.debug_breakpoint };
                         let mut atlas = Atlas { swash: &mut self.swash, fonts: &mut self.shaper.fonts, queue, texture: &self.atlas, shelf: &mut self.shelf, full: &mut self.atlas_full, glyphs: &mut self.glyphs };
-                        atlas.push(&shaped.glyphs, (r.x + ((pad - width) / 2.0).max(0.0), y + self.baseline), &mut self.instances, |_| color);
+                        let first = self.instances.len();
+                        atlas.push(&small, (r.x, y + self.baseline), &mut self.instances, |_| color);
+                        // Its ink in the middle of the padding and of the line.
+                        for i in &mut self.instances[first..] {
+                            i.rect[0] = (r.x + (pad - i.rect[2]) / 2.0).round();
+                            i.rect[1] = (y + (lh - i.rect[3]) / 2.0).round();
+                        }
                     }
                 }
             }

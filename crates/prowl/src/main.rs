@@ -1262,6 +1262,9 @@ impl ApplicationHandler<Wake> for App {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
                 }
+                if !self.position.is_empty() {
+                    self.position.push_str("   ");
+                }
                 if let Some(project) = st.editor.project_name() {
                     self.position.insert_str(0, "   ");
                     self.position.insert_str(0, &project);
@@ -1270,7 +1273,7 @@ impl ApplicationHandler<Wake> for App {
                     self.position.insert_str(0, "   ");
                     self.position.insert_str(0, text);
                 }
-                let _ = write!(self.position, "   {}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
+                let _ = write!(self.position, "{}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
                 let hints = st.editor.buf().dashboard.as_ref().filter(|_| st.editor.files.is_none() && st.editor.palette.is_none()).map(|d| d.hints.clone()).unwrap_or_default();
                 let held = self.bar_over || self.bar_drag.is_some();

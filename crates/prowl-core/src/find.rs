@@ -295,7 +295,7 @@ impl Editor {
             let move_ = (&["palette.next", "palette.prev"][..], "move");
             let close = (&["palette.close"][..], "close");
             let h = match p.kind {
-                Kind::Diagnostics => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), (&["picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"], "filter"), (&["picker.quick_fix"], "quick fix"), (&["picker.scope"], "buffer / project"), close]),
+                Kind::Diagnostics => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), (&["picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"], "filter"), (&["picker.quick_fix"], "quick fix"), (&["picker.scope"], "scope"), close]),
                 Kind::Locations(_) => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), close]),
                 _ => hints(self, &["palette"], &[move_, (&["palette.accept"], "open"), close]),
             };

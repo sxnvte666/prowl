@@ -780,7 +780,7 @@ impl Editor {
         let len = self.buffers[buf].rope.len_chars();
         let s = self.buffers[buf].last_sel;
         self.set_sel(Sel { anchor: s.anchor.min(len), head: s.head.min(len) });
-        self.message = self.buffers[buf].name();
+        self.message.clear(); // its name is in the status line
         if let Some(g) = self.buffers[buf].git.as_deref_mut() {
             g.refresh(); // changes made since it was last shown
         }

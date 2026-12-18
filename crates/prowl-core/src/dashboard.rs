@@ -80,7 +80,7 @@ impl Editor {
             (&["find.files"], "find file"),
             (&["help.keymap"], "keys"),
         ];
-        let hints = hints.iter().filter_map(|(cs, what)| Some(format!("{} {what}", cs.iter().map(|c| key(c)).collect::<Option<Vec<_>>>()?.join(if *what == "jump" { "-" } else { " / " })))).collect::<Vec<_>>().join("     ");
+        let hints = hints.iter().filter_map(|(cs, what)| Some(format!("{} {what}", cs.iter().map(|c| key(c)).collect::<Option<Vec<_>>>()?.join(if *what == "jump" { "-" } else { " / " })))).collect::<Vec<_>>().join("   ");
         let d = self.buffers[bi].dashboard.as_deref_mut().expect("checked");
         (d.recent, d.keys, d.hints, d.selected, d.glide) = (recent, keys, hints, 0, Smooth::default());
     }

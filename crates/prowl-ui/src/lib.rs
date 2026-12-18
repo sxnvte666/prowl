@@ -407,6 +407,9 @@ impl StatusBar {
                 right = p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, s.pending, font.clone(), color(theme.statusline_accent)).left();
             }
             // The message takes what is left between the name and the right side, cut with "…".
+            if s.message.is_empty() {
+                x += theme.padding; // the keys are further apart than the name is from the mode
+            }
             let room = right - theme.padding - x;
             let (text, c) = if s.message.is_empty() { (s.hints, theme.statusline_text) } else { (s.message, theme.statusline_accent) };
             if room > 0.0 && !text.is_empty() {
@@ -578,7 +581,7 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
         let item = &c.items[*i];
         let top = r.top() + rh * row as f32;
         if first + row == c.menu.selected {
-            p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), top), Vec2::new(w, rh)), theme.radius, color(theme.popup_selected));
+            p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), top), Vec2::new(w, rh)).shrink(theme.border_width), theme.radius, color(theme.popup_selected));
         }
         // Matched positions index the filter text; they mark the label only when it is the same.
         let marks = c.menu.item(*i) == item.label;
@@ -633,14 +636,18 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
     }
     blocks.push(Some(p.layout_no_wrap(h.server.to_string(), font.clone(), color(theme.popup_muted))));
     let rule_h = pad + theme.border_width;
-    let height = 2.0 * pad + blocks.iter().map(|b| b.as_ref().map_or(rule_h, |g| g.size().y)).sum::<f32>();
+    let height = 2.5 * pad + blocks.iter().map(|b| b.as_ref().map_or(rule_h, |g| g.size().y)).sum::<f32>();
     let space = (room.bottom() - line.bottom()).max(line.top() - room.top()) - pad;
     let r = place(room, line, Vec2::new(w, height.min(space)), pad / 2.0);
     frame(p, r, theme);
     *scroll = scroll.clamp(0.0, (height - r.height()).max(0.0));
     let p = p.with_clip_rect(r.shrink(theme.border_width));
     let mut y = r.top() + pad - *scroll;
-    for b in blocks {
+    let last = blocks.len() - 1;
+    for (i, b) in blocks.into_iter().enumerate() {
+        if i == last {
+            y += pad / 2.0; // the server's name stands off the text
+        }
         match b {
             Some(g) => {
                 let gh = g.size().y;
@@ -667,7 +674,8 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let rh = theme.row_height;
     let w = theme.popup_width.min(screen.width() - 2.0 * theme.padding);
     let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding);
-    let moving = g.to(rh * (1 + rows) as f32, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme);
+    let foot = if rows > 0 { theme.padding / 4.0 } else { 0.0 }; // keeps the last row off the rounded corners
+    let moving = g.to(rh * (1 + rows) as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme);
     let frame = Rect::from_min_size(top, Vec2::new(w, g.height.value));
     p.rect_filled(frame, theme.radius, color(theme.popup_bg));
     p.rect_stroke(frame, theme.radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
@@ -691,7 +699,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         p.rect_filled(Rect::from_min_size(Pos2::new(caret_x(p, input.left(), pal, font), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
     }
 
-    let list = Rect::from_min_max(Pos2::new(top.x, top.y + rh), frame.max);
+    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + rh), frame.max - Vec2::new(theme.border_width, foot));
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
     *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), ..Hits::default() };
@@ -744,14 +752,21 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     moving
 }
 
+/// An icon, its ink centered in a square cell as wide as the line is high (icon fonts differ in how
+/// wide their glyphs are and where they sit in them), from `left` around `y`; returns the cell's right.
+fn icon_cell(p: &egui::Painter, left: f32, y: f32, glyph: &str, font: &FontId, c: Rgb) -> f32 {
+    let g = p.layout_no_wrap(glyph.into(), font.clone(), color(c));
+    let side = g.size().x.max(g.size().y);
+    p.galley(Pos2::new(left + side / 2.0, y) - g.mesh_bounds.center().to_vec2(), g, Color32::PLACEHOLDER);
+    left + side
+}
+
 /// A file's Nerd Font icon at `at` (left, vertical centre) in its `icon.*` color; returns where
 /// the name goes.
 fn draw_icon(p: &egui::Painter, at: Pos2, name: &str, dir: bool, theme: &Theme, font: &FontId) -> f32 {
     let (glyph, kind) = prowl_core::fm::icon(name, dir);
     let c = theme.icons.get(kind).copied().unwrap_or(theme.popup_text);
-    // A square cell, as wide as the line is high: icon fonts differ in how wide their glyphs are.
-    let r = p.text(at, Align2::LEFT_CENTER, glyph, font.clone(), color(c));
-    at.x + r.width().max(r.height()) + theme.padding / 3.0
+    icon_cell(p, at.x, at.y, glyph, font, c) + theme.padding / 3.0
 }
 
 /// A line of code in syntax colors (`hl`: the highlighted lines and which one this is), the rest
@@ -762,7 +777,7 @@ fn code_line(text: &str, hl: Option<(&prowl_core::syntax::Highlighted, usize)>, 
     match runs {
         Some((h, runs)) if !runs.is_empty() => {
             for &(s, e, cap) in runs {
-                let c = cap.and_then(|i| theme.syntax_color(h.lang.highlights.capture_names()[i as usize])).unwrap_or(base);
+                let c = cap.and_then(|i| theme.syntax_color(h.lang.highlights.capture_names()[i as usize])).unwrap_or(theme.popup_text);
                 job.append(&untab(text.get(s..e).unwrap_or_default()), 0.0, TextFormat::simple(mono.clone(), color(c)));
             }
         }
@@ -789,7 +804,7 @@ fn draw_menu(p: &egui::Painter, room: Rect, at: Pos2, theme: &Theme, font: &Font
     let moving = g.to(size.y, 0, m.selected, dt, theme);
     let top = r.top() + pad / 4.0;
     *hits = Hits { card: Some(r), rows: Some((r, rh, top)), ..Hits::default() };
-    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let p = p.with_clip_rect(r.shrink(theme.border_width).intersect(p.clip_rect()));
     p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), top + rh * g.sel.value), Vec2::new(r.width(), rh)), 0.0, color(theme.popup_selected));
     for (i, (label, _, keys)) in m.items.iter().enumerate() {
         let cy = top + rh * (i as f32 + 0.5);
@@ -924,8 +939,12 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
         }
         let mut right = row_r.right() - pad;
         if let Some(l) = loc {
+            let cw = p.layout_no_wrap("0".into(), mono.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
+            let fit = (w * 0.4 / cw) as usize;
             for s in [&l.pos, &l.file] {
                 if !s.is_empty() {
+                    let over = (s.chars().count() + 1).saturating_sub(fit);
+                    let s = if over > 1 { format!("…{}", s.chars().skip(over).collect::<String>()) } else { s.clone() };
                     right = p.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, s, mono.clone(), color(theme.popup_muted)).left() - pad;
                 }
             }
@@ -967,23 +986,24 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
 }
 
 /// Key hints across `xs` centred on `y`, the last one (close) at the right; those that do not fit
-/// before it are cut off.
+/// before it are left out.
 fn hints_row(p: &egui::Painter, xs: egui::Rangef, y: f32, hints: &[prowl_core::keymap::Hint], theme: &Theme, font: &FontId, buttons: &mut Vec<(Rect, &'static str)>) {
     let pad = theme.padding;
     let Some(((esc_keys, esc_label, esc_cmd), hints)) = hints.split_last() else { return };
     let ys = y - theme.row_height / 2.0..=y + theme.row_height / 2.0;
     let mono = FontId::monospace(theme.ui_font_size);
-    let esc = p.layout_no_wrap(esc_label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + p.layout_no_wrap(esc_keys.clone(), mono, Color32::PLACEHOLDER).size().x + pad / 2.0 + pad / 3.0;
+    let esc = p.layout_no_wrap(esc_label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + p.layout_no_wrap(esc_keys.clone(), mono.clone(), Color32::PLACEHOLDER).size().x + pad / 2.0 + pad / 3.0;
     let esc_x = xs.max - pad - esc;
     let end = hint(p, esc_x, y, esc_keys, esc_label, theme, font);
     buttons.push((Rect::from_x_y_ranges(esc_x..=end, ys.clone()), esc_cmd));
-    let p = p.with_clip_rect(Rect::from_x_y_ranges(xs.min..=esc_x - pad, p.clip_rect().y_range()));
     let mut hx = xs.min + pad;
     for (keys, label, cmd) in hints {
-        let end = hint(&p, hx, y, keys, label, theme, font);
-        if end <= esc_x - pad {
-            buttons.push((Rect::from_x_y_ranges(hx..=end, ys.clone()), cmd));
+        let width = p.layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + p.layout_no_wrap(keys.clone(), mono.clone(), Color32::PLACEHOLDER).size().x + pad / 2.0 + pad / 3.0;
+        if hx + width > esc_x - pad {
+            break;
         }
+        let end = hint(p, hx, y, keys, label, theme, font);
+        buttons.push((Rect::from_x_y_ranges(hx..=end, ys.clone()), cmd));
         hx = end + pad;
     }
 }
@@ -995,7 +1015,8 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     hits.buttons.clear();
     let (pad, rh, bw) = (theme.padding, theme.row_height, theme.border_width);
     let mono = FontId::monospace(theme.ui_font_size);
-    let r = room.shrink(2.0 * pad);
+    let mut r = room.shrink(2.0 * pad);
+    r.min.y = room.top() + theme.tabbar_height + pad; // under the tabs, not across them
     frame(p, r, theme);
     let p = &p.with_clip_rect(r.shrink(bw).intersect(p.clip_rect()));
     let rule_h = |y: f32| p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), bw)), 0.0, color(theme.popup_border));
@@ -1193,8 +1214,7 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
                 (hovered, *closing) = (true, list[i]);
             }
             let a = if *closing == list[i] { glide[3].value } else { 0.0 };
-            let icon_pos = Pos2::new(close.left(), tab.center().y - icon.size().y / 2.0);
-            // Where the icon's ink is: the × is centered on it (fonts differ in where glyphs sit in the line).
+            let icon_pos = close.center() - icon.mesh_bounds.center().to_vec2(); // as `icon_cell` does
             let ink = icon.mesh_bounds.translate(icon_pos.to_vec2());
             p.add(egui::epaint::TextShape::new(icon_pos, icon, Color32::PLACEHOLDER).with_opacity_factor(1.0 - a));
             if a > 0.0 {
@@ -1698,6 +1718,26 @@ fn key_cap(p: &egui::Painter, x: f32, y: f32, key: &str, theme: &Theme, [bg, fg]
     r.width()
 }
 
+/// Key caps with what they do, from `x`, `gap` apart; one that would not end before `right` is
+/// left out with the rest. Returns where the last one ended.
+#[allow(clippy::too_many_arguments)]
+fn key_hints(p: &egui::Painter, mut x: f32, right: f32, y: f32, hints: &[(&str, &str)], gap: f32, theme: &Theme, [bg, fg]: [Rgb; 2]) -> f32 {
+    let mut end = x;
+    for (key, what) in hints {
+        let label = p.layout_no_wrap(what.to_string(), FontId::proportional((theme.ui_font_size * 0.85).round()), color(fg));
+        let cap = p.layout_no_wrap(key.to_string(), FontId::monospace(theme.ui_font_size * 0.85), Color32::PLACEHOLDER).size().x + theme.padding;
+        let lx = x + cap + theme.padding / 3.0;
+        if lx + label.size().x > right {
+            break;
+        }
+        key_cap(p, x, y, key, theme, [bg, fg]);
+        end = lx + label.size().x;
+        p.galley(Pos2::new(lx, y - label.size().y / 2.0), label, Color32::PLACEHOLDER);
+        x = end + gap;
+    }
+    end
+}
+
 /// A build buffer (design artboard "Build"): the build system and the five steps with their
 /// keys, a note when the build file changed since configuring, targets, options and tests on the
 /// left, and the step's output on the right under its status and progress, problems marked and
@@ -1740,11 +1780,14 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     let keys = ["c", "b", "t", "r", "x", "e"];
     let icons = ["\u{f013}", "\u{f0ad}", "\u{f0c3}", "\u{f04b}", "\u{f1f8}", "\u{f044}"];
     let names = Step::ALL.map(Step::name);
+    let side = p.layout_no_wrap(icons[0].into(), font.clone(), Color32::PLACEHOLDER).size().y;
+    let key_w = |k: &str| p.layout_no_wrap(k.into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
+    // Without the icons when the pane is too narrow for them.
+    let need: f32 = (0..keys.len()).map(|i| p.layout_no_wrap(names.get(i).copied().unwrap_or("Config").into(), font.clone(), Color32::PLACEHOLDER).size().x + key_w(keys[i]) + side + 3.0 * pad).sum();
+    let iw = if x + need - pad / 2.0 <= inner.right() { side + pad / 3.0 } else { 0.0 };
     for i in 0..keys.len() {
         let label = p.layout_no_wrap(names.get(i).copied().unwrap_or("Config").into(), font.clone(), color(theme.build_text));
-        let icon = p.layout_no_wrap(icons[i].into(), font.clone(), color(theme.build_accent));
-        let kw = p.layout_no_wrap(keys[i].into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
-        let w = icon.size().x + label.size().x + kw + 2.5 * pad;
+        let w = iw + label.size().x + key_w(keys[i]) + 2.0 * pad;
         let r = Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(w, bh));
         let on = b.step.is_some_and(|s| s as usize == i);
         links.push((r, buf, BUTTON + i));
@@ -1754,13 +1797,14 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
             p.rect_filled(Rect::from_min_max(Pos2::new(r.left() + rad, r.bottom() - 2.0), Pos2::new(r.right() - rad, r.bottom())), 0.0, color(theme.build_accent));
         }
         let mut cx = r.left() + pad * 0.75;
-        let iw = icon.size().x;
-        p.galley(Pos2::new(cx, mid - icon.size().y / 2.0), icon, Color32::PLACEHOLDER);
-        cx += iw + pad / 2.0;
+        if iw > 0.0 {
+            icon_cell(&p, cx, mid, icons[i], &font, theme.build_accent);
+        }
+        cx += iw;
         let lw = label.size().x;
         p.galley(Pos2::new(cx, mid - label.size().y / 2.0), label, Color32::PLACEHOLDER);
         cx += lw + pad / 2.0;
-        key_cap(&p, cx, mid, keys[i], theme, [theme.build_key_bg, theme.build_muted]);
+        key_cap(&p, cx, mid, keys[i], theme, [if on { theme.build_panel } else { theme.build_key_bg }, theme.build_muted]);
         x = r.right() + pad / 2.0;
     }
     // Chips on the right: the build directory, compiler, standard and build type.
@@ -1833,8 +1877,8 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
             _ => theme.build_kinds[1],
         };
         pc.rect_filled(Rect::from_center_size(Pos2::new(r.left() + pad + 4.0, cy), Vec2::splat(8.0)), theme.radius / 3.0, color(k));
-        pc.text(Pos2::new(r.left() + pad + 16.0, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.build_text));
-        pc.text(Pos2::new(r.right() - pad, cy), Align2::RIGHT_CENTER, kind, small.clone(), color(theme.build_muted));
+        let end = pc.text(Pos2::new(r.right() - pad, cy), Align2::RIGHT_CENTER, kind, small.clone(), color(theme.build_muted)).left();
+        cut_at(&pc, r.left() + pad + 16.0, end - pad, cy, name, &mono, theme.build_text);
     }
     if b.targets.is_empty() {
         none(&pc, &r, if configured { "none" } else { "not configured: press c" });
@@ -1843,9 +1887,9 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
     for (i, (name, value)) in b.options.iter().enumerate() {
         let cy = row_y(&r, i);
-        pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, name, font.clone(), color(theme.build_muted));
         let g = pc.layout_no_wrap(value.clone(), FontId::monospace(fs * 0.9), color(theme.build_text));
         let vr = Rect::from_min_size(Pos2::new(r.right() - pad - g.size().x - pad, cy - g.size().y / 2.0 - 2.0), g.size() + Vec2::new(pad, 4.0));
+        cut_at(&pc, r.left() + pad, vr.left() - pad / 2.0, cy, name, &font, theme.build_muted);
         pc.rect_filled(vr, rad / 2.0, color(theme.build_key_bg));
         pc.galley(vr.min + Vec2::new(pad / 2.0, 2.0), g, Color32::PLACEHOLDER);
     }
@@ -1859,10 +1903,10 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
         let c = match pass {
             Some(true) => theme.build_ok,
             Some(false) => theme.build_error,
-            None => theme.build_border,
+            None => theme.build_muted,
         };
         pc.circle_filled(Pos2::new(r.left() + pad + 4.0, cy), 4.0, color(c));
-        pc.text(Pos2::new(r.left() + pad + 16.0, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.build_text));
+        cut_at(&pc, r.left() + pad + 16.0, r.right() - pad, cy, name, &mono, theme.build_text);
     }
     if b.tests.is_empty() {
         none(&pc, &r, "none");
@@ -1871,7 +1915,6 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     // Right: the step's status, progress and output.
     let out_r = Rect::from_min_max(Pos2::new(inner.left() + lw + pad, y), inner.max);
     p.rect_filled(out_r, rad, color(theme.build_panel));
-    let head_h = (fs * 3.2).round();
     let (status, sc) = {
         let o = b.output.lock().expect("build output");
         match (b.step, o.done) {
@@ -1897,7 +1940,7 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     }
     p.text(Pos2::new(out_r.right() - 1.5 * pad, ty), Align2::RIGHT_TOP, right, font.clone(), color(theme.build_muted));
     // The bar: ninja's progress, full when done, in the status color.
-    let bar = Rect::from_min_size(Pos2::new(out_r.left() + 1.5 * pad, ty + fs * 1.6), Vec2::new(out_r.width() - 3.0 * pad, 6.0));
+    let bar = Rect::from_min_size(Pos2::new(out_r.left() + 1.5 * pad, ty + (fs * 1.8).round()), Vec2::new(out_r.width() - 3.0 * pad, 6.0));
     p.rect_filled(bar, theme.radius / 2.0, color(theme.build_key_bg));
     let frac = match (done, b.progress) {
         (Some(_), _) if b.step.is_some() => 1.0,
@@ -1907,17 +1950,17 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     if frac > 0.0 {
         p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), theme.radius / 2.0, color(sc));
     }
-    let sep = out_r.top() + head_h;
+    let sep = bar.bottom() + pad;
     p.rect_filled(Rect::from_min_size(Pos2::new(out_r.left(), sep), Vec2::new(out_r.width(), theme.border_width)), 0.0, color(theme.build_border));
     let foot_h = (fs * 2.4).round();
     let foot = out_r.bottom() - foot_h;
     p.rect_filled(Rect::from_min_size(Pos2::new(out_r.left(), foot), Vec2::new(out_r.width(), theme.border_width)), 0.0, color(theme.build_border));
-    let mut hx = out_r.left() + 1.5 * pad;
-    for (k, what) in [("n", "next problem"), ("p", "previous"), ("Enter", "jump to source"), ("C-c", "stop")] {
-        hx += key_cap(&p, hx, foot + foot_h / 2.0, k, theme, [theme.build_key_bg, theme.build_muted]) + pad / 3.0;
-        hx = p.text(Pos2::new(hx, foot + foot_h / 2.0), Align2::LEFT_CENTER, what, small.clone(), color(theme.build_muted)).right() + 1.5 * pad;
+    let (fy, fr) = (foot + foot_h / 2.0, out_r.right() - 1.5 * pad);
+    let end = key_hints(&p, out_r.left() + 1.5 * pad, fr, fy, &[("n", "next problem"), ("p", "previous"), ("Enter", "jump to source"), ("C-c", "stop")], 1.5 * pad, theme, [theme.build_key_bg, theme.build_muted]);
+    let note = p.layout_no_wrap("click a path to open it".into(), small.clone(), color(theme.build_muted));
+    if fr - note.size().x > end + 1.5 * pad {
+        p.galley(Pos2::new(fr - note.size().x, fy - note.size().y / 2.0), note, Color32::PLACEHOLDER);
     }
-    p.text(Pos2::new(out_r.right() - 1.5 * pad, foot + foot_h / 2.0), Align2::RIGHT_CENTER, "click a path to open it", small.clone(), color(theme.build_muted));
 
     // The output, scrolled; problems on a tinted strip with a bar (the current one's in the accent).
     let view = Rect::from_min_max(Pos2::new(out_r.left(), sep + pad / 2.0), Pos2::new(out_r.right(), foot - pad / 2.0));
@@ -1927,7 +1970,7 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     // Long lines wrap at a character count: the output font is monospace.
     // shortcut: a tab or a wide character counts as one column, so such a line may wrap a row later than counted; measure rows by layout if compiler output shows it.
     let cw = p.layout_no_wrap("0".into(), mono.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
-    let cols = (((view.right() - pad - tx) / cw).floor() as usize).max(8);
+    let cols = (((view.right() - 1.5 * pad - tx) / cw).floor() as usize).max(8);
     if cols != b.cols || b.rows.len() > o.lines.len() {
         (b.cols, b.rows) = (cols, Vec::new());
     }
@@ -2121,9 +2164,9 @@ fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &
         let r = Rect::from_min_size(Pos2::new(cx + (i % 2) as f32 * (cw + pad), cards + (i / 2) as f32 * (card_h + pad)), Vec2::new(cw, card_h));
         lit(&p, r, CARD + i, theme.dash_border);
         let m = r.center().y;
-        p.text(Pos2::new(r.left() + 2.2 * pad, m), Align2::CENTER_CENTER, icon, FontId::proportional((fs * 1.5).round()), accent);
+        icon_cell(&p, r.left() + 1.2 * pad, m, icon, &FontId::proportional((fs * 1.5).round()), theme.dash_accent);
         let end = cap(r.right() - 1.3 * pad, m, key(i));
-        let lx = r.left() + 3.8 * pad;
+        let lx = r.left() + 4.0 * pad;
         let g = p.layout_job(clipped(label, &font, theme.dash_text, (end - pad / 2.0 - lx).max(1.0)));
         p.galley(Pos2::new(lx, m - g.size().y / 2.0), g, text);
     }
@@ -2198,9 +2241,9 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     // Status: the branch and how it stands to its upstream.
     let r = panel(inner.top(), height(1), "Status", false);
     let b = p.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, &g.branch, font.clone(), color(theme.git_accent));
-    let b = p.text(Pos2::new(b.right() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, &g.upstream, font.clone(), color(theme.git_muted));
+    let end = cut_at(&p, b.right() + pad, r.right() - pad, row_y(&r, 0), &g.upstream, &font, theme.git_muted);
     if let Some((what, _)) = &g.job {
-        p.text(Pos2::new(b.right() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, format!("{what}…"), font.clone(), color(theme.git_accent));
+        cut_at(&p, end + pad, r.right() - pad, row_y(&r, 0), &format!("{what}…"), &font, theme.git_accent);
     }
 
     // Files, at most half of what is left, scrolled to keep the selected one in view.
@@ -2213,7 +2256,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
         let row = Rect::from_center_size(Pos2::new(r.center().x, cy), Vec2::new(r.width(), rh));
         if i == g.sel[panel] {
             // Panels without the focus keep their selection, fainter.
-            pc.rect_filled(row, 0.0, color(theme.git_selected).gamma_multiply(if panel == g.panel { 1.0 } else { 0.45 }));
+            pc.rect_filled(row.shrink2(Vec2::new(theme.border_width, 0.0)), 0.0, color(theme.git_selected).gamma_multiply(if panel == g.panel { 1.0 } else { 0.45 }));
         }
         links.push((row, buf, panel << 20 | i));
         cy
@@ -2231,7 +2274,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
         let x = r.left() + pad;
         let a = pc.text(Pos2::new(x, cy), Align2::LEFT_CENTER, f.x, mono.clone(), color(code(f.x, true)));
         pc.text(Pos2::new(a.right(), cy), Align2::LEFT_CENTER, f.y, mono.clone(), color(code(f.y, false)));
-        pc.text(Pos2::new(x + 3.0 * a.width(), cy), Align2::LEFT_CENTER, &f.path, font.clone(), color(theme.git_text));
+        cut_at(&pc, x + 3.0 * a.width(), r.right() - pad, cy, &f.path, &font, theme.git_text);
     }
     if g.files.is_empty() {
         pc.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, "nothing to commit, working tree clean", small.clone(), color(theme.git_muted));
@@ -2247,7 +2290,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
         if *on {
             pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, "*", mono.clone(), color(theme.git_accent));
         }
-        pc.text(Pos2::new(r.left() + pad + 2.0 * fs, cy), Align2::LEFT_CENTER, name, font.clone(), color(theme.git_text));
+        cut_at(&pc, r.left() + pad + 2.0 * fs, r.right() - pad, cy, name, &font, theme.git_text);
     }
     let ns = g.stashes.len().min(3);
     let r = panel(r.bottom() + pad, height(ns), "Stash", g.panel == STASHES);
@@ -2256,7 +2299,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     for (i, (name, subject)) in g.stashes.iter().enumerate().skip(first).take(ns) {
         let cy = row(&pc, &r, &mut st.links, STASHES, i, first);
         let h = pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, name, mono.clone(), color(theme.git_hash));
-        pc.text(Pos2::new(h.right() + pad, cy), Align2::LEFT_CENTER, subject, font.clone(), color(theme.git_text));
+        cut_at(&pc, h.right() + pad, r.right() - pad, cy, subject, &font, theme.git_text);
     }
     if g.stashes.is_empty() {
         pc.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, "no stashes", small.clone(), color(theme.git_muted));
@@ -2269,7 +2312,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     for (i, (hash, subject)) in g.commits.iter().enumerate().skip(first).take(fit) {
         let cy = row(&pc, &r, &mut st.links, COMMITS, i, first);
         let h = pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, hash, mono.clone(), color(theme.git_hash));
-        pc.text(Pos2::new(h.right() + pad, cy), Align2::LEFT_CENTER, subject, font.clone(), color(theme.git_text));
+        cut_at(&pc, h.right() + pad, r.right() - pad, cy, subject, &font, theme.git_text);
     }
 
     // The diff: the file and which side, then its lines, scrolled.
@@ -2285,18 +2328,15 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
             Some((a, c)) => format!("{}, hunk {} of {hunks}, {} lines picked (j k, Esc ends)", g.side, g.hunk + 1, a.abs_diff(c) + 1),
             None => format!("{}, hunk {} of {hunks}", g.side, g.hunk + 1),
         };
-        p.text(Pos2::new(t.right() + pad, ty), Align2::LEFT_CENTER, side, font.clone(), color(theme.git_muted));
+        cut_at(&p, t.right() + pad, dr.right() - 1.5 * pad, ty, &side, &font, theme.git_muted);
     }
     let sep = dr.top() + head_h;
     p.rect_filled(Rect::from_min_size(Pos2::new(dr.left(), sep), Vec2::new(dr.width(), theme.border_width)), 0.0, color(theme.git_border));
     let foot_h = (fs * 2.4).round();
     let foot = dr.bottom() - foot_h;
     p.rect_filled(Rect::from_min_size(Pos2::new(dr.left(), foot), Vec2::new(dr.width(), theme.border_width)), 0.0, color(theme.git_border));
-    let mut hx = dr.left() + 1.5 * pad;
-    for (k, what) in [("s", "stage"), ("d", "hunk…"), ("c", "commit…"), ("b", "branch…"), ("z", "stash…"), ("R", "rebase…"), ("P", "push…"), ("F", "pull…"), ("o", "on remote")] {
-        hx += key_cap(&p, hx, foot + foot_h / 2.0, k, theme, [theme.git_key_bg, theme.git_muted]) + pad / 3.0;
-        hx = p.text(Pos2::new(hx, foot + foot_h / 2.0), Align2::LEFT_CENTER, what, small.clone(), color(theme.git_muted)).right() + 1.5 * pad;
-    }
+    let keys = [("s", "stage"), ("d", "hunk…"), ("c", "commit…"), ("b", "branch…"), ("z", "stash…"), ("R", "rebase…"), ("P", "push…"), ("F", "pull…"), ("o", "on remote")];
+    key_hints(&p, dr.left() + 1.5 * pad, dr.right() - 1.5 * pad, foot + foot_h / 2.0, &keys, 1.5 * pad, theme, [theme.git_key_bg, theme.git_muted]);
     let view = Rect::from_min_max(Pos2::new(dr.left(), sep + pad / 2.0), Pos2::new(dr.right(), foot - pad / 2.0));
     let lh = (fs * 1.6).round();
     g.height = g.diff.len() as f32 * lh + pad;
@@ -2360,7 +2400,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
         let col = items.iter().map(|(_, what)| p.layout_no_wrap(what.clone(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max) + 2.0 * fs + 2.0 * pad;
         let w = (2.0 * col + 3.0 * pad).min(inner.width() - 2.0 * pad);
         let h = 2.0 * pad + rh * (rows as f32 + 0.9);
-        let r = Rect::from_min_size(Pos2::new(inner.center().x - w / 2.0, inner.bottom() - h - 2.0 * pad + (1.0 - k) * pad), Vec2::new(w, h));
+        let r = Rect::from_min_size(Pos2::new(inner.center().x - w / 2.0, foot - h - pad + (1.0 - k) * pad), Vec2::new(w, h));
         let mut pm = p.clone();
         pm.multiply_opacity(k);
         pm.rect_filled(r, rad * 1.5, color(theme.git_popup));
@@ -2389,6 +2429,14 @@ fn fade_in(p: &egui::Painter, area: Rect, theme: &Theme, fade: &mut Smooth, dt: 
 /// `text` cut with "…" to `width`.
 fn cut(p: &egui::Painter, text: &str, font: &FontId, c: Rgb, width: f32) -> std::sync::Arc<egui::Galley> {
     p.layout_job(clipped(text, font, c, width))
+}
+
+/// `text` on one line from `x`, centered on `y`, cut with "…" before `right`; returns where it ended.
+fn cut_at(p: &egui::Painter, x: f32, right: f32, y: f32, text: &str, font: &FontId, c: Rgb) -> f32 {
+    let g = cut(p, text, font, c, (right - x).max(0.0));
+    let end = x + g.size().x;
+    p.galley(Pos2::new(x, y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+    end
 }
 
 /// The debugger's side pane (design artboard "Debugger"): the session's state and buttons, then
@@ -2473,7 +2521,7 @@ fn draw_debug(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &prow
             let cy = r.top() + head + rh * (i - first) as f32 + rh / 2.0;
             let rr = Rect::from_center_size(Pos2::new(r.center().x, cy), Vec2::new(r.width(), rh));
             if i == d.sel[panel] {
-                pc.rect_filled(rr, 0.0, color(theme.debug_selected).gamma_multiply(if on { 1.0 } else { 0.45 }));
+                pc.rect_filled(rr.shrink2(Vec2::new(theme.border_width, 0.0)), 0.0, color(theme.debug_selected).gamma_multiply(if on { 1.0 } else { 0.45 }));
             }
             links.push((rr, buf, panel << 20 | i));
             cy
@@ -2549,11 +2597,7 @@ fn draw_debug(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &prow
 
     // The keys of this pane.
     let fy = inner.bottom() - foot / 2.0;
-    let mut hx = inner.left();
-    for (k, what) in [("Tab", "panel"), ("Enter", "open"), ("x", "remove"), ("a", "watch"), ("e", "eval")] {
-        hx += key_cap(&p, hx, fy, k, theme, [theme.debug_key_bg, theme.debug_muted]) + pad / 3.0;
-        hx = p.text(Pos2::new(hx, fy), Align2::LEFT_CENTER, what, small.clone(), color(theme.debug_muted)).right() + pad;
-    }
+    key_hints(&p, inner.left(), inner.right(), fy, &[("Tab", "panel"), ("Enter", "open"), ("x", "remove"), ("a", "watch"), ("e", "eval")], pad, theme, [theme.debug_key_bg, theme.debug_muted]);
     moving
 }
 
@@ -2570,11 +2614,8 @@ fn draw_debug_console(p: &egui::Painter, area: Rect, theme: &Theme, d: &prowl_co
     let head_h = (fs * 2.6).round();
     let ty = inner.top() + head_h / 2.0;
     let t = p.text(Pos2::new(inner.left() + pad, ty), Align2::LEFT_CENTER, "DEBUG CONSOLE", small.clone(), color(theme.debug_muted));
-    let mut hx = t.right() + 1.5 * pad;
-    for (k, what) in [("e", "evaluate (the adapter's console: p expr)"), ("j k", "scroll"), ("G", "follow")] {
-        hx += key_cap(&p, hx, ty, k, theme, [theme.debug_key_bg, theme.debug_muted]) + pad / 3.0;
-        hx = p.text(Pos2::new(hx, ty), Align2::LEFT_CENTER, what, small.clone(), color(theme.debug_muted)).right() + pad;
-    }
+    let keys = [("e", "evaluate (the adapter's console: p expr)"), ("j k", "scroll"), ("G", "follow")];
+    let hx = key_hints(&p, t.right() + 1.5 * pad, inner.right() - pad, ty, &keys, pad, theme, [theme.debug_key_bg, theme.debug_muted]) + pad;
     if let Some(f) = d.session.as_ref().and_then(|s| s.frames.get(d.frame)) {
         let g = cut(&p, &format!("frame {} · {}", d.frame, f.name), &font, theme.debug_muted, (inner.right() - hx - pad).max(0.0));
         p.galley(Pos2::new(inner.right() - pad - g.size().x, ty - g.size().y / 2.0), g, Color32::PLACEHOLDER);
