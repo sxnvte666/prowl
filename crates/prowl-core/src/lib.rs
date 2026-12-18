@@ -5,6 +5,8 @@ pub mod anim;
 pub mod buffer;
 pub mod build;
 pub mod cmdline;
+pub mod color;
+pub mod compile;
 pub mod debug;
 pub mod editor;
 pub mod find;

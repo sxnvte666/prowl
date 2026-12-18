@@ -182,6 +182,8 @@ pub struct TextRenderer {
     /// the line's last row; and that line's text. Reused.
     vis_rows: Vec<(usize, usize, usize, usize, bool)>,
     line_buf: String,
+    /// The color literals on the row being drawn: byte range and text color. Reused.
+    swatches: Vec<(usize, usize, Rgb)>,
     term_cells: Vec<(usize, u16, Rgb, u8)>,
     /// Physical pixels.
     pub line_h: f32,
@@ -366,6 +368,7 @@ impl TextRenderer {
             term_text: String::new(),
             vis_rows: Vec::new(),
             line_buf: String::new(),
+            swatches: Vec::new(),
             term_cells: Vec::new(),
             line_h: 0.0,
             cell_w: 0.0,
@@ -680,6 +683,19 @@ impl TextRenderer {
                     let line_start = rope.line_to_char(l);
                     // A char at the end of a wrapped row is the next row's first.
                     let on_row = |c: usize| (ls..le).contains(&c) || last_row && c == le;
+                    // Color literals (`#rrggbb`, `rgba(…)`) on their own color, text in the theme color that reads on it.
+                    self.swatches.clear();
+                    if editor.search.opts.text_colors {
+                        for (range, c) in prowl_core::color::literals(&text[..content]) {
+                            let (bg, fg) = swatch(c, theme);
+                            if pass == 0 {
+                                let (xa, xb) = (shaped.x_at(range.start), shaped.x_at(range.end));
+                                self.instances.push(rounded([ox + xa, y + thin, xb - xa, lh - 2.0 * thin], theme.cursor_radius * lh / theme.line_height, bg));
+                            }
+                            self.swatches.push((range.start, range.end, fg));
+                        }
+                    }
+                    let swatches = &self.swatches;
                     if pass == 0 {
                         if stopped == Some(l) {
                             self.instances.push(solid([r.x, y, r.w, lh], theme.debug_line));
@@ -753,6 +769,8 @@ impl TextRenderer {
                             theme.cursor_text
                         } else if link.is_some_and(|(a, e)| a <= at && at < e) {
                             theme.link
+                        } else if let Some(s) = swatches.iter().find(|s| s.0 <= g.start && g.start < s.1) {
+                            s.2
                         } else if g.start >= content {
                             theme.fold_text
                         } else {
@@ -1130,6 +1148,22 @@ impl TextRenderer {
 }
 
 /// A cursor of `shape` with its top left at (x, y).
+/// A color literal's background (its color over the editor's, by its alpha) and the theme color
+/// its text reads best in: `bg` or `text`, whichever differs more in luminance.
+fn swatch(c: [f32; 4], theme: &Theme) -> (Rgb, Rgb) {
+    let [br, bgr, bb] = prowl_core::theme::rgb_bytes(theme.bg).map(|b| b as f32 / 255.0);
+    let a = c[3];
+    let mix = [c[0] * a + br * (1.0 - a), c[1] * a + bgr * (1.0 - a), c[2] * a + bb * (1.0 - a)];
+    let bg = mix.iter().fold(0, |acc, v| acc << 8 | (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+    let luma = |c: Rgb| {
+        let [r, g, b] = prowl_core::theme::rgb_bytes(c).map(|b| b as f32 / 255.0);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let l = luma(bg);
+    let fg = if (luma(theme.bg) - l).abs() > (luma(theme.text) - l).abs() { theme.bg } else { theme.text };
+    (bg, fg)
+}
+
 fn cursor_rect(shape: CursorShape, x: f32, y: f32, cw: f32, lh: f32, thin: f32) -> [f32; 4] {
     match shape {
         CursorShape::Block => [x, y, cw, lh],

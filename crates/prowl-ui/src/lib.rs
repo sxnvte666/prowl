@@ -83,6 +83,8 @@ struct Hits {
     card: Option<Rect>,
     rows: Option<(Rect, f32, f32)>,
     cols: Option<[Rect; 3]>,
+    /// The color picker's bars, left and right x.
+    bar: Option<(f32, f32)>,
     /// Things a click runs a command on: key hints, filter chips, the Buffer/Project switch.
     buttons: Vec<(Rect, &'static str)>,
 }
@@ -163,6 +165,15 @@ pub struct Popups<'a> {
     pub line_h: f32,
     /// Where the mouse rested to open a mouse hover, physical pixels.
     pub pointer: Option<[f32; 2]>,
+}
+
+/// Segments of a color picker bar's gradient.
+const GRADIENT_STEPS: usize = 36;
+
+/// A picked color (0..1 channels, alpha too): data, not a theme value.
+fn picked(c: [f32; 4]) -> Color32 {
+    let [r, g, b, a] = c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 fn color(c: Rgb) -> Color32 {
@@ -255,6 +266,13 @@ impl StatusBar {
     /// The palette row (index into its matches) at the physical point (x, y).
     pub fn palette_row(&self, x: f32, y: f32) -> Option<usize> {
         self.pal_hits.row(self.point(x, y))
+    }
+
+    /// Where on the color picker's bars (0 to 1) a click at (x, y) is, if on one.
+    pub fn color_bar(&self, x: f32, y: f32) -> Option<f32> {
+        let (l, r) = self.pal_hits.bar?;
+        let p = self.point(x, y);
+        (p.x >= l - self.pal_hits.rows?.1 / 2.0 && p.x <= r + self.pal_hits.rows?.1 / 2.0).then(|| ((p.x - l) / (r - l)).clamp(0.0, 1.0))
     }
 
     /// The file manager column (0 parent, 1 current, 2 preview) at (x, y), and in the current
@@ -625,13 +643,33 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
 
     let y = top.y + rh / 2.0;
     let prompt = p.text(Pos2::new(top.x + theme.padding, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_muted));
-    let input = p.text(Pos2::new(prompt.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-    p.rect_filled(Rect::from_min_size(Pos2::new(input.right(), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+    if let Some(c) = &pal.pick {
+        // The color picker: a swatch and the color as it will be written, in place of the input.
+        let sw = theme.ui_font_size * 1.2;
+        let r = Rect::from_min_size(Pos2::new(prompt.right() + theme.padding / 2.0, y - sw / 2.0), Vec2::splat(sw));
+        p.rect_filled(r, theme.radius / 2.0, picked(c.rgba()));
+        p.rect_stroke(r, theme.radius / 2.0, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+        let value = p.text(Pos2::new(r.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, c.text(), font.clone(), color(theme.popup_text));
+        let hint = p.layout_no_wrap("h l H L change · tab format · enter inserts".into(), font.clone(), color(theme.popup_muted));
+        let at = top.x + w - theme.padding - hint.size().x;
+        if at > value.right() + theme.padding {
+            p.galley(Pos2::new(at, y - hint.size().y / 2.0), hint, color(theme.popup_muted));
+        }
+    } else {
+        let input = p.text(Pos2::new(prompt.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
+        p.rect_filled(Rect::from_min_size(Pos2::new(input.right(), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+    }
 
     let list = Rect::from_min_max(Pos2::new(top.x, top.y + rh), frame.max);
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
     *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), ..Hits::default() };
+    // The color picker's bars run between the widest channel name and the widest value.
+    let bar = pal.pick.as_ref().map(|_| {
+        let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
+        (top.x + 2.0 * theme.padding + width("Saturation"), top.x + w - 2.0 * theme.padding - width("100%"))
+    });
+    hits.bar = bar;
     if !pal.matches.is_empty() {
         p.rect_filled(Rect::from_min_size(Pos2::new(top.x, row_y(g.sel.value)), Vec2::new(w, rh)), 0.0, color(theme.popup_selected));
     }
@@ -646,6 +684,27 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         let galley = p.layout_job(job);
         let pos = Pos2::new(top.x + theme.padding, row_top + (rh - galley.size().y) / 2.0);
         p.galley(pos, galley, color(theme.popup_text));
+        if let (Some(c), Some((l, r))) = (&pal.pick, bar) {
+            // The channel's gradient, the others as they are, and a knob where it stands.
+            let (t, b) = (row_top + rh * 0.35, row_top + rh * 0.65);
+            let mut mesh = egui::Mesh::default();
+            for k in 0..=GRADIENT_STEPS {
+                let f = k as f32 / GRADIENT_STEPS as f32;
+                let col = picked(c.with(*item, f));
+                let x = l + f * (r - l);
+                mesh.colored_vertex(Pos2::new(x, t), col);
+                mesh.colored_vertex(Pos2::new(x, b), col);
+                if k > 0 {
+                    let v = 2 * k as u32;
+                    mesh.add_triangle(v - 2, v - 1, v);
+                    mesh.add_triangle(v - 1, v + 1, v);
+                }
+            }
+            p.add(egui::Shape::mesh(mesh));
+            let knob = Rect::from_center_size(Pos2::new(l + c.fraction(*item) * (r - l), row_top + rh / 2.0), Vec2::new(theme.cursor_width * 3.0, rh * 0.6));
+            p.rect_filled(knob, theme.radius / 3.0, color(theme.popup_text));
+            p.rect_stroke(knob, theme.radius / 3.0, Stroke::new(theme.border_width, color(theme.popup_bg)), StrokeKind::Outside);
+        }
         // The command's own name, for keymaps and Lua.
         if let Some(id) = pal.ids.get(*item) {
             p.text(Pos2::new(top.x + w - theme.padding, row_top + rh / 2.0), Align2::RIGHT_CENTER, id, font.clone(), color(theme.popup_muted));

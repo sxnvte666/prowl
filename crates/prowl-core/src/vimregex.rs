@@ -14,11 +14,13 @@ pub struct Opts {
     pub cmdline_completion: bool,
     /// `text.wrap`: long lines continue on the next rows.
     pub text_wrap: bool,
+    /// `text.colors`: color literals (`#rrggbb`, `rgba(…)`) shown on their own color.
+    pub text_colors: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true }
     }
 }
 
@@ -41,7 +43,8 @@ impl Opts {
             "regex.smartcase" => self.smartcase = flag()?,
             "cmdline.completion" => self.cmdline_completion = flag()?,
             "text.wrap" => self.text_wrap = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, text.wrap)")),
+            "text.colors" => self.text_colors = flag()?,
+            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, text.colors, text.wrap)")),
         }
         Ok(())
     }
@@ -300,6 +303,9 @@ mod tests {
         o.set("regex.flavor", "rust").unwrap();
         o.set("regex.ignorecase", "true").unwrap();
         assert!(o.rust && o.ignorecase);
+        assert!(o.text_colors, "color literals painted by default");
+        o.set("text.colors", "false").unwrap();
+        assert!(!o.text_colors);
         assert!(o.set("regex.flavor", "pcre").is_err() && o.set("nope", "1").is_err());
     }
 

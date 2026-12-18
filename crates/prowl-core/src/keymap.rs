@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers).
-pub const LAYERS: [&str; 26] = ["resize", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 27] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -193,6 +193,18 @@ impl Default for Keymaps {
             ("k", "palette.prev"),
             ("q", "palette.close"),
             ("/", "keymap.search"),
+        ]);
+        bind("color", &[
+            ("j", "palette.next"),
+            ("k", "palette.prev"),
+            ("h", "color.decrease"),
+            ("l", "color.increase"),
+            ("left", "color.decrease"),
+            ("right", "color.increase"),
+            ("H", "color.decrease_more"),
+            ("L", "color.increase_more"),
+            ("tab", "color.format"),
+            ("q", "palette.close"),
         ]);
         bind("keymap.search", &[
             ("enter", "keymap.search_done"),
@@ -552,6 +564,9 @@ impl Default for Keymaps {
             ("space m p", "markdown.preview"),
             ("space m d", "markdown.toggle_details"),
             ("space c b", "build.open"),
+            ("space c c", "compile.run"),
+            ("space c o", "compile.override"),
+            ("space i c", "color.pick"),
             ("space d d", "debug.start"),
             ("space d g", "debug.start_gdb"),
             ("space d p", "debug.panes"),

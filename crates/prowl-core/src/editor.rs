@@ -109,6 +109,7 @@ pub struct Editor {
     pub lsp: crate::lsp::Lsp,
     /// Breakpoints and the debug session (debug.rs).
     pub debug: crate::debug::Debug,
+    pub compile: crate::compile::Compile,
     /// Where the recent files list is kept, set by the app (None: not kept).
     pub recent_file: Option<std::path::PathBuf>,
     /// Command that asked for confirmation (run it again to confirm), and the one armed by the last run.
@@ -211,6 +212,8 @@ impl Registry {
         crate::vcs::commands(&mut m);
         crate::wrap::commands(&mut m);
         crate::debug::commands(&mut m);
+        crate::color::commands(&mut m);
+        crate::compile::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
         crate::picture::commands(&mut m);
@@ -255,6 +258,7 @@ impl Editor {
             languages: Languages::default(),
             lsp: Default::default(),
             debug: Default::default(),
+            compile: Default::default(),
             recent_file: None,
             armed: None,
             was_armed: None,

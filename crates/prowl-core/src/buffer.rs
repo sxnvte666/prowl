@@ -213,9 +213,9 @@ impl Buffer {
     }
 
     pub fn name(&self) -> String {
-        if self.term.is_some() {
+        if let Some(t) = &self.term {
             // the shell's title is in the status line
-            return self.term.as_ref().and_then(|t| t.agent.as_ref()).map_or("terminal", |a| a.0).into();
+            return if t.compile { "compile" } else { t.agent.as_ref().map_or("terminal", |a| a.0) }.into();
         }
         if let Some(p) = &self.md {
             return p.title.clone();

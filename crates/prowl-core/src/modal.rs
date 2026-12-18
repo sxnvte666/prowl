@@ -277,9 +277,10 @@ impl Editor {
             let typed = self.palette.as_ref().is_some_and(|p| p.typed());
             self.vim.mc_keys.clear(); // a command through the palette stays at the view's cursor
             let layers: &[&str] = match self.palette.as_ref().map(|p| p.kind) {
-                Some(PaletteKind::Keymap) if typed => &["keymap.search", "palette"],
-                Some(PaletteKind::Keymap) => &["keymap", "palette"],
+                Some(PaletteKind::Keymap | PaletteKind::About) if typed => &["keymap.search", "palette"],
+                Some(PaletteKind::Keymap | PaletteKind::About) => &["keymap", "palette"],
                 Some(PaletteKind::Ex) => &["cmdline", "palette"],
+                Some(PaletteKind::Color) => &["color", "palette"],
                 _ if typed => &["palette"],
                 _ => &["picker", "palette"],
             };
@@ -1035,6 +1036,12 @@ impl Editor {
             PaletteKind::FileRename => self.files_rename(&p.input),
             PaletteKind::Branch => self.git_branch_new(&p.input),
             PaletteKind::Debug(what) => self.debug_prompt(what, &p.input),
+            PaletteKind::Compile => self.compile_set(&p.input),
+            PaletteKind::Color => {
+                if let Some(c) = &p.pick {
+                    self.color_insert(c);
+                }
+            }
             PaletteKind::Agent => {
                 if let Some(row) = item {
                     self.ai_start(&row);
@@ -1123,6 +1130,7 @@ impl Editor {
             "theme" if arg.is_empty() => self.open_palette(PaletteKind::Themes),
             "theme" => self.theme_request = Some(arg.into()),
             "noh" | "nohlsearch" => self.search.highlight = false,
+            "about" => self.palette = Some(Palette::about()),
             _ => {
                 match self.registry.get(cmd) {
                     Some(c) => {
@@ -1334,6 +1342,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             let rows = e.keymaps.bindings(e.chain());
             e.palette = Some(Palette::keymap(rows));
         }),
+        ("help.about", |e| e.palette = Some(Palette::about())),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
         ("palette.close", |e| {
@@ -1672,6 +1681,45 @@ mod tests {
         assert_eq!((e.view().sel.head, e.buf().cursors.clone()), (5, vec![crate::buffer::Cursor::at(0)]));
         e.mc_click(0, 0);
         assert!(e.buf().cursors.is_empty(), "again: off");
+    }
+
+    #[test]
+    fn color_picker_replaces_the_literal_under_the_cursor_or_inserts() {
+        let mut e = ed("bg = \"#000000\"\nx\n");
+        keys(&mut e, "8l");
+        e.run(e.registry.get("color.pick").unwrap());
+        let p = e.palette.as_ref().expect("opened");
+        assert_eq!((p.kind, p.pick.as_ref().unwrap().text()), (PaletteKind::Color, "#000000".to_string()));
+        keys(&mut e, "jj"); // Value
+        keys(&mut e, "LLLLL"); // 50%
+        keys(&mut e, "<tab>");
+        assert_eq!(e.palette.as_ref().unwrap().ids[2], "50%");
+        e.key("enter", None);
+        assert!(e.palette.is_none());
+        assert_eq!(e.buf().rope.line(0).to_string(), "bg = \"rgba(128, 128, 128, 1)\"\n", "the literal replaced");
+        keys(&mut e, "j0");
+        e.run(e.registry.get("color.pick").unwrap());
+        keys(&mut e, "q");
+        assert!(e.palette.is_none(), "q closes without inserting");
+        assert_eq!(e.buf().rope.line(1).to_string(), "x\n");
+        e.run(e.registry.get("color.pick").unwrap());
+        e.key("enter", None);
+        assert!(e.buf().rope.line(1).to_string().starts_with('#'), "inserted at the cursor: {}", e.buf().rope.line(1));
+    }
+
+    #[test]
+    fn about_shows_version_commit_and_date_and_q_closes() {
+        let mut e = ed("abc\n");
+        e.ex("about");
+        let p = e.palette.as_ref().expect(":about opened it");
+        assert_eq!(p.kind, PaletteKind::About);
+        let rows: Vec<_> = (0..p.matches.len()).map(|i| (p.item(i), p.ids[i].as_str())).collect();
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), ["Version", "Commit", "Built"]);
+        assert!(rows.iter().all(|r| !r.1.is_empty() && r.1 != "unknown"), "{rows:?}");
+        e.key("q", Some("q"));
+        assert!(e.palette.is_none(), "q closes");
+        e.run(e.registry.get("help.about").expect("registered"));
+        assert_eq!(e.palette.as_ref().map(|p| p.kind), Some(PaletteKind::About), "the palette's command too");
     }
 
     #[test]

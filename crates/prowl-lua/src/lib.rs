@@ -20,11 +20,18 @@ pub struct Config {
     pub theme: Option<String>,
     /// (name, value as a string: booleans become "true"/"false").
     pub options: Vec<(String, String)>,
+    /// `prowl.cc.set`: (extension, command template with `{file}` and `{out}`).
+    pub compile: Vec<(String, String)>,
 }
 
 /// The API init.lua sees. It only records calls; Rust applies them after the file ran.
 const PRELUDE: &str = r#"
-prowl = { keymap = { _binds = {} }, theme = {}, option = { _set = {} } }
+prowl = { keymap = { _binds = {} }, theme = {}, option = { _set = {} }, cc = { _set = {} } }
+function prowl.cc.set(ext, cmd, flags)
+  assert(type(ext) == "string" and type(cmd) == "string", "cc.set(ext, command [, flags])")
+  assert(flags == nil or type(flags) == "string", "cc.set: flags must be a string")
+  table.insert(prowl.cc._set, { ext, cmd, flags })
+end
 function prowl.keymap.set(layer, keys, command)
   assert(type(layer) == "string" and type(keys) == "string", "keymap.set(layer, keys, command)")
   assert(command == nil or type(command) == "string", "keymap.set: command must be a string or nil")
@@ -56,6 +63,12 @@ pub fn load_config(src: &str, name: &str) -> Result<Config, String> {
     for o in option.get::<Table>("_set").map_err(err)?.sequence_values::<Table>() {
         let o = o.map_err(err)?;
         config.options.push((o.get(1).map_err(err)?, o.get(2).map_err(err)?));
+    }
+    let cc: Table = prowl.get("cc").map_err(err)?;
+    for c in cc.get::<Table>("_set").map_err(err)?.sequence_values::<Table>() {
+        let c = c.map_err(err)?;
+        let (cmd, flags): (String, Option<String>) = (c.get(2).map_err(err)?, c.get(3).map_err(err)?);
+        config.compile.push((c.get::<String>(1).map_err(err)?.trim_start_matches('.').to_string(), prowl_core::compile::template(&cmd, flags.as_deref())));
     }
     Ok(config)
 }
@@ -113,6 +126,13 @@ mod tests {
         let light = Theme::from_tokens(&t).unwrap();
         assert_ne!(light.bg, dark.bg);
         assert_eq!(light.font_size, dark.font_size);
+    }
+
+    #[test]
+    fn config_records_compile_commands() {
+        let c = load_config(r#"prowl.cc.set("cpp", "clang++", "-Wall -O0 -g"); prowl.cc.set(".py", "python3")"#, "init.lua").unwrap();
+        assert_eq!(c.compile, [("cpp".to_string(), "clang++ -Wall -O0 -g {file} -o {out}".to_string()), ("py".to_string(), "python3 {file}".to_string())]);
+        assert!(load_config(r#"prowl.cc.set("c")"#, "init.lua").is_err());
     }
 
     #[test]

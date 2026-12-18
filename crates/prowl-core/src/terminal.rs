@@ -98,6 +98,8 @@ pub struct Terminal {
     size: (u16, u16),
     /// An agent's terminal (ai.rs): its program and the directory it runs in.
     pub agent: Option<(&'static str, PathBuf)>,
+    /// The compile pane's (compile.rs): it stays, showing the output, when its script ends.
+    pub compile: bool,
 }
 
 impl Terminal {
@@ -114,7 +116,7 @@ impl Terminal {
         let tx = event_loop.channel();
         let _ = shared.tx.set(tx.clone());
         event_loop.spawn();
-        Ok(Self { term, tx, shared, input: true, size: (cols, rows), agent: None })
+        Ok(Self { term, tx, shared, input: true, size: (cols, rows), agent: None, compile: false })
     }
 
     pub fn title(&self) -> String {
@@ -452,7 +454,7 @@ impl Editor {
     /// shell ended closes.
     pub fn terminal_poll(&mut self) -> bool {
         let mut redraw = false;
-        while let Some(i) = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.exited())) {
+        while let Some(i) = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.exited() && !t.compile)) {
             let name = self.buffers[i].name();
             if self.buffers[i].term.as_ref().is_some_and(|t| t.agent.is_some()) {
                 self.close_panes(i); // an agent's pane goes with it

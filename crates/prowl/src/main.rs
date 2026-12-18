@@ -122,6 +122,7 @@ fn apply_config(config: &prowl_lua::Config, editor: &mut Editor) -> Option<Strin
     let mut errors = Vec::new();
     editor.search.opts = Default::default();
     editor.debug.adapter = 0;
+    editor.compile.commands = config.compile.iter().cloned().collect();
     for (name, value) in &config.options {
         let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
         if let Err(e) = set {
@@ -576,8 +577,8 @@ impl ApplicationHandler<Wake> for App {
                 st.renderer.set_theme(&self.theme, scale_factor as f32);
                 st.window.request_redraw();
             }
-            // The keymap popup closes when the window loses focus.
-            WindowEvent::Focused(false) if st.editor.palette.as_ref().is_some_and(|p| p.kind == prowl_core::palette::Kind::Keymap) => {
+            // The keymap and About popups close when the window loses focus.
+            WindowEvent::Focused(false) if st.editor.palette.as_ref().is_some_and(|p| matches!(p.kind, prowl_core::palette::Kind::Keymap | prowl_core::palette::Kind::About)) => {
                 if let Some(c) = st.editor.registry.get("palette.close") {
                     st.editor.run(c);
                 }
@@ -716,6 +717,20 @@ impl ApplicationHandler<Wake> for App {
                 // Key hints, filter chips and the Buffer/Project switch run their command.
                 if pressed && let Some(c) = st.status.button_at(x, y).and_then(|c| st.editor.registry.get(c)) {
                     st.editor.run(c);
+                    st.window.request_redraw();
+                    return;
+                }
+                // The color picker: a row is selected, a click on its bar sets it there.
+                // shortcut: a click, no drag; follow the pointer while pressed if dragging is missed.
+                if pressed
+                    && let Some(i) = st.status.palette_row(x, y)
+                    && let Some(p) = st.editor.palette.as_mut().filter(|p| p.kind == prowl_core::palette::Kind::Color && i < p.matches.len())
+                {
+                    p.selected = i;
+                    if let (Some(f), Some(c)) = (st.status.color_bar(x, y), p.pick.as_mut()) {
+                        c.set_fraction(i, f);
+                    }
+                    p.color_rows();
                     st.window.request_redraw();
                     return;
                 }

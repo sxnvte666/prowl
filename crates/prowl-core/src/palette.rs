@@ -47,6 +47,12 @@ pub enum Kind {
     Agent,
     /// The bindings in effect (`help.keymap`): titles, their keys dimmed; no typing, `q` closes.
     Keymap,
+    /// `help.about`: version, commit, build date; keys like Keymap's.
+    About,
+    /// `compile.override`: the compile command, filled in for editing.
+    Compile,
+    /// The color picker (color.rs): a row per channel, `h l` change it, Enter inserts.
+    Color,
 }
 
 /// Where a picker row points: file, line and char column (from 0), the diagnostic severity
@@ -98,6 +104,8 @@ pub struct Palette {
     /// either, the name is what runs, and rows show it dimmed. Kind::Keymap: each item's keys.
     pub ids: Vec<String>,
     /// Kind::Keymap: `/` was pressed, so typing goes to the filter until Enter or Esc.
+    /// Kind::Color: the color being picked.
+    pub pick: Option<crate::color::Pick>,
     pub searching: bool,
     /// Item index and matched char positions, best match first.
     pub matches: Vec<(usize, Vec<u32>)>,
@@ -167,6 +175,7 @@ impl Palette {
             hints: Vec::new(),
             job: None,
             skip: 0,
+            pick: None,
         };
         p.refresh();
         p
@@ -210,7 +219,8 @@ impl Palette {
     pub fn typed(&self) -> bool {
         match self.kind {
             Kind::Diagnostics | Kind::Locations(_) => false,
-            Kind::Keymap => self.searching,
+            Kind::Keymap | Kind::About => self.searching,
+            Kind::Color => false,
             _ => true,
         }
     }
@@ -245,6 +255,9 @@ impl Palette {
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",
             Kind::Keymap => "keymap · j k move, / search, q closes",
+            Kind::About => "about prowl · q closes",
+            Kind::Color => "color",
+            Kind::Compile => "compile command",
         }
     }
 
@@ -283,6 +296,30 @@ impl Palette {
         let (items, ids) = rows.into_iter().unzip();
         let mut p = Self::new(Kind::Keymap, items, String::new());
         p.ids = ids;
+        p.refresh();
+        p
+    }
+
+    /// The color picker, opened on `pick`.
+    pub fn color(pick: crate::color::Pick) -> Self {
+        let mut p = Self::new(Kind::Color, crate::color::CHANNELS.map(String::from).to_vec(), String::new());
+        p.pick = Some(pick);
+        p.color_rows();
+        p
+    }
+
+    /// Kind::Color: the rows' values after the color changed.
+    pub fn color_rows(&mut self) {
+        if let Some(c) = &self.pick {
+            self.ids = (0..crate::color::CHANNELS.len()).map(|i| c.value(i)).collect();
+        }
+    }
+
+    /// What `help.about` shows: labels, their values dimmed on the right.
+    pub fn about() -> Self {
+        let rows = [("Version", env!("CARGO_PKG_VERSION")), ("Commit", env!("PROWL_COMMIT")), ("Built", env!("PROWL_BUILT"))];
+        let mut p = Self::new(Kind::About, rows.iter().map(|r| r.0.to_string()).collect(), String::new());
+        p.ids = rows.iter().map(|r| r.1.to_string()).collect();
         p.refresh();
         p
     }
