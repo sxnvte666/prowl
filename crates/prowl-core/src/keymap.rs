@@ -429,8 +429,8 @@ impl Default for Keymaps {
             ("g g", "terminal.scroll_top"),
             ("G", "terminal.scroll_bottom"),
             ("y", "terminal.copy"),
-            ("p", "terminal.paste"),
-            ("P", "terminal.paste"),
+            ("p", "terminal.paste_yank"),
+            ("P", "terminal.paste_yank"),
             (":", "command.line"),
         ]);
         bind("text.insert", &[

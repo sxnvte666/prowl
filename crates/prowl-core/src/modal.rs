@@ -710,7 +710,7 @@ impl Editor {
 
     /// Writes a yank or delete to the chosen register, as Vim does: `"0` yanks, `"1`-`"9` line
     /// deletes, `"-` small deletes, `"A` appends to `"a`, `"+` is the system clipboard, `"_` drops it.
-    fn store(&mut self, op: Op, text: String, linewise: bool) {
+    pub(crate) fn store(&mut self, op: Op, text: String, linewise: bool) {
         let reg = Reg { text, linewise };
         let regs = &mut self.vim.registers;
         let unnamed = match self.vim.register.take() {
@@ -1640,6 +1640,20 @@ mod tests {
         assert_eq!(e.vim.registers[&'"'].text, "\n", "black hole leaves the unnamed register");
         keys(&mut e, "\"ap");
         assert_eq!(text(&e), "one two");
+    }
+
+    #[test]
+    fn a_yank_pastes_in_another_buffer() {
+        let mut e = ed("one\ntwo\n");
+        e.buffers.push(crate::buffer::Buffer::new("other\n", None));
+        keys(&mut e, "yy");
+        e.show_buffer(1);
+        keys(&mut e, "p");
+        assert_eq!(text(&e), "other\none\n");
+        keys(&mut e, "ggyw");
+        e.show_buffer(0);
+        keys(&mut e, "P");
+        assert_eq!(text(&e), "otherone\ntwo\n");
     }
 
     #[test]

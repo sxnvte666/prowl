@@ -387,6 +387,7 @@ const TITLES: &[(&str, &str)] = &[
     ("terminal.page_down", "Terminal: Scroll a Page Down"),
     ("terminal.page_up", "Terminal: Scroll a Page Up"),
     ("terminal.paste", "Terminal: Paste"),
+    ("terminal.paste_yank", "Terminal: Paste Last Yank"),
     ("terminal.scroll_bottom", "Terminal: Scroll to the Prompt"),
     ("terminal.scroll_down", "Terminal: Scroll Down"),
     ("terminal.scroll_top", "Terminal: Scroll to the Top"),

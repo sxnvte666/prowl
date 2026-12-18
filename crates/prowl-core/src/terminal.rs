@@ -563,13 +563,23 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
         }),
         ("terminal.copy", |e| match e.term().and_then(Terminal::selection) {
             Some(text) => {
-                e.clipboard.set(text);
+                e.clipboard.set(text.clone());
+                let lines = text.ends_with('\n');
+                e.store(crate::modal::Op::Yank, text, lines); // so `p` in a code buffer has it too
                 e.message = "copied".into();
             }
             None => e.message = "nothing selected (drag with the mouse to select)".into(),
         }),
         ("terminal.paste", |e| {
             if let Some(text) = e.clipboard.get()
+                && let Some(t) = e.term()
+            {
+                t.paste(&text);
+            }
+        }),
+        ("terminal.paste_yank", |e| {
+            // The clipboard until something is yanked.
+            if let Some(text) = e.vim.registers.get(&'"').map(|r| r.text.clone()).or_else(|| e.clipboard.get())
                 && let Some(t) = e.term()
             {
                 t.paste(&text);
