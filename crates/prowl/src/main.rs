@@ -295,8 +295,8 @@ struct App {
     resize_cursor: bool,
     /// The tab under the pointer (view, buffer).
     hover_tab: Option<(usize, usize)>,
-    /// The pointer is on a link in a Markdown preview (the pointer becomes a hand).
-    on_md_link: bool,
+    /// What the pointer is on in a pane the chrome draws (buffer, link): it becomes a hand.
+    on_link: Option<(usize, usize)>,
     /// Each Markdown preview pane this frame: its buffer, rect and its source's cursor line.
     preview_panes: Vec<(usize, [f32; 4], Option<usize>)>,
     position: String,
@@ -502,6 +502,9 @@ impl ApplicationHandler<Wake> for App {
         }
         editor.themes = theme_names();
         self.config_error = apply_config(&self.config, &mut editor);
+        if self.files.is_empty() && editor.search.opts.startup_dashboard {
+            editor.start_dashboard(); // after init.lua: it shows the keys in effect
+        }
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
@@ -649,9 +652,17 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 }
                 // The tab under the pointer shows its close button: draw when that changes.
-                let on_link = st.status.link_at(self.pointer.0, self.pointer.1).is_some();
-                if on_link != self.on_md_link {
-                    self.on_md_link = on_link;
+                let on_link = st.status.link_at(self.pointer.0, self.pointer.1);
+                if on_link != self.on_link {
+                    self.on_link = on_link;
+                    // The start page's file under the pointer is the selected one.
+                    if let Some((b, row)) = on_link
+                        && st.editor.palette.is_none()
+                        && st.editor.files.is_none()
+                        && let Some(d) = st.editor.buffers[b].dashboard.as_deref_mut().filter(|d| row < d.recent.len())
+                    {
+                        d.selected = row;
+                    }
                     st.window.request_redraw();
                 }
                 let tab = st.status.tab_at(self.pointer.0, self.pointer.1);
@@ -695,8 +706,8 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::CursorLeft { .. } => {
                 self.hover_due = None;
                 self.pointer = (-1.0, -1.0); // over no pane, so Ctrl alone lights no link
-                if self.hover_tab.take().is_some() {
-                    st.window.request_redraw(); // the close button fades out
+                if self.hover_tab.take().is_some() | self.on_link.take().is_some() {
+                    st.window.request_redraw(); // the close button or highlight fades out
                 }
                 self.update_link();
             }
@@ -822,7 +833,7 @@ impl ApplicationHandler<Wake> for App {
                         self.term_mouse(Mouse::Press, 0);
                         return;
                     }
-                    if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() {
+                    if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() || b.dashboard.is_some() {
                         st.editor.focus = vi;
                         if let Some((pb, link)) = st.status.link_at(x, y) {
                             let b = &st.editor.buffers[pb];
@@ -830,6 +841,7 @@ impl ApplicationHandler<Wake> for App {
                                 (true, ..) => st.editor.open_link(pb, link),
                                 (_, true, _) => st.editor.build_click(pb, link),
                                 (.., true) => st.editor.debug_click(pb, link),
+                                _ if b.dashboard.is_some() => st.editor.dashboard_click(link),
                                 _ => st.editor.git_click(pb, link),
                             }
                         }
@@ -1061,7 +1073,7 @@ impl ApplicationHandler<Wake> for App {
                 for &(vi, r) in &self.panes {
                     let bi = st.editor.views[vi].buf;
                     let b = &st.editor.buffers[bi];
-                    if b.md.is_none() && b.build.is_none() && b.git.is_none() && b.debug.is_none() || self.preview_panes.iter().any(|q| q.0 == bi) {
+                    if b.md.is_none() && b.build.is_none() && b.git.is_none() && b.debug.is_none() && b.dashboard.is_none() || self.preview_panes.iter().any(|q| q.0 == bi) {
                         continue;
                     }
                     let e = &st.editor;
@@ -1089,12 +1101,14 @@ impl ApplicationHandler<Wake> for App {
                     None if st.editor.buf().debug.is_some() => {
                         self.position.push_str(st.editor.debug.session.as_ref().map_or("no session", |s| s.adapter));
                     }
+                    None if st.editor.buf().dashboard.is_some() => {}
                     None => {
                         let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
                     }
                 }
                 let _ = write!(self.position, "   {}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
                 let name = st.editor.buf().name();
+                let hints = st.editor.buf().dashboard.as_ref().filter(|_| st.editor.files.is_none() && st.editor.palette.is_none()).map(|d| d.hints.clone()).unwrap_or_default();
                 let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
                 let mode = st.editor.mode_name();
                 let mode_color = match mode {
@@ -1106,7 +1120,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
+                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, hints: &hints, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
                 let git_menu = st.editor.git_menu();
@@ -1120,6 +1134,9 @@ impl ApplicationHandler<Wake> for App {
                     .enumerate()
                     .filter_map(|(bi, b)| {
                         let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
+                        if let Some(d) = b.dashboard.as_deref_mut() {
+                            return Some(prowl_ui::PreviewPane { buf: bi, rect, kind: prowl_ui::PaneKind::Dashboard(d), cursor });
+                        }
                         let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut(), b.debug.as_deref_mut()) {
                             (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
                             (_, Some(x), ..) => prowl_ui::PaneKind::Build(x),
@@ -1153,7 +1170,7 @@ impl ApplicationHandler<Wake> for App {
                 let reparsed = st.editor.parse_syntax(); // after present: off the key-to-screen path
                 let synced = st.editor.sync_lsp();
                 let previewed = st.editor.refresh_previews();
-                if (st.editor.lsp.link.is_some() || self.on_md_link) != self.hand {
+                if (st.editor.lsp.link.is_some() || self.on_link.is_some()) != self.hand {
                     self.hand = !self.hand;
                     st.window.set_cursor(if self.hand { CursorIcon::Pointer } else { CursorIcon::Default });
                 }
@@ -1215,7 +1232,7 @@ fn main() {
         resizing: None,
         resize_cursor: false,
         hover_tab: None,
-        on_md_link: false,
+        on_link: None,
         preview_panes: Vec::new(),
         position: String::new(),
         last_frame: Instant::now(),

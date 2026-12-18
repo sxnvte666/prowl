@@ -204,7 +204,7 @@ impl Editor {
 
     /// `SPC f o`: files opened before, most recent first.
     fn open_recent(&mut self) {
-        let rows = self.recent().into_iter().filter(|p| p.exists()).map(|p| (crate::palette::display(&p), Loc::file(p))).collect();
+        let rows = self.recent().into_iter().map(|(p, _)| p).filter(|p| p.exists()).map(|p| (crate::palette::display(&p), Loc::file(p))).collect();
         self.open_picker(Kind::Recent, rows);
     }
 
@@ -223,9 +223,14 @@ impl Editor {
         self.open_picker(Kind::Buffers, rows);
     }
 
-    fn recent(&self) -> Vec<PathBuf> {
+    /// Files opened before, most recent first, with when (seconds since 1970). A line is the path,
+    /// a tab and the time; older versions wrote the path alone.
+    pub(crate) fn recent(&self) -> Vec<(PathBuf, Option<u64>)> {
         let Some(f) = &self.recent_file else { return Vec::new() };
-        std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+        std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(|l| match l.rsplit_once('\t').and_then(|(p, t)| Some((p, t.parse().ok()?))) {
+            Some((p, t)) => (PathBuf::from(p), Some(t)),
+            None => (PathBuf::from(l), None),
+        }).collect()
     }
 
     /// Puts `path` first in the recent files list (when the app gave one).
@@ -233,10 +238,11 @@ impl Editor {
         let Some(f) = self.recent_file.clone() else { return };
         let path = abs(path);
         let mut list = self.recent();
-        list.retain(|p| *p != path);
-        list.insert(0, path);
+        list.retain(|(p, _)| *p != path);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
+        list.insert(0, (path, now));
         list.truncate(RECENT_MAX);
-        let text: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
+        let text: String = list.iter().map(|(p, t)| format!("{}{}\n", p.display(), t.map_or(String::new(), |t| format!("\t{t}")))).collect();
         if let Err(e) = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&f, text)) {
             self.message = format!("{}: {e}", f.display());
         }

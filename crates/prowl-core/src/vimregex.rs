@@ -16,11 +16,13 @@ pub struct Opts {
     pub text_wrap: bool,
     /// `text.colors`: color literals (`#rrggbb`, `rgba(…)`) shown on their own color.
     pub text_colors: bool,
+    /// `startup.dashboard`: the start page when Prowl starts without files (else an empty buffer).
+    pub startup_dashboard: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true }
     }
 }
 
@@ -44,6 +46,7 @@ impl Opts {
             "cmdline.completion" => self.cmdline_completion = flag()?,
             "text.wrap" => self.text_wrap = flag()?,
             "text.colors" => self.text_colors = flag()?,
+            "startup.dashboard" => self.startup_dashboard = flag()?,
             _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, text.colors, text.wrap)")),
         }
         Ok(())
@@ -306,6 +309,9 @@ mod tests {
         assert!(o.text_colors, "color literals painted by default");
         o.set("text.colors", "false").unwrap();
         assert!(!o.text_colors);
+        assert!(o.startup_dashboard, "the start page is on by default");
+        o.set("startup.dashboard", "false").unwrap();
+        assert!(!o.startup_dashboard);
         assert!(o.set("regex.flavor", "pcre").is_err() && o.set("nope", "1").is_err());
     }
 

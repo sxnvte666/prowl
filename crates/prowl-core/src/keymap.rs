@@ -12,8 +12,8 @@ use std::collections::HashMap;
 /// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
-/// (before the text layers).
-pub const LAYERS: [&str; 27] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
+/// (before the text layers), `dashboard` the start page's.
+pub const LAYERS: [&str; 28] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -361,6 +361,29 @@ impl Default for Keymaps {
             ("home", "build.top"),
             ("G", "build.bottom"),
             ("end", "build.bottom"),
+            (":", "command.line"),
+        ]);
+        bind("dashboard", &[
+            ("j", "dashboard.next"),
+            ("down", "dashboard.next"),
+            ("k", "dashboard.previous"),
+            ("up", "dashboard.previous"),
+            ("enter", "dashboard.accept"),
+            ("1", "dashboard.recent_1"),
+            ("2", "dashboard.recent_2"),
+            ("3", "dashboard.recent_3"),
+            ("4", "dashboard.recent_4"),
+            ("5", "dashboard.recent_5"),
+            ("6", "dashboard.recent_6"),
+            ("n", "buffer.new"),
+            ("f", "files.open_cwd"),
+            ("g", "git.status"),
+            ("t", "terminal.open"),
+            ("T", "theme.set"),
+            ("c", "config.open"),
+            ("/", "find.files"),
+            ("?", "help.keymap"),
+            ("q", "buffer.close"),
             (":", "command.line"),
         ]);
         bind("terminal", &[

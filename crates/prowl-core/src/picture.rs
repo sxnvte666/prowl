@@ -108,7 +108,7 @@ fn decode(path: &Path) -> Result<(RgbaImage, u32, u32), String> {
 }
 
 fn render_svg(path: &Path) -> Result<(RgbaImage, u32, u32), String> {
-    use resvg::{tiny_skia, usvg};
+    use resvg::usvg;
     // Loading the system fonts takes a while: once, for every SVG with text.
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     let fontdb = FONTS.get_or_init(|| {
@@ -138,14 +138,25 @@ fn render_svg(path: &Path) -> Result<(RgbaImage, u32, u32), String> {
     let size = tree.size();
     let scale = SVG_SCALE.min(MAX_SIDE as f32 / size.width().max(size.height()));
     let (w, h) = (((size.width() * scale).ceil() as u32).max(1), ((size.height() * scale).ceil() as u32).max(1));
+    let img = rasterize(&tree, scale, w, h)?;
+    Ok((img, size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32))
+}
+
+fn rasterize(tree: &resvg::usvg::Tree, scale: f32, w: u32, h: u32) -> Result<RgbaImage, String> {
+    use resvg::tiny_skia;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or("SVG too large")?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    resvg::render(tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     let rgba = pixmap.pixels().iter().flat_map(|p| {
         let c = p.demultiply();
         [c.red(), c.green(), c.blue(), c.alpha()]
     });
-    let img = RgbaImage::from_raw(w, h, rgba.collect()).ok_or("SVG: bad size")?;
-    Ok((img, size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32))
+    RgbaImage::from_raw(w, h, rgba.collect()).ok_or("SVG: bad size".into())
+}
+
+/// Prowl's icon, `side` pixels wide and high.
+pub fn app_icon(side: u32) -> Result<RgbaImage, String> {
+    let tree = resvg::usvg::Tree::from_data(include_bytes!("../../../packaging/prowl.svg"), &Default::default()).map_err(|e| e.to_string())?;
+    rasterize(&tree, side as f32 / tree.size().width(), side, side)
 }
 
 /// A picture (any supported format) scaled down to at most `max` on its longest side: the file

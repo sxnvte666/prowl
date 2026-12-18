@@ -24,7 +24,8 @@ that is not installed is reported once in the status line. Diagnostics show as a
 as text at the end of the line. Saving formats the file first when the server can (up to 1 s,
 then it saves unformatted). See [decision 0006](docs/decisions/0006-m4-lsp.md).
 
-A missing file opens empty and is created on save. With no files you get a scratch buffer.
+A missing file opens empty and is created on save. With no files Prowl opens its start page
+(recent files, and cards for a new file, the file manager, git, a terminal, themes and init.lua).
 Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
 
 ## Keys (text buffer)
@@ -47,6 +48,7 @@ either finds it.
 | Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
 | Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
 | LSP (Normal) | `K` hover, `gd` definition (at a declaration: its references), `grr` references, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic; several results open a picker |
+| Start page | Shown when Prowl starts without files (option `startup.dashboard`), by "Open Start Page" (`dashboard.open`), and when the last file closes. `j k` (arrows) move, Enter opens, `1`-`6` open that recent file, `n` new file, `f` file manager, `g` git, `t` terminal, `T` themes, `c` init.lua (`config.open`), `/` file finder, `?` keys, `q` closes it (an empty buffer), `:`, `SPC` leader; the mouse works on all of it. Its tab goes when the pane shows something else. Layer `dashboard` |
 | Pickers (Normal) | `SPC e` diagnostics, `SPC f f` files, `SPC f g` grep (needs `rg`), `SPC f o` recent files, `SPC b l` buffers (a buffer another pane shows or has a tab for opens there, and that pane takes the focus). In the diagnostics and references lists: `j k` move, `e w i h` show only errors/warnings/info/hints (again: all), `Tab` buffer/project, `a` quick fix (code actions at it), Enter jump, Esc close; the others filter as you type (grep searches as you type). Mouse: click a row to open it, the filter chips, the Buffer/Project switch or a key hint to run it; the wheel moves; a click outside closes. `PROWL_KEYLOG=1` also logs what each click hit |
 | File manager | `SPC .` at the current file, `SPC c w` in the working directory: parent, current and preview columns; `j k` move, `h` parent, `l`/Enter open, `g G` top/bottom, Ctrl+D/U page, `.` dotfiles, images previewed in the preview column (decoded off the UI thread, fading in), `/` search (narrows the list as you type; Enter keeps it, Esc clears it), Space marks (several entries: `y x d` act on the marked ones), `a` new (`name/` a folder), `r` rename, `d d` trash (gio), `D D` delete for good (no trash), `y`/`x` then `p` copy/move here, Esc or `q` close; mouse: click selects (again: opens), right click opens a menu of these actions, wheel moves, a click outside closes; Nerd Font icons from the first installed font matching `ui.icon_font`; layer `files` |
 | Image buffers | PNG, JPEG, GIF (first frame), WebP and SVG open as images (from the command line, `:e`, pickers or the file manager), fitted to the pane: `+`/`=` and `-` zoom, `0` fit, `1` actual size, `h j k l` or arrows pan, the wheel zooms around the pointer and dragging pans (all smooth); `:` command line, `q` close, `SPC` leader keys as in Normal mode; never saved; layer `image`; token `image.bg` |
@@ -108,13 +110,15 @@ prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passe
 prowl.option.set("debug.adapter", "gdb")          -- default "lldb" (lldb-dap); what F5 and SPC d d start
 prowl.option.set("cmdline.completion", false)     -- default true: the `:` line lists what Tab completes
 prowl.option.set("text.wrap", false)              -- default true: long lines continue on the next rows
+prowl.option.set("startup.dashboard", false)      -- default true: the start page when started without files; false: an empty buffer
 prowl.option.set("text.colors", false)            -- default true: #rrggbb, rgba(…) shown on their own color
 ```
 
 Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
 (after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`,
 `completion` (Insert mode while the completion menu is open), `palette`, `picker` (before
-`palette` in pickers that take no typing: diagnostics, references), `files` (the file manager).
+`palette` in pickers that take no typing: diagnostics, references), `files` (the file manager),
+`dashboard` (the start page).
 Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
 
 ## Theme

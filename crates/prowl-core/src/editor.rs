@@ -211,6 +211,7 @@ impl Registry {
         crate::cmdline::commands(&mut m);
         crate::vcs::commands(&mut m);
         crate::wrap::commands(&mut m);
+        crate::dashboard::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::color::commands(&mut m);
         crate::compile::commands(&mut m);
@@ -689,6 +690,9 @@ impl Editor {
         let v = &mut self.views[self.focus];
         self.buffers[v.buf].last_sel = v.sel;
         let mut tabs = std::mem::take(&mut v.tabs);
+        if self.buffers[v.buf].dashboard.is_some() {
+            tabs.retain(|b| *b != v.buf); // the start page gives its tab up
+        }
         if !tabs.contains(&buf) {
             tabs.push(buf);
         }
@@ -703,6 +707,7 @@ impl Editor {
         if let Some(b) = self.buffers[buf].build.as_deref_mut() {
             b.check_stale();
         }
+        self.refresh_dashboard(buf);
         self.git_file_refresh(buf);
         self.check_disk();
     }
@@ -783,6 +788,7 @@ impl Editor {
         for p in self.buffers.iter_mut().filter_map(|b| b.md.as_deref_mut()) {
             p.source = p.source.filter(|s| *s != buf).map(|s| if s > buf { s - 1 } else { s });
         }
+        self.refresh_dashboard(self.view().buf); // the last file closed: the start page is back
         self.message = format!("closed {name}");
     }
 
@@ -884,7 +890,7 @@ impl Editor {
             // A closed buffer shifted the ones after it down.
             let shown = if removed && shown > buf { shown - 1 } else { shown };
             let msg = std::mem::take(&mut self.message);
-            if self.views[view].tabs.contains(&shown) {
+            if self.views[view].tabs.contains(&shown) || self.buffers[shown].dashboard.is_some() {
                 self.show_buffer(shown);
             }
             self.message = msg;

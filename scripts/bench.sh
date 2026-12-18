@@ -5,6 +5,8 @@
 # `i` enters Insert mode; KEY=page alternates PageDown/PageUp in Normal mode), plus prowl's
 # PROWL_PRESENT and PROWL_FRAME_LATENCY.
 set -eu
+# Without a file Prowl opens its start page: a file that does not exist gives an empty text buffer.
+[ $# -gt 0 ] || set -- "${TMPDIR:-/tmp}/prowl-bench-$$.txt"
 KEYS=${KEYS:-200}
 GAP=${GAP:-0.05}
 KEY=${KEY:-j}

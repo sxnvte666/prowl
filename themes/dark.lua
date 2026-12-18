@@ -37,7 +37,7 @@ return {
     javascript = "warn", typescript = "info", json = "warn", config = "text_muted", markdown = "text",
     shell = "ok", nix = "info", qml = "ok", go = "info", html = "error", css = "info", scheme = "error",
     image = "syntax.keyword", pdf = "error", archive = "warn", text = "text_muted", binary = "text_muted",
-    build = "text_muted", debug = "error", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
+    build = "text_muted", debug = "error", start = "accent", lock = "text_muted", git = "error", file = "text_muted", terminal = "ok",
   },
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#23222C", fold_text = "text_muted",
@@ -80,6 +80,14 @@ return {
     bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
     selected = "surface_alt", line = "#2B2320", breakpoint = "error", condition = "warn", name = "info",
     value = "syntax.number", type = "text_muted", error = "error", go = "ok",
+  },
+  -- start page: background, cards, borders, the palette bar's border, key caps and their text, text,
+  -- dim text, accent, the selected file and the card under the pointer; sizes (logical pixels):
+  -- the widest the page gets, the icon, the name
+  dashboard = {
+    bg = "bg", panel = "surface", border = "line", input_border = "selection", key_bg = "line", key_text = "popup.doc",
+    text = "text", muted = "text_muted", accent = "accent", selected = "popup.chip",
+    max_width = 960, icon_size = 88, title_size = 44,
   },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor

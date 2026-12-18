@@ -516,9 +516,9 @@ impl TextRenderer {
                 continue;
             }
             let b = &editor.buffers[bi];
-            if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() {
-                // A Markdown preview, build, git or debug buffer: the UI draws it over this background.
-                let bg = if b.md.is_some() { theme.md_bg } else if b.build.is_some() { theme.build_bg } else if b.git.is_some() { theme.git_bg } else { theme.debug_bg };
+            if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() || b.dashboard.is_some() {
+                // A Markdown preview, build, git or debug buffer, or the start page: the UI draws it over this background.
+                let bg = if b.md.is_some() { theme.md_bg } else if b.build.is_some() { theme.build_bg } else if b.git.is_some() { theme.git_bg } else if b.dashboard.is_some() { theme.dash_bg } else { theme.debug_bg };
                 let start = self.instances.len() as u32;
                 self.instances.push(Instance { rect: [r.x, r.y, r.w, r.h], uv: [0.0; 4], color: linear(bg) });
                 self.draws.push((clip, start..start + 1, None));

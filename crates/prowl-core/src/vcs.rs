@@ -187,7 +187,7 @@ pub fn parse_blame(out: &str, now: u64) -> Vec<String> {
 }
 
 /// `3 days ago` for a span of seconds.
-fn ago(s: u64) -> String {
+pub(crate) fn ago(s: u64) -> String {
     let (n, unit) = match s {
         0..60 => return "just now".into(),
         60..3600 => (s / 60, "minute"),

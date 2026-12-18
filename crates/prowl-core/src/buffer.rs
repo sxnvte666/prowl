@@ -126,6 +126,8 @@ pub struct Buffer {
     pub git: Option<Box<crate::git::Git>>,
     /// A debug pane (debug.rs): the session's side pane or console; its text stays empty.
     pub debug: Option<Box<crate::debug::Pane>>,
+    /// The start page (dashboard.rs); its text stays empty and it is never saved.
+    pub dashboard: Option<Box<crate::dashboard::Dashboard>>,
     /// A file's git: gutter marks, state, blame (`Editor::git_file_refresh`).
     pub vcs: Option<Box<crate::vcs::FileGit>>,
     /// Cells a row holds when lines wrap (set by the renderer from the view's width); 0: no wrap.
@@ -147,7 +149,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -238,9 +240,9 @@ impl Buffer {
         self.current != self.saved
     }
 
-    /// An image, terminal, preview, build or git buffer: no text of its own, no modes, never saved.
+    /// An image, terminal, preview, build, git or debug buffer, or the start page: no text of its own, no modes, never saved.
     pub fn special(&self) -> bool {
-        self.picture.is_some() || self.term.is_some() || self.md.is_some() || self.build.is_some() || self.git.is_some() || self.debug.is_some()
+        self.picture.is_some() || self.term.is_some() || self.md.is_some() || self.build.is_some() || self.git.is_some() || self.debug.is_some() || self.dashboard.is_some()
     }
 
     /// Its tab's icon (Nerd Font glyph) and `icon.*` color: by what the buffer is, a file by its name.
@@ -253,6 +255,8 @@ impl Buffer {
             ("\u{f188}", "debug")
         } else if self.build.is_some() {
             ("\u{e779}", "build")
+        } else if self.dashboard.is_some() {
+            ("\u{f015}", "start")
         } else if self.md.is_some() {
             ("\u{f48a}", "markdown")
         } else {
@@ -264,6 +268,9 @@ impl Buffer {
         if let Some(t) = &self.term {
             // the shell's title is in the status line
             return if t.compile { "compile" } else { t.agent.as_ref().map_or("terminal", |a| a.0) }.into();
+        }
+        if self.dashboard.is_some() {
+            return "Start".into();
         }
         if let Some(p) = &self.md {
             return p.title.clone();

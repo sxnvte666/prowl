@@ -212,6 +212,9 @@ impl Editor {
         if self.buf().git.is_some() {
             return &["git", "text"];
         }
+        if self.buf().dashboard.is_some() {
+            return &["dashboard", "text"];
+        }
         if let Some(d) = &self.buf().debug {
             return if d.console { &["debug.console", "text"] } else { &["debug", "text"] };
         }
@@ -1204,6 +1207,9 @@ impl Editor {
         }
         if self.buf().debug.is_some() {
             return "DEBUG";
+        }
+        if self.buf().dashboard.is_some() {
+            return "START";
         }
         match self.vim.mode {
             Mode::Normal => "NORMAL",

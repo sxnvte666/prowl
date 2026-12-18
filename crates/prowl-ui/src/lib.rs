@@ -136,6 +136,8 @@ pub struct Status<'a> {
     pub name: &'a str,
     pub dirty: bool,
     pub message: &'a str,
+    /// Keys of what is shown, dimmed while there is no message (the start page's).
+    pub hints: &'a str,
     /// Keys of an unfinished command.
     pub pending: &'a str,
     /// "recording @a" while a macro records.
@@ -364,6 +366,12 @@ impl StatusBar {
                     PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
                     PaneKind::Build(b) => draw_build(p, area, theme, pane.buf, b, &mut self.md.links, dt),
                     PaneKind::Git(g, menu) => draw_git(p, area, theme, pane.buf, g, *menu, &mut self.md, dt),
+                    PaneKind::Dashboard(d) => {
+                        // Under an overlay the pointer lights nothing.
+                        let at = if palette.is_none() && files.is_none() { s.tabs.pointer } else { [-1.0; 2] };
+                        let at = Pos2::new(at[0], at[1]) / ui.ctx().pixels_per_point();
+                        draw_dashboard(p, area, theme, pane.buf, d, &mut self.md, at, dt)
+                    }
                     PaneKind::Debug(d, dp) if dp.console => draw_debug_console(p, area, theme, d, dp, dt),
                     PaneKind::Debug(d, dp) => draw_debug(p, area, theme, pane.buf, d, dp, &mut self.md.links, dt),
                 };
@@ -394,8 +402,9 @@ impl StatusBar {
             }
             // The message takes what is left between the name and the right side, cut with "…".
             let room = right - theme.padding - x;
-            if room > 0.0 && !s.message.is_empty() {
-                let mut job = LayoutJob::single_section(s.message.to_string(), TextFormat::simple(font.clone(), color(theme.statusline_accent)));
+            let (text, c) = if s.message.is_empty() { (s.hints, theme.statusline_text) } else { (s.message, theme.statusline_accent) };
+            if room > 0.0 && !text.is_empty() {
+                let mut job = LayoutJob::single_section(text.to_string(), TextFormat::simple(font.clone(), color(c)));
                 job.wrap = TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
                 let g = p.layout_job(job);
                 p.galley(Pos2::new(x, y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
@@ -1228,6 +1237,7 @@ pub enum PaneKind<'a> {
     Git(&'a mut prowl_core::git::Git, Option<&'a GitMenu>),
     /// A debug pane (side or console), and the session it shows.
     Debug(&'a prowl_core::debug::Debug, &'a mut prowl_core::debug::Pane),
+    Dashboard(&'a mut prowl_core::dashboard::Dashboard),
 }
 
 /// A key menu: its title and (key, what it does) for each item.
@@ -1240,6 +1250,8 @@ struct PreviewState {
     images: std::collections::HashMap<usize, (egui::TextureHandle, Smooth)>,
     seen: Vec<usize>,
     links: Vec<(Rect, usize, usize)>,
+    /// Prowl's icon on the start page, and the size it was drawn at (physical pixels).
+    icon: Option<(u32, egui::TextureHandle)>,
     tops: Vec<f32>,
     /// Each block's height last frame, to clip one that a `<details>` is opening.
     heights: Vec<f32>,
@@ -1976,6 +1988,156 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     }
     if o.lines.is_empty() {
         pv.text(view.center(), Align2::CENTER_CENTER, "c configure   b build   t test   r run   x clean", font.clone(), color(theme.build_muted));
+    }
+    moving
+}
+
+/// The start page (design artboard "Dashboard"): Prowl's icon and name, a bar that opens the
+/// palette, the recent files with the selected one lit, and cards for the first things to do,
+/// side by side, or stacked in a narrow pane. Fades and rises in. True while anything moves.
+/// shortcut: a pane too short for the page cuts its end off (the keys still work); scroll it if that bites.
+#[allow(clippy::too_many_arguments)]
+fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &mut prowl_core::dashboard::Dashboard, st: &mut PreviewState, pointer: Pos2, dt: f32) -> bool {
+    use prowl_core::dashboard::{CARD, CARDS, PALETTE};
+    d.fade.target = 1.0;
+    d.glide.target = d.selected as f32;
+    let mut moving = d.fade.step(dt, theme.popup_anim_ms) | d.glide.step(dt, theme.popup_anim_ms);
+    let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
+    p.multiply_opacity(d.fade.value);
+    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
+    let (font, mono) = (FontId::proportional(fs), FontId::monospace(fs));
+    let big = FontId::proportional((fs * 1.15).round());
+    let small = FontId::proportional((fs * 0.9).round());
+    let (muted, text, accent) = (color(theme.dash_muted), color(theme.dash_text), color(theme.dash_accent));
+    let w = theme.dash_max_width.min(area.width() - 4.0 * pad);
+    if w <= 0.0 {
+        return moving;
+    }
+    let stacked = w < fs * 48.0;
+    let (bar_h, row_h, card_h) = ((fs * 4.0).round(), (fs * 3.5).round(), (fs * 5.6).round());
+    let head_h = fs * 0.9 + pad * 1.5;
+    let cards_h = 3.0 * card_h + 2.0 * pad;
+    let list_h = row_h * d.recent.len().max(1) as f32;
+    let top_h = theme.dash_icon_size + 3.0 * pad + bar_h + 2.5 * pad;
+    let notes_h = fs * 4.0;
+    let h = top_h + head_h + if stacked { list_h + 2.0 * pad + head_h + cards_h } else { list_h.max(cards_h + notes_h) };
+    let left = (area.center().x - w / 2.0).round();
+    let right = left + w;
+    let mut y = (area.top() + ((area.height() - h) / 2.0).clamp(pad, 4.5 * pad) + (1.0 - d.fade.value) * pad / 2.0).round();
+    let cap = |right: f32, y: f32, key: &str| -> f32 {
+        if key.is_empty() {
+            return right;
+        }
+        let kw = p.layout_no_wrap(key.into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
+        key_cap(&p, right - kw, y, key, theme, [theme.dash_key_bg, theme.dash_key_text]);
+        right - kw
+    };
+    let mut hit = |r: Rect, at: usize| {
+        let r = r.intersect(area);
+        if r.is_positive() {
+            st.links.push((r, buf, at));
+        }
+        r.contains(pointer)
+    };
+
+    // Icon, name, what it is.
+    let side = theme.dash_icon_size;
+    let px = (side * p.ctx().pixels_per_point()).round().max(1.0) as u32;
+    if st.icon.as_ref().is_none_or(|i| i.0 != px) {
+        // A broken icon file leaves the space empty.
+        st.icon = prowl_core::picture::app_icon(px).ok().map(|img| (px, p.ctx().load_texture("app icon", egui::ColorImage::from_rgba_unmultiplied([px as usize; 2], img.as_raw()), egui::TextureOptions::LINEAR)));
+    }
+    if let Some((_, tex)) = &st.icon {
+        p.image(tex.id(), Rect::from_min_size(Pos2::new(left, y), Vec2::splat(side)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    let mid = y + side / 2.0;
+    let tx = left + side + 1.8 * pad;
+    let title = p.layout_no_wrap("Prowl".into(), FontId::new(theme.dash_title_size, egui::FontFamily::Name(BOLD.into())), text);
+    let sub = p.layout_job(clipped("A quiet, fast, tweakable editor.", &big, theme.dash_muted, (right - tx).max(1.0)));
+    let ty = mid - (title.size().y + sub.size().y) / 2.0;
+    let title_right = tx + title.size().x;
+    p.galley(Pos2::new(tx, ty + title.size().y), sub, muted);
+    p.galley(Pos2::new(tx, ty), title, text);
+    let tag = p.layout_no_wrap("pre-alpha".into(), small.clone(), muted);
+    let r = Rect::from_center_size(Pos2::new(right - tag.size().x / 2.0 - pad, mid), tag.size() + Vec2::new(2.0 * pad, pad * 0.7));
+    if r.left() > title_right + pad && !stacked {
+        p.rect_stroke(r, if theme.rounded { r.height() / 2.0 } else { 0.0 }, Stroke::new(theme.border_width, color(theme.dash_border)), StrokeKind::Inside);
+        p.galley(r.min + Vec2::new(pad, pad * 0.35), tag, muted);
+    }
+    y += side + 3.0 * pad;
+
+    // The palette's bar, then the two columns. Highlights fade with the pointer.
+    let mut lit = |p: &egui::Painter, r: Rect, i: usize, border: Rgb| {
+        let g = &mut d.hover[i - CARD];
+        g.target = hit(r, i) as u8 as f32;
+        moving |= g.step(dt, theme.popup_anim_ms);
+        p.rect_filled(r, rad * 1.5, color(theme.dash_panel).lerp_to_gamma(color(theme.dash_selected), g.value));
+        p.rect_stroke(r, rad * 1.5, Stroke::new(theme.border_width, color(border).lerp_to_gamma(accent, 0.5 * g.value)), StrokeKind::Inside);
+    };
+    let key = |i: usize| d.keys.get(i).map_or("", String::as_str);
+    let bar = Rect::from_min_size(Pos2::new(left, y), Vec2::new(w, bar_h));
+    lit(&p, bar, PALETTE, theme.dash_input_border);
+    let by = bar.center().y;
+    let bx = p.text(Pos2::new(left + 1.5 * pad, by), Align2::LEFT_CENTER, ">", FontId::monospace((fs * 1.2).round()), accent).right() + pad;
+    p.text(Pos2::new(bx, by), Align2::LEFT_CENTER, "Type a command", big.clone(), muted);
+    cap(right - 1.5 * pad, by, key(CARDS.len()));
+    y += bar_h + 2.5 * pad;
+
+    let gap = 2.5 * pad;
+    let col = if stacked { w } else { ((w - gap) / 2.0).floor() };
+    let heading = |x: f32, y: f32, s: &str| {
+        p.text(Pos2::new(x, y), Align2::LEFT_TOP, s, small.clone(), muted);
+    };
+    heading(left, y, "RECENT");
+    let rows = y + head_h;
+    let (cx, cy) = if stacked { (left, rows + list_h + 2.0 * pad) } else { (left + col + gap, y) };
+    heading(cx, cy, "START");
+    let cards = cy + head_h;
+    let cw = ((col - pad) / 2.0).floor();
+    for (i, (icon, label, _)) in CARDS.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(cx + (i % 2) as f32 * (cw + pad), cards + (i / 2) as f32 * (card_h + pad)), Vec2::new(cw, card_h));
+        lit(&p, r, CARD + i, theme.dash_border);
+        let m = r.center().y;
+        p.text(Pos2::new(r.left() + 2.2 * pad, m), Align2::CENTER_CENTER, icon, FontId::proportional((fs * 1.5).round()), accent);
+        let end = cap(r.right() - 1.3 * pad, m, key(i));
+        let lx = r.left() + 3.8 * pad;
+        let g = p.layout_job(clipped(label, &font, theme.dash_text, (end - pad / 2.0 - lx).max(1.0)));
+        p.galley(Pos2::new(lx, m - g.size().y / 2.0), g, text);
+    }
+    if !stacked {
+        let mut note = "Click anything, or just press its key.".to_string();
+        if !key(CARDS.len()).is_empty() {
+            note += &format!(" The palette is always one {} away.", key(CARDS.len()));
+        }
+        p.galley(Pos2::new(cx, cards + cards_h + 1.5 * pad), p.layout(note, font.clone(), muted, col), muted);
+    }
+
+    if d.recent.is_empty() {
+        p.text(Pos2::new(left + pad, rows + row_h / 2.0), Align2::LEFT_CENTER, "Files you open show up here", font.clone(), muted);
+        return moving;
+    }
+    let sel = Rect::from_min_size(Pos2::new(left, rows + d.glide.value * row_h), Vec2::new(col, row_h));
+    // The accent bar follows the rounded corners: the row in the accent (its left half, so none
+    // shows at the right corners), then the row again without its first 3 points.
+    let half = Rect::from_min_max(sel.min, Pos2::new(sel.center().x, sel.bottom()));
+    p.with_clip_rect(half.intersect(p.clip_rect())).rect_filled(sel, rad * 1.5, accent);
+    p.rect_filled(Rect::from_min_max(sel.min + Vec2::new(3.0, 0.0), sel.max), rad * 1.5, color(theme.dash_selected));
+    for (i, f) in d.recent.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(left, rows + i as f32 * row_h), Vec2::new(col, row_h));
+        hit(r, i);
+        let m = r.center().y;
+        p.text(Pos2::new(left + 1.2 * pad, m), Align2::LEFT_CENTER, i + 1, FontId::monospace(fs * 0.9), muted);
+        let end = p.text(Pos2::new(r.right() - 1.2 * pad, m), Align2::RIGHT_CENTER, &f.when, small.clone(), muted).left() - pad;
+        // The name first, its directory in what is left.
+        let mut x = left + 4.0 * pad;
+        for (s, font, c) in [(&f.name, &mono, theme.dash_text), (&f.dir, &small, theme.dash_muted)] {
+            if end - x > fs {
+                let g = p.layout_job(clipped(s, font, c, end - x));
+                let gw = g.size().x;
+                p.galley(Pos2::new(x, m - g.size().y / 2.0), g, text);
+                x += gw + pad;
+            }
+        }
     }
     moving
 }
