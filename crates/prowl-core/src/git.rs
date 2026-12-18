@@ -426,13 +426,47 @@ impl Editor {
     }
 
     /// `git.status`: the git buffer of the repository around this file (else the working
-    /// directory), opened in this pane, or shown (and read again) if it is open.
+    /// directory), opened in this pane, or shown (and read again) if it is open. From the start
+    /// page, and where there is no repository, it asks for one first.
     fn open_git(&mut self) {
         let start = self.buf().path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        let root = match git(&start, &["rev-parse", "--show-toplevel"]) {
-            Ok(r) => PathBuf::from(r.trim_end()),
-            Err(e) => return self.message = e,
+        if self.buf().dashboard.is_some() {
+            // Filled in with the repository Prowl runs in, so Enter opens that one.
+            let root = git(&start, &["rev-parse", "--show-toplevel"]).map_or(start, |r| PathBuf::from(r.trim_end()));
+            return self.ask_repo(&root);
+        }
+        if let Err(e) = self.open_repo(&start) {
+            self.message = e;
+            self.ask_repo(&start);
+        }
+    }
+
+    fn ask_repo(&mut self, dir: &Path) {
+        let dir = crate::palette::tilde(&crate::lsp::abs(dir));
+        self.palette = Some(Palette::new(crate::palette::Kind::Repo, Vec::new(), format!("{}/", dir.trim_end_matches('/'))));
+    }
+
+    /// Enter on a path: `./`, a repository or a typed path opens it, another folder is gone into.
+    /// A path that is not in a repository says so and stays in the prompt.
+    pub(crate) fn git_repo_accept(&mut self, p: &Palette) {
+        let (typed, into) = match p.selected_item() {
+            Some("./") => (p.dir_part().to_string(), false),
+            Some(d) => (format!("{}{d}", p.dir_part()), true),
+            None => (p.input.clone(), false),
         };
+        let path = crate::palette::expand(if typed.is_empty() { "." } else { &typed });
+        if !(into && !path.join(".git").exists()) {
+            match self.open_repo(&path) {
+                Ok(()) => return,
+                Err(e) => self.message = e,
+            }
+        }
+        self.palette = Some(Palette::new(crate::palette::Kind::Repo, Vec::new(), typed));
+    }
+
+    /// Shows the git buffer of the repository around `dir`.
+    fn open_repo(&mut self, dir: &Path) -> Result<(), String> {
+        let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
         let i = match self.git_buffer(&root) {
             Some(i) => i,
             None => {
@@ -444,6 +478,7 @@ impl Editor {
         };
         self.show_buffer(i);
         self.message.clear();
+        Ok(())
     }
 
     /// Runs `git args…` (with the selected file's path when `file`), then reads the status again.
@@ -841,6 +876,42 @@ mod tests {
         for k in ks.split(' ') {
             e.key(k, (k.chars().count() == 1).then_some(k));
         }
+    }
+
+    #[test]
+    fn asks_for_a_repository_outside_one_and_from_the_start_page() {
+        let (t, _) = repo("ask/inner/proj");
+        let (outer, inner) = (t.parent().unwrap().parent().unwrap().to_path_buf(), t.parent().unwrap().to_path_buf());
+        let file = outer.join("x.txt");
+        std::fs::write(&file, "x\n").unwrap();
+        let mut e = Editor::new(vec![Buffer::open(&file).unwrap()], Box::new(NoClip));
+        let rows = |e: &Editor| e.palette.as_ref().map(|p| p.matches.iter().map(|m| p.item(m.0).to_string()).collect::<Vec<_>>());
+        e.open_git();
+        let folder = inner.file_name().unwrap().to_string_lossy().into_owned() + "/";
+        assert_eq!(rows(&e), Some(vec![folder]), "asked, folders only: {}", e.message);
+        e.key("enter", None);
+        assert_eq!(rows(&e).unwrap().len(), 1, "a folder that is no repository is gone into");
+        e.key("enter", None);
+        assert!(e.palette.is_none() && e.buf().git.as_ref().is_some_and(|g| g.root == std::fs::canonicalize(&t).unwrap()), "a repository opens: {}", e.message);
+
+        // A typed path in no repository: said, and the prompt stays.
+        e.show_buffer(0);
+        e.open_git();
+        for _ in 0..2 {
+            e.key("z", Some("z"));
+        }
+        e.key("enter", None);
+        assert!(e.palette.as_ref().is_some_and(|p| p.input.ends_with("/zz")) && !e.message.is_empty());
+        e.key("escape", None);
+
+        // From the start page it always asks, filled in with the repository of the working directory.
+        e.start_dashboard();
+        e.show_buffer(0);
+        e.key("g", Some("g"));
+        assert_eq!(rows(&e).unwrap()[0], "./", "{}", e.palette.as_ref().unwrap().input);
+        e.key("enter", None);
+        assert!(e.palette.is_none() && e.buf().git.is_some());
+        std::fs::remove_dir_all(&outer).unwrap();
     }
 
     #[test]

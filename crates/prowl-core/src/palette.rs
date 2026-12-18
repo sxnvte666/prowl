@@ -39,6 +39,9 @@ pub enum Kind {
     /// File manager prompts: a new entry's name, the selected entry's new name.
     FileNew,
     FileRename,
+    /// `git.status` away from a repository: the path of one, its folders listed as for Open, with
+    /// `./` (the folder typed so far) first when that is in a repository.
+    Repo,
     /// The git buffer's new branch name: no list.
     Branch,
     /// The debugger's prompts (debug.rs), by what they ask: no list.
@@ -113,7 +116,7 @@ pub struct Palette {
     pub matches: Vec<(usize, Vec<u32>)>,
     pub selected: usize,
     matcher: Matcher,
-    /// Kind::Open: the directory part of the input that `items` lists.
+    /// Kind::Open and Repo: the directory part of the input that `items` lists.
     listed: Option<String>,
     /// Pickers: each item's location (empty for the plain palette).
     pub locs: Vec<Loc>,
@@ -155,7 +158,7 @@ pub fn expand(path: &str) -> PathBuf {
 
 impl Palette {
     pub fn new(kind: Kind, items: Vec<String>, input: String) -> Self {
-        let config = if kind == Kind::Open { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
+        let config = if matches!(kind, Kind::Open | Kind::Repo) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
         let mut p = Self {
             kind,
             input,
@@ -252,6 +255,7 @@ impl Palette {
             Kind::Buffers => "buffers",
             Kind::FileNew => "new (end with / for a folder)",
             Kind::FileRename => "rename to",
+            Kind::Repo => "git repository",
             Kind::Branch => "new branch",
             Kind::Agent => "agent",
             Kind::Debug(what) => what,
@@ -383,7 +387,7 @@ impl Palette {
         self.matches.get(self.selected).map(|(i, _)| self.items[*i].as_str())
     }
 
-    /// Kind::Open: the input up to and including its last '/'.
+    /// Kind::Open and Repo: the input up to and including its last '/'.
     pub fn dir_part(&self) -> &str {
         &self.input[..self.input.rfind('/').map_or(0, |i| i + 1)]
     }
@@ -396,11 +400,18 @@ impl Palette {
     /// Re-filters after the input changed.
     pub fn refresh(&mut self) {
         let mut needle = self.input.as_str();
-        if self.kind == Kind::Open {
+        if matches!(self.kind, Kind::Open | Kind::Repo) {
             let dir = self.dir_part().to_string();
             needle = &self.input[dir.len()..];
             if self.listed.as_deref() != Some(&dir) {
                 self.items = list_dir(&dir);
+                if self.kind == Kind::Repo {
+                    self.items.retain(|i| i.ends_with('/') && i != ".git/");
+                    let here = std::fs::canonicalize(if dir.is_empty() { PathBuf::from(".") } else { expand(&dir) });
+                    if here.is_ok_and(|d| d.ancestors().any(|a| a.join(".git").exists())) {
+                        self.items.insert(0, "./".into());
+                    }
+                }
                 self.listed = Some(dir);
             }
         }

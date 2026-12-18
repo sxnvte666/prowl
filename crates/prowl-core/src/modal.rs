@@ -1037,6 +1037,7 @@ impl Editor {
             PaletteKind::Completion => {}
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
+            PaletteKind::Repo => self.git_repo_accept(p),
             PaletteKind::Branch => self.git_branch_new(&p.input),
             PaletteKind::Debug(what) => self.debug_prompt(what, &p.input),
             PaletteKind::Compile => self.compile_set(&p.input),
