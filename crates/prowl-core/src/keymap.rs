@@ -730,6 +730,7 @@ impl Default for Keymaps {
         bind("question", &[
             ("y", "palette.accept"),
             ("n", "palette.close"),
+            ("escape", "palette.close"),
         ]);
         bind("picker", &[
             ("j", "palette.next"),

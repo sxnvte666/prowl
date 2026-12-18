@@ -51,6 +51,8 @@ pub enum Kind {
     ProjectName,
     ProjectPath,
     UseProject,
+    /// `history.clear`'s question, and once more to be sure (true).
+    ClearHistory(bool),
     /// The git buffer's new branch name: no list.
     Branch,
     /// The debugger's prompts (debug.rs), by what they ask: no list.
@@ -251,7 +253,7 @@ impl Palette {
         match self.kind {
             Kind::Diagnostics | Kind::Locations(_) => false,
             Kind::Keymap | Kind::About => self.searching,
-            Kind::Color | Kind::NewProject | Kind::UseProject => false,
+            Kind::Color | Kind::NewProject | Kind::UseProject | Kind::ClearHistory(_) => false,
             _ => true,
         }
     }
@@ -283,7 +285,7 @@ impl Palette {
             Kind::Repo => "git repository",
             Kind::Project => "open project",
             Kind::Projects => "projects",
-            Kind::NewProject | Kind::UseProject => &self.list.1,
+            Kind::NewProject | Kind::UseProject | Kind::ClearHistory(_) => &self.list.1,
             Kind::ProjectName => "project name",
             Kind::ProjectPath => "project path",
             Kind::Branch => "new branch",

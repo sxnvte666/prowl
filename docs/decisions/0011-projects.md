@@ -19,5 +19,8 @@ Date: 2026-12-18. Status: done (M7), to be judged in use (owner).
   before Enter on the path. There Enter takes the path as typed and Tab completes, since a folder
   that looks like it must not be picked instead. A folder that is a project already is opened.
 - **Questions** are a palette kind without typing (layer `question`: `y`, `n`; Enter and Esc too).
+- **Clearing the history** (owner; `history.clear`): asks twice, then removes the lists in the state
+  directory (commands, `:` lines, recent files, projects). Only `y` is a yes there: the Enter that
+  ran it from the palette must not answer. Plugins' data and the project that is open stay.
 - Recent ones are in `<state>/projects`. The start page got two cards, `p` and `P`; recent
   projects there are for the redesign.

@@ -46,7 +46,7 @@ impl Editor {
     }
 
     /// A yes or no question: `about` is what it is about, for the answer.
-    fn ask(&mut self, kind: Kind, question: String, about: &str) {
+    pub(crate) fn ask(&mut self, kind: Kind, question: String, about: &str) {
         let mut p = Palette::new(kind, Vec::new(), String::new());
         p.list = (about.into(), question);
         self.palette = Some(p);

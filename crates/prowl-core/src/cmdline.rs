@@ -23,6 +23,26 @@ impl Editor {
         std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
     }
 
+    /// `y` to `history.clear`'s question: asks again, then (`sure`) forgets the commands run, the `:`
+    /// lines, the recent files and the projects. What plugins keep (playtime's hours) stays.
+    pub(crate) fn clear_history(&mut self, sure: bool) {
+        if !sure {
+            return self.ask(Kind::ClearHistory(true), "really clear it? this cannot be undone. y/n".into(), "");
+        }
+        self.message = "history cleared".into();
+        for name in ["commands", "history", "recent", "projects"] {
+            let Some(f) = self.state_file(name) else { continue };
+            if let Err(e) = std::fs::remove_file(&f)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                self.message = format!("{}: {e}", f.display());
+            }
+        }
+        for bi in 0..self.buffers.len() {
+            self.refresh_dashboard(bi);
+        }
+    }
+
     /// Moves `entry` to the end of list `name` (adding it), keeping the last `MAX`.
     pub(crate) fn push_list(&mut self, name: &str, entry: &str) {
         let Some(f) = self.state_file(name) else { return };
@@ -114,6 +134,7 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
     let cmds: &[(&'static str, crate::editor::Command)] = &[
         ("cmdline.complete", |e| e.ex_complete(true)),
         ("cmdline.complete_prev", |e| e.ex_complete(false)),
+        ("history.clear", |e| e.ask(Kind::ClearHistory(false), "clear the history of commands, files and projects? y/n".into(), "")),
         ("cmdline.history_back", |e| e.ex_history(true)),
         ("cmdline.history_forward", |e| e.ex_history(false)),
     ];
@@ -171,6 +192,30 @@ mod tests {
         typed(&mut e, "wq");
         e.key("tab", None);
         assert_eq!(e.palette.as_ref().unwrap().input, "wq");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_clears_after_two_yeses() {
+        let dir = std::env::temp_dir().join(format!("prowl-clear-history-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("store")).unwrap();
+        let mut e = Editor::new(vec![Buffer::new("x", None)], Box::new(NoClip));
+        e.recent_file = Some(dir.join("recent"));
+        let lists = ["commands", "history", "recent", "projects"];
+        for n in lists.iter().chain(&["store/playtime.lua"]) {
+            std::fs::write(dir.join(n), "x\n").unwrap();
+        }
+        let left = || lists.iter().filter(|n| dir.join(n).exists()).count();
+        for keys in [&["n"][..], &["escape"], &["enter", "enter", "n"], &["y", "n"], &["y", "enter", "escape"]] {
+            e.run_name("history.clear");
+            keys.iter().for_each(|k| e.key(k, None));
+            assert!(left() == 4 && e.palette.is_none(), "{keys:?}");
+        }
+        e.run_name("history.clear");
+        e.key("y", Some("y"));
+        e.key("y", Some("y"));
+        assert_eq!((left(), e.message.as_str(), e.palette.is_none()), (0, "history cleared", true));
+        assert!(dir.join("store/playtime.lua").exists(), "plugins keep theirs");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
