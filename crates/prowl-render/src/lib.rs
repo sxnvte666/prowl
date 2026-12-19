@@ -753,6 +753,11 @@ impl TextRenderer {
                             let xb = shaped.x_at(b(d.end)).max(xa + cw);
                             self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.diagnostic[d.severity as usize - 1]));
                         }
+                        for &(s, e) in b.snippet.iter().flat_map(|s| s.left()).filter(|(s, e)| s < e && *s <= le && *e >= ls) {
+                            let b = |c: usize| rope.char_to_byte(c.clamp(ls, le)) - lb;
+                            let (xa, xb) = (shaped.x_at(b(s)), shaped.x_at(b(e)));
+                            self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.snippet));
+                        }
                         if let Some((a, e)) = link.filter(|(a, e)| *a < leb && *e > lb) {
                             let (xa, xb) = (shaped.x_at(a.max(lb) - lb), shaped.x_at(e.min(leb) - lb));
                             self.instances.push(solid([ox + xa, y + lh - thin, xb - xa, thin], theme.link));

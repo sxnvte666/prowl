@@ -234,6 +234,7 @@ impl Registry {
         crate::cmdline::commands(&mut m);
         crate::vcs::commands(&mut m);
         crate::wrap::commands(&mut m);
+        crate::snippet::commands(&mut m);
         crate::dashboard::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::color::commands(&mut m);

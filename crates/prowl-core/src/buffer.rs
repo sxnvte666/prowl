@@ -113,6 +113,8 @@ pub struct Buffer {
     /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
     /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
     pub cursors: Vec<Cursor>,
+    /// The placeholders of an accepted completion, while they are filled in (snippet.rs).
+    pub snippet: Option<crate::snippet::Snippet>,
     /// Edits not yet applied to the other views of this buffer and its breakpoints (`Editor::move_marks`).
     pub(crate) edits: Vec<Splice>,
     /// An image buffer's picture (picture.rs); its text stays empty and it is never saved.
@@ -151,7 +153,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -311,7 +313,11 @@ impl Buffer {
     fn splice(&mut self, at: usize, n: usize, text: &str) {
         let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
         let at_start = self.rope.line_to_char(last) == at + n;
-        self.edits.push(Splice { at, n, len: text.chars().count(), first, last, added: text.matches('\n').count(), at_start });
+        let moved = Splice { at, n, len: text.chars().count(), first, last, added: text.matches('\n').count(), at_start };
+        self.edits.push(moved);
+        if self.snippet.as_mut().is_some_and(|s| !s.splice(&moved)) {
+            self.snippet = None;
+        }
         if let Some(s) = &mut self.syntax {
             s.edit(&self.rope, at, n, text);
         }

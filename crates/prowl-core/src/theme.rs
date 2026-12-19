@@ -57,6 +57,7 @@ pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("fold_text", "text_muted"),
     ("scrollbar", "text_muted"),
     ("link", "accent"),
+    ("snippet", "accent"),
     ("gutter.number", "text_muted"),
     ("gutter.number_current", "accent"),
     ("gutter.diff.add", "ok"),
@@ -231,6 +232,8 @@ pub struct Theme {
     pub diagnostic: [Rgb; 4],
     /// Text that Ctrl+click goes to the definition of, while Ctrl is held.
     pub link: Rgb,
+    /// The line under placeholders still to fill in.
+    pub snippet: Rgb,
     /// The bar at a pane's right edge while the wheel scrolls it: color, opacity (0..1), width
     /// (logical pixels; 0: none), and how long it stays after the last turn of the wheel.
     pub scrollbar: Rgb,
@@ -473,6 +476,7 @@ impl Theme {
             fold: color(t, "fold")?,
             fold_text: color(t, "fold_text")?,
             link: color(t, "link")?,
+            snippet: color(t, "snippet")?,
             scrollbar: color(t, "scrollbar")?,
             scrollbar_opacity: num(t, "ui.scrollbar_opacity")?.clamp(0.0, 1.0),
             scrollbar_width: num(t, "ui.scrollbar_width")?,

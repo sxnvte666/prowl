@@ -696,7 +696,11 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         }
     } else {
         let input = p.text(Pos2::new(prompt.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-        p.rect_filled(Rect::from_min_size(Pos2::new(caret_x(p, input.left(), pal, font), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+        let caret = caret_x(p, input.left(), pal, font);
+        if let Some(rest) = pal.suggestion() {
+            p.text(Pos2::new(caret, y), Align2::LEFT_CENTER, rest, font.clone(), color(theme.popup_muted));
+        }
+        p.rect_filled(Rect::from_min_size(Pos2::new(caret, y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
     }
 
     let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + rh), frame.max - Vec2::new(theme.border_width, foot));

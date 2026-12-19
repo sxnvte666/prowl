@@ -29,6 +29,7 @@ pub mod picture;
 pub mod plugin;
 pub mod project;
 pub mod search;
+pub mod snippet;
 pub mod syntax;
 pub mod terminal;
 pub mod theme;

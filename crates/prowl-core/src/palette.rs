@@ -163,7 +163,7 @@ pub struct Palette {
 pub fn list_dir(dir: &str) -> Vec<String> {
     let path = if dir.is_empty() { PathBuf::from(".") } else { expand(dir) };
     let mut items: Vec<String> = std::fs::read_dir(path).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned() + if e.path().is_dir() { "/" } else { "" }).collect()).unwrap_or_default();
-    items.sort();
+    items.sort_by(|a, b| a.trim_end_matches('/').cmp(b.trim_end_matches('/'))); // `prowl/` before `prowl-git-test/`
     items
 }
 
@@ -179,6 +179,13 @@ pub fn expand(path: &str) -> PathBuf {
 /// then past the word (`~/dev/prowl/` leaves `~/dev/`).
 pub fn last_word(s: &str) -> usize {
     s.trim_end_matches(|c: char| !c.is_alphanumeric()).trim_end_matches(char::is_alphanumeric).len()
+}
+
+/// What `row` has after `typed`, which it starts with in any case; None when it does not, or has nothing more.
+fn rest<'a>(row: &'a str, typed: &str) -> Option<&'a str> {
+    let mut left = row.chars();
+    let starts = typed.chars().all(|t| left.next().is_some_and(|r| r.to_lowercase().eq(t.to_lowercase())));
+    (starts && !left.as_str().is_empty()).then_some(left.as_str())
 }
 
 impl Palette {
@@ -442,6 +449,41 @@ impl Palette {
         }
     }
 
+    /// The selected row when it starts with what is typed, and the part still missing.
+    fn suggested(&self) -> Option<(&str, &str)> {
+        let typed = self.input.get(self.skip..).filter(|t| !t.is_empty() && self.back == 0 && self.suggests())?;
+        let i = self.matches.get(self.selected)?.0;
+        // A command by its title, else by its name.
+        [Some(&self.items[i]), self.ids.get(i)].into_iter().flatten().find_map(|row| Some((row.as_str(), rest(row, typed)?)))
+    }
+
+    /// Whether this list suggests the rest of what is typed, rows that start with it first.
+    fn suggests(&self) -> bool {
+        !self.is_picker() && !matches!(self.kind, Kind::Keymap | Kind::About | Kind::Completion)
+    }
+
+    /// What the selected row adds to the typed text, drawn dimmed after the caret: `nfig (init.lua)`
+    /// for `Open co`, `owl/` for `~/dev/pr`.
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggested().map(|s| s.1)
+    }
+
+    /// Takes the suggestion, written as its row is; false when there is none.
+    fn complete(&mut self) -> bool {
+        let Some(row) = self.suggested().map(|s| s.0.to_string()) else { return false };
+        self.input.truncate(self.skip);
+        self.input.push_str(&row);
+        self.refresh();
+        true
+    }
+
+    /// Tab: takes the suggestion, else moves to the next row.
+    pub fn complete_or_step(&mut self) {
+        if !self.complete() {
+            self.step(true);
+        }
+    }
+
     pub fn step(&mut self, forward: bool) {
         let n = self.matches.len().max(1);
         self.selected = if forward { (self.selected + 1) % n } else { (self.selected + n - 1) % n };
@@ -497,7 +539,13 @@ impl Palette {
                 scored.push((score, i, Vec::new())); // matched the command name: nothing in the title to light
             }
         }
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        if self.suggests() {
+            // Rows that start with the typed text come first, so there is one to suggest.
+            let starts = |i: usize| self.items[i] == needle || rest(&self.items[i], needle).is_some();
+            scored.sort_by_cached_key(|s| (!starts(s.1), std::cmp::Reverse(s.0), s.1));
+        } else {
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        }
         self.matches.extend(scored.into_iter().map(|(_, i, idx)| (i, idx)));
     }
 }
@@ -550,6 +598,41 @@ mod tests {
         p.preview_of = Some(0);
         p.clear();
         assert_eq!((p.preview_of, p.matches.len()), (None, 0), "a new search previews again");
+    }
+
+    #[test]
+    fn suggests_the_rest_of_what_is_typed() {
+        let mut p = Palette::commands(["config.open", "terminal.open", "dashboard.open"].into_iter(), &[]);
+        let typed = |p: &mut Palette, t: &str| {
+            p.input = t.into();
+            p.refresh();
+            p.suggestion().map(String::from)
+        };
+        assert_eq!(typed(&mut p, ""), None);
+        assert_eq!(typed(&mut p, "open co").as_deref(), Some("nfig (init.lua)"));
+        assert_eq!(typed(&mut p, "config.o").as_deref(), Some("pen"), "by its name");
+        assert_eq!(typed(&mut p, "cnfg"), None, "only what continues the typed text");
+        typed(&mut p, "open co");
+        p.back = 1;
+        assert_eq!(p.suggestion(), None, "the caret is not at the end");
+        p.back = 0;
+        p.complete_or_step();
+        assert_eq!((p.input.as_str(), p.suggestion(), p.selected_id()), ("Open Config (init.lua)", None, Some("config.open")));
+        typed(&mut p, "");
+        p.complete_or_step();
+        assert_eq!(p.selected, 1, "nothing suggested: the next row");
+
+        let dir = std::env::temp_dir().join(format!("prowl-suggest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("prowl/crates")).unwrap();
+        std::fs::create_dir_all(dir.join("prowl-git-test")).unwrap();
+        let mut p = Palette::new(Kind::Open, Vec::new(), format!("{}/pr", dir.display()));
+        assert_eq!(p.suggestion(), Some("owl/"), "`prowl-git-test/` comes after it");
+        p.complete_or_step();
+        assert!(p.input.ends_with("/prowl/") && p.suggestion().is_none(), "{}", p.input);
+        p.type_text("c");
+        p.refresh();
+        assert_eq!(p.suggestion(), Some("rates/"), "on into the folder");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

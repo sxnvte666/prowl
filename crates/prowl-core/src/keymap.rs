@@ -7,13 +7,13 @@
 use std::collections::HashMap;
 
 /// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
-/// while the completion menu is open), then the palette buffer type (`picker` first for pickers
+/// while the completion menu is open, `snippet` while placeholders are filled in), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), yes or no questions, the `:s///c` confirm prompt, the file manager (with
 /// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 29] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 30] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -485,6 +485,7 @@ impl Default for Keymaps {
             ("C-y", "completion.accept"),
             ("C-e", "completion.close"),
         ]);
+        bind("snippet", &[("tab", "snippet.next"), ("S-tab", "snippet.prev")]);
         bind("text.motion", &[
             ("h", "motion.left"),
             ("left", "motion.left"),
@@ -715,7 +716,7 @@ impl Default for Keymaps {
             ("C-right", "palette.word_right"),
             ("enter", "palette.accept"),
             ("down", "palette.next"),
-            ("tab", "palette.next"),
+            ("tab", "palette.complete"),
             ("C-n", "palette.next"),
             ("C-j", "palette.next"),
             ("up", "palette.prev"),

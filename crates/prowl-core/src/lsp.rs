@@ -66,6 +66,8 @@ pub struct Item {
     pub label: String,
     pub detail: String,
     insert: String,
+    /// `insert` has placeholders (snippet.rs).
+    snippet: bool,
     /// Where the server's edit starts, when it gave one; it ends at the cursor.
     edit_start: Option<usize>,
     /// Edits elsewhere (imports), applied with the item.
@@ -154,7 +156,8 @@ pub(crate) enum In {
 
 enum Pending {
     Initialize,
-    Completion { buf: usize },
+    /// The word being completed starts at `start`.
+    Completion { buf: usize, start: usize },
     /// Go to definition, implementation or type definition: what it was, for "no ..." messages.
     Jump(&'static str),
     References,
@@ -212,6 +215,13 @@ pub struct Lsp {
     actions: Vec<(usize, lt::CodeActionOrCommand)>,
     /// Diagnostics of files that are not open, as picker rows (message, location), by path.
     pub files: HashMap<PathBuf, Vec<(String, Loc)>>,
+}
+
+impl Lsp {
+    /// Closes the menu, and asks for none.
+    pub(crate) fn close_completion(&mut self) {
+        (self.completion, self.want_completion) = (None, false);
+    }
 }
 
 /// `file://` URI of an absolute path, percent-encoding everything but unreserved chars and `/`.
@@ -483,11 +493,12 @@ impl Client {
                 "initializationOptions": c.server.options,
                 "capabilities": {
                     "general": { "positionEncodings": ["utf-32", "utf-16"] },
-                    "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true } },
+                    // Only for the server that takes its options no other way: others could reset theirs.
+                    "workspace": { "configuration": c.server.program() == "lua-language-server", "applyEdit": true, "workspaceEdit": { "documentChanges": true } },
                     "textDocument": {
                         "synchronization": { "didSave": true },
                         "publishDiagnostics": { "versionSupport": true },
-                        "completion": { "completionItem": { "snippetSupport": false } },
+                        "completion": { "completionItem": { "snippetSupport": true } },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
                         "definition": {}, "typeDefinition": {}, "implementation": {},
                         "rename": {},
@@ -666,8 +677,8 @@ impl Editor {
             return;
         }
         let Some((ci, params)) = self.at_cursor() else { return };
-        let buf = self.view().buf;
-        self.lsp.clients[ci].request("textDocument/completion", params, Pending::Completion { buf });
+        let (buf, start) = (self.view().buf, word_start(&self.buf().rope, self.view().sel.head));
+        self.lsp.clients[ci].request("textDocument/completion", params, Pending::Completion { buf, start });
     }
 
     /// The path being typed at the cursor: its folder as written, and the char where its last name starts.
@@ -690,7 +701,7 @@ impl Editor {
         names.sort_by_key(|n| n.starts_with('.')); // hidden ones last
         let typed: String = self.buf().rope.slice(start..self.view().sel.head).into();
         // A folder goes in without its `/`: typing that lists it, and Enter after a whole path is a new line.
-        let items: Vec<Item> = names.iter().map(|n| Item { label: n.clone(), detail: String::new(), insert: n.trim_end_matches('/').into(), edit_start: None, additional: Vec::new() }).collect();
+        let items: Vec<Item> = names.iter().map(|n| Item { label: n.clone(), detail: String::new(), insert: n.trim_end_matches('/').into(), snippet: false, edit_start: None, additional: Vec::new() }).collect();
         if items.iter().any(|i| i.insert == typed) {
             return None;
         }
@@ -707,6 +718,11 @@ impl Editor {
                 self.lsp.completion = None;
             }
             self.lsp.want_completion = self.lsp.completion.is_none();
+            return;
+        }
+        // A number is no name: `8` is not the start of `utf8`.
+        let rope = &self.buf().rope;
+        if is_word(c) && rope.char(word_start(rope, self.view().sel.head - 1)).is_ascii_digit() {
             return;
         }
         let Some(doc) = &self.buf().lsp else { return };
@@ -749,19 +765,31 @@ impl Editor {
         }
     }
 
+    /// Whether the selected item is already typed in full.
+    pub(crate) fn completion_typed_out(&self) -> bool {
+        let Some(c) = &self.lsp.completion else { return false };
+        let head = self.view().sel.head;
+        let item = c.menu.matches.get(c.menu.selected).map(|m| &c.items[m.0]);
+        item.is_some_and(|i| !i.snippet && c.start <= head && self.buf().rope.slice(c.start..head) == i.insert.as_str())
+    }
+
     fn completion_accept(&mut self) {
         let Some(c) = self.lsp.completion.take() else { return };
         let Some(&(i, _)) = c.menu.matches.get(c.menu.selected) else { return };
         let item = &c.items[i];
         let head = self.view().sel.head;
         let start = item.edit_start.unwrap_or(c.start).min(head);
-        self.edit_at(start..head, &item.insert, start + item.insert.chars().count(), Some(Group::Typing));
+        if item.snippet {
+            self.insert_snippet(start, head, &item.insert);
+        } else {
+            self.edit_at(start..head, &item.insert, start + item.insert.chars().count(), Some(Group::Typing));
+        }
         if !item.additional.is_empty() {
             let bi = self.views[self.focus].buf;
             let utf16 = self.buffers[bi].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].utf16);
-            let head = self.view().sel.head;
-            let head = apply_edits(&mut self.buffers[bi], &item.additional, utf16, head);
-            self.set_sel(Sel::at(head));
+            let Sel { anchor, head } = self.view().sel;
+            let moved = apply_edits(&mut self.buffers[bi], &item.additional, utf16, head);
+            self.set_sel(Sel { anchor: moved - (head - anchor), head: moved }); // a placeholder stays selected
         }
     }
 
@@ -850,6 +878,11 @@ impl Editor {
                 }
                 json!({ "applied": applied.is_ok() })
             }
+            "workspace/configuration" => {
+                let options = &self.lsp.clients[ci].server.options;
+                let section = |i: &Value| options.as_ref().and_then(|o| o.get(i["section"].as_str()?)).cloned().unwrap_or_default();
+                v["params"]["items"].as_array().map(|items| items.iter().map(section).collect()).unwrap_or_default()
+            }
             _ => Value::Null,
         };
         self.lsp.clients[ci].reply(id, result);
@@ -874,7 +907,7 @@ impl Editor {
                 c.ready = true;
                 c.notify("initialized", json!({}));
             }
-            Pending::Completion { buf } => {
+            Pending::Completion { buf, start } => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::CompletionResponse>>(result) else { return };
                 // A path typed meanwhile keeps its own menu.
                 if buf != self.view().buf || !self.vim.mode.is_typing() || self.lsp.completion.as_ref().is_some_and(|c| c.path) {
@@ -887,7 +920,10 @@ impl Editor {
                 items.sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
                 let rope = &self.buffers[buf].rope;
                 let head = self.view().sel.head;
-                let start = word_start(rope, head);
+                // The cursor went on to another word, or a placeholder is selected.
+                if word_start(rope, head) != start || !self.view().sel.range().is_empty() {
+                    return;
+                }
                 let filters = items.iter().map(|i| i.filter_text.clone().unwrap_or_else(|| i.label.clone())).collect();
                 let items: Vec<Item> = items
                     .into_iter()
@@ -899,6 +935,7 @@ impl Editor {
                         Item {
                             detail: i.label_details.as_ref().and_then(|d| d.description.clone()).or(i.detail).unwrap_or_default(),
                             insert: edit.as_ref().map(|e| e.1.clone()).or(i.insert_text).unwrap_or_else(|| i.label.clone()),
+                            snippet: i.insert_text_format == Some(lt::InsertTextFormat::SNIPPET),
                             edit_start: edit.map(|e| to_char(rope, e.0, utf16)),
                             additional: i.additional_text_edits.unwrap_or_default(),
                             label: i.label,
@@ -1321,6 +1358,11 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
         ("lsp.code_action", Editor::code_actions),
         ("completion.open", |e| {
             e.lsp.completion = None;
+            // On a placeholder the item replaces it, as typing does.
+            if e.buf().snippet.is_some() && !e.view().sel.range().is_empty() {
+                let r = e.view().sel.range();
+                e.edit_at(r.clone(), "", r.start, None);
+            }
             e.request_completion();
         }),
         ("completion.next", |e| {
@@ -1511,6 +1553,39 @@ mod tests {
         e.lsp.hover = None;
         e.show_hover(None, 0, 4, true, "srv".into(), false, 2);
         assert!(e.lsp.hover.is_none() && e.message.is_empty(), "nothing to show: silent for the mouse");
+    }
+
+    #[test]
+    fn tab_in_a_parameter_accepts_then_goes_on() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(vec![Buffer::new("ini", None)], Box::new(NoClip));
+        let menu = |e: &mut Editor, start: usize, typed: &str, items: &[(&str, bool)]| {
+            let labels = items.iter().map(|i| i.0.to_string()).collect();
+            let items = items.iter().map(|i| Item { label: i.0.into(), detail: String::new(), insert: i.0.into(), snippet: i.1, edit_start: None, additional: Vec::new() }).collect();
+            e.lsp.completion = Some(Completion { buf: 0, start, items, menu: Palette::new(PaletteKind::Completion, labels, typed.into()), incomplete: false, path: false });
+        };
+        let key = |e: &mut Editor, k: &str| e.key(k, (k.len() == 1).then_some(k));
+        key(&mut e, "A");
+        menu(&mut e, 0, "ini", &[("init(${1:int w}, ${2:int h})", true)]);
+        e.lsp.completion.as_mut().unwrap().items[0].additional = vec![lt::TextEdit { range: Default::default(), new_text: "use x;\n".into() }];
+        key(&mut e, "tab");
+        let picked = |e: &Editor| e.buf().rope.slice(e.view().sel.range()).to_string();
+        assert_eq!(e.buf().rope.to_string(), "use x;\ninit(int w, int h)");
+        assert_eq!(picked(&e), "int w", "selected, below the added import");
+        "sc".chars().for_each(|c| key(&mut e, &c.to_string()));
+        menu(&mut e, 12, "sc", &[("screen", false)]);
+        key(&mut e, "tab");
+        assert_eq!(e.buf().rope.to_string(), "use x;\ninit(screen, int h)", "accepted");
+        menu(&mut e, 12, "screen", &[("screen", false)]);
+        key(&mut e, "tab");
+        assert_eq!(picked(&e), "int h", "typed in full: goes on");
+        assert!(e.lsp.completion.is_none());
     }
 
     #[test]

@@ -80,7 +80,7 @@ pub fn builtin() -> Vec<Arc<Spec>> {
         spec("rust", &["rs"], "tree-sitter/tree-sitter-rust", "77a3747266f4d621d0757825e6b11edcbf991ca5", "rust-analyzer", &["Cargo.lock", "Cargo.toml", ".git"], Some(json!({ "check": { "command": "clippy" } }))),
         spec("c", &["c", "h"], "tree-sitter/tree-sitter-c", "b780e47fc780ddc8da13afa35a3f4ed5c157823d", CLANGD, C_ROOT, Some(clangd_options())),
         spec("cpp", &["cpp", "cc", "cxx", "hpp", "hh", "hxx"], "tree-sitter/tree-sitter-cpp", "c009222808634c1014f82438d4883753516a2c24", CLANGD, C_ROOT, Some(clangd_options())),
-        spec("lua", &["lua"], "tree-sitter-grammars/tree-sitter-lua", "10fe0054734eec83049514ea2e718b2a56acd0c9", "lua-language-server", &[".luarc.json", ".git"], None),
+        spec("lua", &["lua"], "tree-sitter-grammars/tree-sitter-lua", "10fe0054734eec83049514ea2e718b2a56acd0c9", "lua-language-server", &[".luarc.json", ".git"], Some(json!({ "Lua": { "completion": { "callSnippet": "Replace" } } }))),
         spec("markdown", &["md", "markdown"], "tree-sitter-grammars/tree-sitter-markdown/tree-sitter-markdown", MARKDOWN, "marksman server", &[".marksman.toml", ".git"], None),
         // Markdown's second layer (`INLINE` in syntax.rs): no files of its own.
         spec("markdown_inline", &[], "tree-sitter-grammars/tree-sitter-markdown/tree-sitter-markdown-inline", MARKDOWN, "", &[], None),

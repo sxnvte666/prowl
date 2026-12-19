@@ -184,6 +184,7 @@ mod tests {
         // Tab fills the word with the best candidate, again the next one.
         e.key("escape", None);
         typed(&mut e, ":theme li");
+        assert_eq!(e.palette.as_ref().unwrap().suggestion(), Some("ght"), "shown after the caret");
         e.key("tab", None);
         assert_eq!(e.palette.as_ref().unwrap().input, "theme light");
         e.key("escape", None);

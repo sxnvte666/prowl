@@ -42,6 +42,7 @@ return {
   search = { match = "#3D3326", current = "#6A4B24" },
   fold = "#222124", fold_text = "text_muted",
   scrollbar = "text_muted", -- shown while the wheel scrolls
+  snippet = "accent", -- under a completed call's parameters still to fill in
   link = "accent", -- Ctrl held over something Ctrl+click can go to
   -- LSP diagnostics: underline and end-of-line text, and that text's background
   diagnostic = {

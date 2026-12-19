@@ -228,6 +228,12 @@ impl Editor {
         match self.vim.mode {
             Mode::Normal if msg => &["git.message", "text.normal", "text.motion", "text"],
             Mode::Normal => &["text.normal", "text.motion", "text"],
+            // Tab accepts the item, or goes on when the whole word is typed.
+            Mode::Insert | Mode::Replace if self.buf().snippet.is_some() => match self.lsp.completion {
+                None => &["snippet", "text.insert", "text"],
+                Some(_) if self.completion_typed_out() => &["snippet", "completion", "text.insert", "text"],
+                Some(_) => &["completion", "snippet", "text.insert", "text"],
+            },
             Mode::Insert | Mode::Replace if self.lsp.completion.is_some() => &["completion", "text.insert", "text"],
             Mode::Insert | Mode::Replace if msg => &["git.message", "text.insert", "text"],
             Mode::Insert | Mode::Replace => &["text.insert", "text"],
@@ -831,6 +837,7 @@ impl Editor {
         }
         self.cancel();
         self.vim.mode = Mode::Normal;
+        self.buffers.iter_mut().for_each(|b| b.snippet = None);
         let bi = self.view().buf;
         self.buffers[bi].seal();
         let head = self.view().sel.head;
@@ -1410,6 +1417,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             e.cancel(); // an operator waiting for a `/` motion
         }),
         ("palette.accept", Editor::palette_accept),
+        ("palette.complete", |e| e.palette.iter_mut().for_each(Palette::complete_or_step)),
         ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),
         ("palette.backspace", Editor::palette_backspace),
