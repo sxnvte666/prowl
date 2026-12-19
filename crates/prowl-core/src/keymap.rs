@@ -60,6 +60,13 @@ impl Keymaps {
         Ok(())
     }
 
+    /// Every layer keys can be bound in, the scripts' last.
+    pub fn layers(&self) -> Vec<String> {
+        let mut own: Vec<String> = self.0.keys().filter(|l| !LAYERS.contains(&l.as_str())).cloned().collect();
+        own.sort();
+        LAYERS.iter().map(|l| l.to_string()).chain(own).collect()
+    }
+
     /// Lets keys be bound in `layer`: a script with `doctor.open` gets the layer `doctor`.
     pub fn add_layer(&mut self, layer: &str) {
         self.0.entry(layer.to_string()).or_default();
@@ -480,7 +487,9 @@ impl Default for Keymaps {
         bind("completion", &[
             ("down", "completion.next"),
             ("C-n", "completion.next"),
+            ("C-j", "completion.next"),
             ("up", "completion.prev"),
+            ("C-k", "completion.prev"),
             ("C-p", "completion.prev"),
             ("tab", "completion.accept"),
             ("enter", "completion.accept"),

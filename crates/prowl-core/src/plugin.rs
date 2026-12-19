@@ -8,6 +8,9 @@ use crate::{
     palette::{Kind, Palette},
 };
 
+/// What `prowl.event.on` listens to, and when it happens.
+pub const EVENTS: [(&str, &str); 3] = [("buffer.open", "after a file opens"), ("buffer.save", "after a file is saved"), ("editor.quit", "before Prowl closes or the plugin stops")];
+
 /// Something a script has to do, in the order it came up.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -15,7 +18,7 @@ pub enum Call {
     Command(String),
     /// The row picked in a script's list: the script, the row and its number (from 1).
     Pick(String, String, usize),
-    /// `buffer.open`, `buffer.save` or `editor.quit` happened.
+    /// One of `EVENTS` happened.
     Event(&'static str),
     /// The plugin palette switches this plugin on or off.
     Toggle(String),

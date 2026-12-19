@@ -9,6 +9,7 @@ function prowl._call(name)
 end
 
 -- domain, action, then each argument: its name and type ("?": may be left out).
+prowl._args = {} -- for completion: `name: string, text: string?`
 for _, f in ipairs {
   { "command", "run", "name", "string" },
   { "buffer", "new", "name", "string", "text", "string?" },
@@ -22,8 +23,9 @@ for _, f in ipairs {
   { "editor", "idle" },
   { "editor", "focused" },
 } do
-  local name, args = f[1] .. "." .. f[2], {}
-  for i = 3, #f, 2 do args[#args + 1] = f[i] end
+  local name, args, typed = f[1] .. "." .. f[2], {}, {}
+  for i = 3, #f, 2 do args[#args + 1], typed[#typed + 1] = f[i], f[i] .. ": " .. f[i + 1] end
+  prowl._args[name] = table.concat(typed, ", ")
   local usage = name .. "(" .. table.concat(args, ", ") .. ")"
   prowl[f[1]] = prowl[f[1]] or {}
   prowl[f[1]][f[2]] = function(...)
@@ -40,7 +42,7 @@ for _, f in ipairs {
 end
 
 prowl.command._fns = {}
-function prowl.command.set(name, fn)
+function prowl.command.set(name, fn) -- string, function
   if type(name) ~= "string" or type(fn) ~= "function" then wrong("command.set(name, fn)") end
   if not name:match("^[%w_]+%.[%w_]+$") then
     error("command.set: " .. name .. ": call it <domain>.<action>, like buffer.save", 2)
@@ -48,16 +50,19 @@ function prowl.command.set(name, fn)
   prowl.command._fns[name] = fn
 end
 
-prowl.event = { _fns = { ["buffer.open"] = {}, ["buffer.save"] = {}, ["editor.quit"] = {} } }
-function prowl.event.on(name, fn)
+local events = prowl._events -- EVENTS in plugin.rs
+prowl._events = nil
+prowl.event = { _fns = {} }
+for _, name in ipairs(events) do prowl.event._fns[name] = {} end
+function prowl.event.on(name, fn) -- string, function
   if type(name) ~= "string" or type(fn) ~= "function" then wrong("event.on(name, fn)") end
   local fns = prowl.event._fns[name]
-  if not fns then error("event.on: no event " .. name .. " (buffer.open, buffer.save, editor.quit)", 2) end
+  if not fns then error("event.on: no event " .. name .. " (" .. table.concat(events, ", ") .. ")", 2) end
   fns[#fns + 1] = fn
 end
 
 prowl.timer = { _fns = {} }
-function prowl.timer.every(seconds, fn)
+function prowl.timer.every(seconds, fn) -- number, function
   if type(seconds) ~= "number" or type(fn) ~= "function" then wrong("timer.every(seconds, fn)") end
   if not (seconds >= 0.1 and seconds < 1e9) then error("timer.every: at least 0.1 seconds", 2) end
   table.insert(prowl.timer._fns, { seconds, fn })
@@ -86,7 +91,7 @@ end
 local read, write = prowl._read, prowl._write
 prowl._read, prowl._write = nil, nil
 prowl.store = {}
-function prowl.store.get(name)
+function prowl.store.get(name) -- string
   if type(name) ~= "string" then wrong("store.get(name)") end
   local ok, text = read(name)
   if not ok then error("store.get: " .. text, 2) end
@@ -96,7 +101,7 @@ function prowl.store.get(name)
   if not fine then error("store.get: " .. name .. " is damaged: " .. tostring(value), 2) end
   return value
 end
-function prowl.store.set(name, value)
+function prowl.store.set(name, value) -- string, any
   if type(name) ~= "string" then wrong("store.set(name, value)") end
   local fine, text = pcall(dump, value, "")
   if value == nil then text = nil elseif not fine then error(text, 2) end

@@ -48,7 +48,7 @@ pub struct Doc {
     sent: Option<u64>,
 }
 
-/// The completion menu: the server's items, or a folder's files, filtered by what is typed since `start`.
+/// The completion menu: the server's items, a folder's files or a `prowl.*` argument's values, filtered by what is typed since `start`.
 pub struct Completion {
     pub buf: usize,
     /// Char where the completed word starts.
@@ -58,8 +58,8 @@ pub struct Completion {
     pub menu: Palette,
     /// The server said the list is incomplete: ask again as the word grows.
     incomplete: bool,
-    /// The files of the path being typed, not the server's items.
-    path: bool,
+    /// Prowl's own (files, values), not the server's items.
+    local: bool,
 }
 
 pub struct Item {
@@ -632,7 +632,7 @@ impl Editor {
         if std::mem::take(&mut self.lsp.want_completion) {
             self.request_completion();
             // A path's files are there at once; a server's items come later (`lsp_poll`).
-            if self.lsp.completion.as_ref().is_some_and(|c| c.path) {
+            if self.lsp.completion.as_ref().is_some_and(|c| c.local) {
                 return true;
             }
         }
@@ -669,6 +669,11 @@ impl Editor {
         if !self.vim.mode.is_typing() || !self.buf().cursors.is_empty() {
             return;
         }
+        if let Some((start, values)) = self.api_values() {
+            // Nothing fits: a server's guesses would be no better.
+            self.lsp.completion = self.local_completion(start, values.into_iter().map(|(name, note, snippet)| (name.clone(), note, snippet.is_some(), snippet.unwrap_or(name))).collect());
+            return;
+        }
         if let Some(c) = self.path_completion() {
             self.lsp.completion = Some(c);
             return;
@@ -699,25 +704,41 @@ impl Editor {
         };
         let mut names = crate::palette::list_dir(&dir);
         names.sort_by_key(|n| n.starts_with('.')); // hidden ones last
-        let typed: String = self.buf().rope.slice(start..self.view().sel.head).into();
         // A folder goes in without its `/`: typing that lists it, and Enter after a whole path is a new line.
-        let items: Vec<Item> = names.iter().map(|n| Item { label: n.clone(), detail: String::new(), insert: n.trim_end_matches('/').into(), snippet: false, edit_start: None, additional: Vec::new() }).collect();
+        self.local_completion(start, names.into_iter().map(|n| (n.clone(), String::new(), false, n.trim_end_matches('/').into())).collect())
+    }
+
+    /// A menu Prowl makes itself, of (label, detail, whether it is a snippet, text to insert), for what is typed since `start`:
+    /// None when nothing fits, or it is typed in full.
+    fn local_completion(&self, start: usize, rows: Vec<(String, String, bool, String)>) -> Option<Completion> {
+        let typed: String = self.buf().rope.slice(start..self.view().sel.range().start).into();
+        let items: Vec<Item> = rows.into_iter().map(|(label, detail, snippet, insert)| Item { label, detail, insert, snippet, edit_start: None, additional: Vec::new() }).collect();
         if items.iter().any(|i| i.insert == typed) {
             return None;
         }
-        let menu = Palette::new(PaletteKind::Completion, names, typed);
-        (!menu.matches.is_empty()).then_some(Completion { buf: self.view().buf, start, items, menu, incomplete: false, path: true })
+        let menu = Palette::new(PaletteKind::Completion, items.iter().map(|i| i.label.clone()).collect(), typed);
+        (!menu.matches.is_empty()).then_some(Completion { buf: self.view().buf, start, items, menu, incomplete: false, local: true })
     }
 
-    /// Typed text in Insert mode: a path's char lists its folder; a word char opens completion (or asks again for an incomplete
+    /// Where the word of Prowl's own menus starts: a `prowl.*` argument, or a path's last name.
+    fn local_start(&self) -> Option<usize> {
+        self.api_values().map(|a| a.0).or_else(|| self.path_at_cursor().map(|p| p.1))
+    }
+
+    /// At a placeholder: the menu, when it is a `prowl.*` argument with known values.
+    pub(crate) fn complete_placeholder(&mut self) {
+        self.lsp.want_completion = !self.api_in_table() && self.api_values().is_some();
+    }
+
+    /// Typed text in Insert mode: a path's char lists its folder, a `prowl.*` argument's its values; a word char opens completion (or asks again for an incomplete
     /// list), a trigger char (`.`, `::`) asks anew.
     pub(crate) fn completion_typed(&mut self, text: &str) {
         let Some(c) = text.chars().last() else { return };
-        if self.path_at_cursor().is_some() {
-            if c == '/' {
-                self.lsp.completion = None;
+        if let Some(start) = self.local_start() {
+            if self.lsp.completion.as_ref().is_some_and(|c| c.start != start) {
+                self.lsp.completion = None; // the next folder, the next argument
             }
-            self.lsp.want_completion = self.lsp.completion.is_none();
+            self.lsp.want_completion = self.lsp.completion.is_none() && (is_word(c) || !self.api_in_table());
             return;
         }
         // A number is no name: `8` is not the start of `utf8`.
@@ -738,14 +759,14 @@ impl Editor {
 
     /// Closes the menu when the cursor left the word or Insert mode, else filters by the word.
     fn update_completion(&mut self) -> bool {
-        let path = self.lsp.completion.as_ref().is_some_and(|c| c.path).then(|| self.path_at_cursor());
+        let local = self.lsp.completion.as_ref().is_some_and(|c| c.local).then(|| [self.api_start(), self.path_at_cursor().map(|p| p.1)]);
         let Some(c) = &mut self.lsp.completion else { return false };
         let v = &self.views[self.focus];
         let rope = &self.buffers[v.buf].rope;
-        let head = v.sel.head;
+        let head = v.sel.range().start; // a selected placeholder is not typed
         let typed: Option<String> = (self.vim.mode.is_typing() && v.buf == c.buf && head >= c.start && head <= rope.len_chars()).then(|| rope.slice(c.start..head).into());
-        let valid = |t: &String| match &path {
-            Some(at) => at.as_ref().is_some_and(|at| at.1 == c.start) && !c.items.iter().any(|i| i.insert == *t),
+        let valid = |t: &String| match &local {
+            Some(at) => at.contains(&Some(c.start)) && !c.items.iter().any(|i| i.insert == *t),
             None => t.chars().all(is_word),
         };
         match typed.filter(valid) {
@@ -910,7 +931,7 @@ impl Editor {
             Pending::Completion { buf, start } => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::CompletionResponse>>(result) else { return };
                 // A path typed meanwhile keeps its own menu.
-                if buf != self.view().buf || !self.vim.mode.is_typing() || self.lsp.completion.as_ref().is_some_and(|c| c.path) {
+                if buf != self.view().buf || !self.vim.mode.is_typing() || self.lsp.completion.as_ref().is_some_and(|c| c.local) {
                     return;
                 }
                 let (incomplete, mut items) = match resp {
@@ -944,7 +965,7 @@ impl Editor {
                     .collect();
                 let typed: String = rope.slice(start..head).into();
                 let menu = Palette::new(PaletteKind::Completion, filters, typed);
-                self.lsp.completion = (!menu.matches.is_empty()).then_some(Completion { buf, start, items, menu, incomplete, path: false });
+                self.lsp.completion = (!menu.matches.is_empty()).then_some(Completion { buf, start, items, menu, incomplete, local: false });
             }
             Pending::Jump(what) => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result) else { return self.message = format!("no {what} found") };
@@ -1568,7 +1589,7 @@ mod tests {
         let menu = |e: &mut Editor, start: usize, typed: &str, items: &[(&str, bool)]| {
             let labels = items.iter().map(|i| i.0.to_string()).collect();
             let items = items.iter().map(|i| Item { label: i.0.into(), detail: String::new(), insert: i.0.into(), snippet: i.1, edit_start: None, additional: Vec::new() }).collect();
-            e.lsp.completion = Some(Completion { buf: 0, start, items, menu: Palette::new(PaletteKind::Completion, labels, typed.into()), incomplete: false, path: false });
+            e.lsp.completion = Some(Completion { buf: 0, start, items, menu: Palette::new(PaletteKind::Completion, labels, typed.into()), incomplete: false, local: false });
         };
         let key = |e: &mut Editor, k: &str| e.key(k, (k.len() == 1).then_some(k));
         key(&mut e, "A");

@@ -150,6 +150,7 @@ impl Editor {
             _ => {}
         }
         self.set_sel(Sel { anchor: first.0, head: first.1 });
+        self.complete_placeholder();
     }
 
     /// Selects the next or previous placeholder; the last one ends the snippet.
@@ -166,6 +167,7 @@ impl Editor {
         self.lsp.close_completion();
         self.views[self.focus].want_col = None;
         self.set_sel(Sel { anchor, head });
+        self.complete_placeholder();
     }
 }
 

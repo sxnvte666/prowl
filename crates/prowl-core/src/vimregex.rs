@@ -3,7 +3,29 @@
 
 use regex::{Captures, Regex, RegexBuilder};
 
-/// Search options, and the `:` line's (init.lua: `prowl.option.set("regex.smartcase", false)`).
+/// What an option takes (`prowl.option.set`).
+#[derive(Debug, PartialEq)]
+pub enum Takes {
+    Flag,
+    OneOf(&'static [&'static str]),
+    /// Any text; an example.
+    Text(&'static str),
+}
+
+/// Every option: what is here is checked, exported and completed.
+pub const OPTIONS: [(&str, Takes); 9] = [
+    ("build.env", Takes::Text("CXX=clang++")),
+    ("cmdline.completion", Takes::Flag),
+    ("debug.adapter", Takes::OneOf(&["lldb", "gdb"])),
+    ("regex.flavor", Takes::OneOf(&["vim", "rust"])),
+    ("regex.ignorecase", Takes::Flag),
+    ("regex.smartcase", Takes::Flag),
+    ("startup.dashboard", Takes::Flag),
+    ("text.colors", Takes::Flag),
+    ("text.wrap", Takes::Flag),
+];
+
+/// Their values (init.lua: `prowl.option.set("regex.smartcase", false)`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opts {
     /// `regex.flavor = "rust"`: patterns go to the engine untouched.
@@ -20,59 +42,66 @@ pub struct Opts {
     pub startup_dashboard: bool,
     /// `build.env`: variables for the build buffer's configure, as `sh` takes them (`CXX=clang++`).
     pub build_env: String,
+    /// `debug.adapter`: the adapter F5 starts (index in debug.rs's ADAPTERS).
+    pub debug_adapter: usize,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, build_env: String::new() }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, build_env: String::new(), debug_adapter: 0 }
     }
 }
 
 impl Opts {
-    /// Every option with its value, as `set` takes them.
-    pub fn values(&self) -> [(&'static str, &str); 8] {
+    /// The value of an option of `OPTIONS`, as `set` takes it.
+    pub fn value(&self, name: &str) -> &str {
         let flag = |on| if on { "true" } else { "false" };
-        [
-            ("build.env", &self.build_env),
-            ("cmdline.completion", flag(self.cmdline_completion)),
-            ("regex.flavor", if self.rust { "rust" } else { "vim" }),
-            ("regex.ignorecase", flag(self.ignorecase)),
-            ("regex.smartcase", flag(self.smartcase)),
-            ("startup.dashboard", flag(self.startup_dashboard)),
-            ("text.colors", flag(self.text_colors)),
-            ("text.wrap", flag(self.text_wrap)),
-        ]
+        match name {
+            "build.env" => &self.build_env,
+            "cmdline.completion" => flag(self.cmdline_completion),
+            "debug.adapter" => ["lldb", "gdb"][self.debug_adapter],
+            "regex.flavor" => if self.rust { "rust" } else { "vim" },
+            "regex.ignorecase" => flag(self.ignorecase),
+            "regex.smartcase" => flag(self.smartcase),
+            "startup.dashboard" => flag(self.startup_dashboard),
+            "text.colors" => flag(self.text_colors),
+            "text.wrap" => flag(self.text_wrap),
+            _ => unreachable!("option {name} is not in OPTIONS"),
+        }
     }
 
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
-        let flag = || match value {
-            "true" => Ok(true),
-            "false" => Ok(false),
-            _ => Err(format!("option {name}: expected true or false, got {value:?}")),
+        let Some((_, takes)) = OPTIONS.iter().find(|o| o.0 == name) else {
+            return Err(format!("unknown option {name:?} (options: {})", OPTIONS.map(|o| o.0).join(", ")));
         };
+        let value = if (name, value) == ("debug.adapter", "lldb-dap") { "lldb" } else { value };
+        let wrong = match takes {
+            Takes::Flag if !matches!(value, "true" | "false") => Some("true or false".to_string()),
+            Takes::OneOf(all) if !all.contains(&value) => Some(all.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" or ")),
+            _ => None,
+        };
+        if let Some(want) = wrong {
+            return Err(format!("option {name}: expected {want}, got {value:?}"));
+        }
+        let on = value == "true";
         match name {
-            "regex.flavor" => {
-                self.rust = match value {
-                    "vim" => false,
-                    "rust" => true,
-                    _ => return Err(format!("option {name}: expected \"vim\" or \"rust\", got {value:?}")),
-                }
-            }
             "build.env" => {
                 // Without a `NAME=` first, `sh` would run the value as a command.
-                let name = value.split_once('=').map_or("", |v| v.0);
-                if !value.is_empty() && (name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())) {
+                let var = value.split_once('=').map_or("", |v| v.0);
+                if !value.is_empty() && (var.is_empty() || var.starts_with(|c: char| c.is_ascii_digit()) || !var.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())) {
                     return Err(format!("option build.env: expected variables like \"CXX=clang++\", got {value:?}"));
                 }
                 self.build_env = value.into();
             }
-            "regex.ignorecase" => self.ignorecase = flag()?,
-            "regex.smartcase" => self.smartcase = flag()?,
-            "cmdline.completion" => self.cmdline_completion = flag()?,
-            "text.wrap" => self.text_wrap = flag()?,
-            "text.colors" => self.text_colors = flag()?,
-            "startup.dashboard" => self.startup_dashboard = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: build.env, cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, startup.dashboard, text.colors, text.wrap)")),
+            "cmdline.completion" => self.cmdline_completion = on,
+            "debug.adapter" => self.debug_adapter = (value == "gdb") as usize,
+            "regex.flavor" => self.rust = value == "rust",
+            "regex.ignorecase" => self.ignorecase = on,
+            "regex.smartcase" => self.smartcase = on,
+            "startup.dashboard" => self.startup_dashboard = on,
+            "text.colors" => self.text_colors = on,
+            "text.wrap" => self.text_wrap = on,
+            _ => unreachable!("option {name} is not in OPTIONS"),
         }
         Ok(())
     }
@@ -341,6 +370,20 @@ mod tests {
         o.set("build.env", "CC=clang CXX='ccache clang++'").unwrap();
         assert!(o.set("build.env", "clang++").is_err() && o.build_env.starts_with("CC="));
         o.set("build.env", "").unwrap();
+        assert!(o.set("debug.adapter", "lldbb").unwrap_err().contains("debug.adapter"));
+        o.set("debug.adapter", "lldb-dap").unwrap();
+        // Each option in the list can be set to all it takes, and read back.
+        for (name, takes) in &OPTIONS {
+            let all: &[&str] = match takes {
+                Takes::Flag => &["true", "false"],
+                Takes::OneOf(all) => all,
+                Takes::Text(like) => &[like],
+            };
+            for v in all {
+                o.set(name, v).unwrap();
+                assert_eq!(o.value(name), *v, "{name}");
+            }
+        }
     }
 
     #[test]

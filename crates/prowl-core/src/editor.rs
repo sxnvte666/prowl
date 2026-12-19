@@ -118,6 +118,9 @@ pub struct Editor {
     pub project: Option<std::path::PathBuf>,
     /// Where the recent files list is kept, set by the app (None: not kept).
     pub recent_file: Option<std::path::PathBuf>,
+    /// The functions scripts have, sorted, and their arguments (`option.set`, `name: string, value: any`),
+    /// for completion; set by the app.
+    pub api: Vec<(String, String)>,
     /// What scripts have to do next (plugin.rs), what they show in the status line by (script,
     /// name), and the rows of the plugin palette (filled by the app).
     pub calls: Vec<crate::plugin::Call>,
@@ -291,6 +294,7 @@ impl Editor {
             docs: Default::default(),
             project: None,
             recent_file: None,
+            api: Vec::new(),
             calls: Vec::new(),
             script_status: Default::default(),
             plugins: Vec::new(),

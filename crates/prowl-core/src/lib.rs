@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod anim;
+pub mod api;
 pub mod buffer;
 pub mod build;
 pub mod cmdline;

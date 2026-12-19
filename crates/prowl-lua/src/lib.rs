@@ -34,32 +34,35 @@ pub struct Config {
 }
 
 /// The API init.lua sees. It only records calls; Rust applies them after the file ran.
+/// The types after a function (here and in api.lua) are its arguments', for completion (`functions`).
 const PRELUDE: &str = r#"
 prowl = { keymap = { _binds = {} }, theme = {}, option = { _set = {} }, cc = { _set = {} }, language = { _set = {} } }
-function prowl.cc.set(ext, cmd, flags)
+function prowl.cc.set(ext, cmd, flags) -- string, string, string?
   assert(type(ext) == "string" and type(cmd) == "string", "cc.set(ext, command [, flags])")
   assert(flags == nil or type(flags) == "string", "cc.set: flags must be a string")
   table.insert(prowl.cc._set, { ext, cmd, flags })
 end
-function prowl.keymap.set(layer, keys, command)
+function prowl.keymap.set(layer, keys, command) -- string, string, string
   assert(type(layer) == "string" and type(keys) == "string", "keymap.set(layer, keys, command)")
   assert(command == nil or type(command) == "string", "keymap.set: command must be a string or nil")
   table.insert(prowl.keymap._binds, { layer, keys, command })
 end
-function prowl.keymap.del(layer, keys) prowl.keymap.set(layer, keys, nil) end
-function prowl.option.set(name, value)
+function prowl.keymap.del(layer, keys) prowl.keymap.set(layer, keys, nil) end -- string, string
+function prowl.option.set(name, value) -- string, any
   assert(type(name) == "string" and value ~= nil, "option.set(name, value)")
   table.insert(prowl.option._set, { name, tostring(value) })
 end
-function prowl.theme.set(name) assert(type(name) == "string", "theme.set(name)"); prowl.theme._name = name end
-local fields = { ext = "list", files = "list", grammar = "string", commit = "string", server = "string", id = "string", root = "list", options = "table" }
-function prowl.language.set(name, language)
-  if type(name) ~= "string" or type(language) ~= "table" then error("usage: prowl.language.set(name, { ext, files, grammar, commit, server, root, id, options })", 2) end
+function prowl.theme.set(name) assert(type(name) == "string", "theme.set(name)"); prowl.theme._name = name end -- string
+local fields, names = {}, {} -- FIELDS in language.rs
+for i, f in ipairs(_fields) do fields[f[1]], names[i] = f[2], f[1] end
+names, _fields = table.concat(names, ", "), nil
+function prowl.language.set(name, language) -- string, table
+  if type(name) ~= "string" or type(language) ~= "table" then error("usage: prowl.language.set(name, { " .. names .. " })", 2) end
   local function wrong(what) error("language.set: " .. name .. ": " .. what, 3) end
   if not name:match("^[%w_]+$") then wrong("a name has only letters, digits and _") end
   for field, value in pairs(language) do
     local want = fields[field]
-    if not want then wrong("no field " .. tostring(field) .. " (ext, files, grammar, commit, server, root, id, options)") end
+    if not want then wrong("no field " .. tostring(field) .. " (" .. names .. ")") end
     if field == "server" and value == false then
       -- no server
     elseif want == "list" then
@@ -90,6 +93,33 @@ pub fn load_init(src: &str, name: &str, state: Option<&Path>) -> Result<(Config,
     let lua = plugins::new_state(state).map_err(|e| e.to_string())?;
     lua.load(src).set_name(name).exec().map_err(|e| e.to_string())?;
     Ok((recorded(&lua)?, lua))
+}
+
+/// Every function of the `prowl` table, sorted, with its arguments: `option.set`, `name: string, value: any`.
+pub fn functions() -> Vec<(String, String)> {
+    // `function prowl.option.set(name, value) -- string, any`
+    let written = |name: &str| {
+        let line = PRELUDE.lines().chain(plugins::API.lines()).find_map(|l| l.strip_prefix("function prowl.")?.strip_prefix(name)?.strip_prefix('('))?;
+        let (args, types) = (line.split_once(')')?.0, line.rsplit_once("-- ")?.1);
+        Some(args.split(", ").zip(types.split(", ")).map(|(a, t)| format!("{a}: {t}")).collect::<Vec<_>>().join(", "))
+    };
+    let mut all = Vec::new();
+    let Ok(lua) = plugins::new_state(None) else { return all };
+    let Ok(prowl) = lua.globals().get::<Table>("prowl") else { return all };
+    let listed = prowl.get::<Table>("_args").ok();
+    // As plain values: `pairs` ends at the first one that is not of the type asked for.
+    for (domain, actions) in prowl.pairs::<String, Value>().flatten() {
+        let Value::Table(actions) = actions else { continue };
+        for (action, f) in actions.pairs::<String, Value>().flatten() {
+            if f.is_function() && !action.starts_with('_') {
+                let name = format!("{domain}.{action}");
+                let args = written(&name).or_else(|| listed.as_ref()?.get(name.as_str()).ok()).unwrap_or_default();
+                all.push((name, args));
+            }
+        }
+    }
+    all.sort();
+    all
 }
 
 /// What the script that ran in `lua` asked for.
@@ -210,6 +240,21 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_functions_there_are() {
+        let all = functions();
+        for f in ["buffer.new", "command.run", "event.on", "keymap.del", "option.set", "store.get", "timer.every"] {
+            assert!(all.iter().any(|a| a.0 == f), "{f} in {all:?}");
+        }
+        assert!(all.len() >= 22 && !all.iter().any(|f| f.0.contains('_')), "{all:?}");
+        let none: Vec<&str> = all.iter().filter(|f| f.1.is_empty()).map(|f| f.0.as_str()).collect();
+        assert_eq!(none, ["buffer.path", "buffer.text", "editor.focused", "editor.idle"], "the others say what they take");
+        let args = |name: &str| all.iter().find(|f| f.0 == name).unwrap().1.as_str();
+        assert_eq!(args("cc.set"), "ext: string, cmd: string, flags: string?");
+        assert_eq!(args("keymap.del"), "layer: string, keys: string");
+        assert_eq!(args("palette.open"), "name: string, items: table, fn: function");
+    }
+
+    #[test]
     fn other_shipped_themes_layer_on_dark() {
         for src in [include_str!("../../../themes/light.lua"), include_str!("../../../themes/dark-legacy.lua")] {
             let mut t = Tokens::new();
@@ -274,7 +319,7 @@ mod tests {
         e.search.opts.set("regex.flavor", "rust").unwrap();
         e.search.opts.set("startup.dashboard", "false").unwrap();
         e.search.opts.set("build.env", "CXX='ccache clang++'").unwrap();
-        e.debug.set_adapter("gdb").unwrap();
+        e.search.opts.set("debug.adapter", "gdb").unwrap();
         e.compile.commands.insert("c".into(), "cc {file} -o {out}".into());
         e.compile.overrides.insert("c".into(), "cc -DX='\"a\"' {file} -o {out}".into());
         e.compile.overrides.insert("h".into(), "make".into());
@@ -287,7 +332,7 @@ mod tests {
         assert_eq!(c.compile, [("c".to_string(), e.compile.overrides["c"].clone())]);
         let mut opts = Opts::default();
         for (n, v) in &c.options {
-            if n == "debug.adapter" { assert_eq!(v, "gdb") } else { opts.set(n, v).unwrap() }
+            opts.set(n, v).unwrap();
         }
         assert_eq!(opts, e.search.opts);
         let mut k = Keymaps::default();

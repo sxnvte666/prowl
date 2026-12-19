@@ -13,6 +13,7 @@ use crate::{
     palette::tilde,
     syntax::Syntax,
     theme::{FALLBACKS, Token, Tokens},
+    vimregex::{OPTIONS, Takes},
 };
 
 /// Every key binding, by layer; a default key init.lua unbound is unbound here too.
@@ -85,11 +86,11 @@ impl Editor {
 
     fn export_options(&self) -> String {
         let mut s = String::from("-- Options\n");
-        for (name, value) in self.search.opts.values() {
+        for (name, takes) in &OPTIONS {
+            let value = self.search.opts.value(name);
             // init.lua's true and false read better without quotes.
-            let _ = if matches!(value, "true" | "false") { writeln!(s, "prowl.option.set({name:?}, {value})") } else { writeln!(s, "prowl.option.set({name:?}, {value:?})") };
+            let _ = if *takes == Takes::Flag { writeln!(s, "prowl.option.set({name:?}, {value})") } else { writeln!(s, "prowl.option.set({name:?}, {value:?})") };
         }
-        let _ = writeln!(s, "prowl.option.set(\"debug.adapter\", {:?})", ["lldb", "gdb"][self.debug.adapter]);
         s
     }
 

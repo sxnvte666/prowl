@@ -152,8 +152,6 @@ pub struct Debug {
     /// The panel with the focus, and each one's selected row.
     pub panel: usize,
     pub sel: [usize; 4],
-    /// The adapter F5 starts (index in ADAPTERS): option `debug.adapter`, lldb by default.
-    pub adapter: usize,
     /// The last start: adapter and the program line typed.
     last: Option<(usize, String)>,
     /// Where the program runs and its typed path is relative to: guessed from the code's file.
@@ -181,16 +179,6 @@ impl Debug {
         let n = self.len(self.panel);
         let s = &mut self.sel[self.panel];
         *s = (*s as isize + by).clamp(0, n.saturating_sub(1) as isize) as usize;
-    }
-
-    /// init.lua's `prowl.option.set("debug.adapter", "lldb" | "gdb")`.
-    pub fn set_adapter(&mut self, value: &str) -> Result<(), String> {
-        self.adapter = match value {
-            "lldb" | "lldb-dap" => 0,
-            "gdb" => 1,
-            _ => return Err(format!("option debug.adapter: expected \"lldb\" or \"gdb\", got {value:?}")),
-        };
-        Ok(())
     }
 
     fn console_add(&mut self, kind: Line, text: &str) {
@@ -354,7 +342,7 @@ impl Editor {
     /// Continue or a step: the program runs, so what was shown of its state goes.
     fn debug_resume(&mut self, command: &str) {
         if command == "continue" && self.debug.session.is_none() {
-            return self.debug_ask(self.debug.adapter);
+            return self.debug_ask(self.search.opts.debug_adapter);
         }
         let thread = self.debug.session.as_ref().and_then(|s| s.thread).unwrap_or(0);
         if self.debug_request(command, json!({ "threadId": thread }), Pending::Ignore) {
@@ -396,7 +384,7 @@ impl Editor {
         if self.debug.session.is_none() {
             return match self.debug.last.clone() {
                 Some((a, line)) => self.debug_start(a, &line),
-                None => self.debug_ask(self.debug.adapter),
+                None => self.debug_ask(self.search.opts.debug_adapter),
             };
         }
         self.debug.restart = true;
@@ -734,7 +722,7 @@ impl Editor {
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
     let cmds: &[(&'static str, crate::editor::Command)] = &[
-        ("debug.start", |e| e.debug_ask(e.debug.adapter)),
+        ("debug.start", |e| e.debug_ask(e.search.opts.debug_adapter)),
         ("debug.start_gdb", |e| e.debug_ask(1)),
         ("debug.continue", |e| e.debug_resume("continue")),
         ("debug.next", |e| e.debug_resume("next")),
@@ -809,17 +797,6 @@ mod tests {
         }
         assert_eq!(d.console.len(), CONSOLE_LINES);
         assert_eq!(d.console[0].1, "5");
-    }
-
-    #[test]
-    fn adapter_option() {
-        let mut d = Debug::default();
-        assert_eq!(d.adapter, 0, "lldb by default");
-        d.set_adapter("gdb").unwrap();
-        assert_eq!(ADAPTERS[d.adapter].0, "gdb");
-        d.set_adapter("lldb").unwrap();
-        assert_eq!(ADAPTERS[d.adapter].0, "lldb-dap");
-        assert!(d.set_adapter("lldbb").unwrap_err().contains("debug.adapter"));
     }
 
     #[test]

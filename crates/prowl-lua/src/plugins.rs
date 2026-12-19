@@ -12,11 +12,12 @@ use std::{
 };
 
 use mlua::{Function, HookTriggers, IntoLuaMulti, Lua, MultiValue, Table, Value, VmState};
-use prowl_core::{editor::Editor, palette::Kind, plugin::{Call, Plugin}};
+use prowl_core::{editor::Editor, language::FIELDS, palette::Kind, plugin::{Call, EVENTS, Plugin}};
 
 use crate::{Config, PRELUDE, recorded};
 
 const BUILTIN: [(&str, &str); 2] = [("doctor", include_str!("../../../plugins/doctor.lua")), ("playtime", include_str!("../../../plugins/playtime.lua"))];
+pub(crate) const API: &str = include_str!("api.lua");
 const INIT: &str = "init.lua";
 /// A script that runs longer than this at once is stopped: the editor waits for it.
 const LIMIT: Duration = Duration::from_secs(2);
@@ -34,6 +35,7 @@ fn message(e: &mlua::Error) -> String {
 /// A Lua state with the `prowl` table; `prowl.store` keeps its files in `state`/store.
 pub(crate) fn new_state(state: Option<&Path>) -> mlua::Result<Lua> {
     let lua = Lua::new();
+    lua.globals().set("_fields", FIELDS.map(|(name, kind)| [name, kind]))?;
     lua.load(PRELUDE).exec()?;
     let prowl: Table = lua.globals().get("prowl")?;
     let dir = state.map(|d| d.join("store"));
@@ -66,7 +68,8 @@ pub(crate) fn new_state(state: Option<&Path>) -> mlua::Result<Lua> {
             Err(e) => (false, Some(e)),
         })
     })?)?;
-    lua.load(include_str!("api.lua")).set_name("=prowl").exec()?;
+    prowl.set("_events", EVENTS.map(|e| e.0))?;
+    lua.load(API).set_name("=prowl").exec()?;
     Ok(lua)
 }
 
@@ -345,6 +348,7 @@ impl Plugins {
 
     /// Runs what listens to `name`, in script `only` or in all of them.
     fn event(&self, e: &mut Editor, name: &str, only: Option<&str>) {
+        debug_assert!(EVENTS.iter().any(|e| e.0 == name), "{name} is not in EVENTS");
         for s in self.scripts.values().filter(|s| only.is_none_or(|o| o == s.name)) {
             let fns = s.api("event").and_then(|t| t.get::<Table>("_fns")).and_then(|t| t.get::<Table>(name));
             for f in fns.map(|t| t.sequence_values::<Function>().flatten().collect::<Vec<_>>()).unwrap_or_default() {

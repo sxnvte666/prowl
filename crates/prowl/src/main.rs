@@ -145,7 +145,6 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
     registry.names().filter(|n| registry.get(n).is_none()).filter_map(|n| n.split_once('.')).for_each(|(domain, _)| keymaps.add_layer(domain));
     let sleeping = plugins.sleeping();
     editor.search.opts = Default::default();
-    editor.debug.adapter = 0;
     editor.compile.commands.clear();
     let mut languages = Vec::new();
     for (who, config) in plugins.configs().chain([("init.lua", init)]) {
@@ -153,8 +152,7 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
         editor.compile.commands.extend(config.compile.iter().cloned());
         languages.extend(config.languages.iter().cloned());
         for (name, value) in &config.options {
-            let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
-            if let Err(e) = set {
+            if let Err(e) = editor.search.opts.set(name, value) {
                 errors.push(e);
             }
         }
@@ -597,6 +595,7 @@ impl ApplicationHandler<Wake> for App {
         editor.languages.dir = config_dir();
         editor.languages.grammars = grammar_dir();
         editor.recent_file = state_dir().map(|d| d.join("recent"));
+        editor.api = prowl_lua::functions();
         for p in self.files.iter().filter(|p| p.exists()) {
             editor.remember(p);
         }
