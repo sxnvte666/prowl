@@ -4,7 +4,7 @@
 //! the build tools through `sh` on a thread, like `rg` for grep; the UI draws the buffer.
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -69,6 +69,8 @@ impl Step {
 /// `BUTTON + k` in the UI's link list.
 pub const BUTTONS: [&str; 9] = ["build.configure", "build.build", "build.test", "build.run", "build.clean", "build.edit", "build.switch_system", "build.switch_system", "build.switch_dir"];
 pub const BUTTON: usize = 1 << 32;
+/// A click on `Build::files[k]` is link `FILE + k`.
+pub const FILE: usize = 1 << 33;
 
 /// A compiler's `path:line:col: error|warning: …` in the output.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,17 @@ pub struct Problem {
     pub line: usize,
     pub col: usize,
     pub error: bool,
+}
+
+/// Another file the output names (a log, a failed test's source), to click on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileLink {
+    /// Output line it is on, and its characters there.
+    pub at: usize,
+    pub chars: std::ops::Range<usize>,
+    pub path: PathBuf,
+    /// Line and column, from 0, when it names them.
+    pub pos: Option<(usize, usize)>,
 }
 
 /// A step's output as its thread reads it: lines, then the exit code (None: killed) and time.
@@ -112,6 +125,7 @@ pub struct Build {
     /// went to.
     seen: usize,
     pub problems: Vec<Problem>,
+    pub files: Vec<FileLink>,
     pub current: Option<usize>,
     /// The step's process group, to stop it.
     pid: Option<u32>,
@@ -230,6 +244,39 @@ pub fn problem(text: &str, dir: &Path) -> Option<(PathBuf, usize, usize, bool)> 
     Some((dir.join(path), line.saturating_sub(1), col.saturating_sub(1), error))
 }
 
+/// The text files and images that output line `at` names, as `path`, `path:line` or
+/// `path:line:col`, relative to the first of `dirs` that has them.
+/// shortcut: a path with a space in it is not found, match against the directory when one is needed
+fn file_links(at: usize, text: &str, dirs: [&Path; 2]) -> Vec<FileLink> {
+    let edge = |c: char| c.is_whitespace() || "'\"`()[]<>{},;=".contains(c);
+    text.split(edge)
+        .filter_map(|word| {
+            let word = word.trim_end_matches([':', '.']);
+            let (path, pos) = match word.rsplit_once(':').and_then(|(p, n)| Some((p, n.parse::<usize>().ok()?))) {
+                Some((p, n)) => match p.rsplit_once(':').and_then(|(p, l)| Some((p, l.parse::<usize>().ok()?))) {
+                    Some((p, l)) => (p, Some((l.saturating_sub(1), n.saturating_sub(1)))),
+                    None => (p, Some((n.saturating_sub(1), 0))),
+                },
+                None => (word, None),
+            };
+            if !path.contains(['/', '.']) {
+                return None; // a plain word, or a program
+            }
+            let path = dirs.iter().map(|d| d.join(path)).find(|p| p.is_file())?;
+            if !crate::picture::is_image(&path) {
+                // Objects, libraries and programs are no use in the editor.
+                let mut head = Vec::new();
+                std::fs::File::open(&path).ok()?.take(1024).read_to_end(&mut head).ok()?;
+                if head.contains(&0) {
+                    return None;
+                }
+            }
+            let start = text[..word.as_ptr() as usize - text.as_ptr() as usize].chars().count();
+            Some(FileLink { at, chars: start..start + word.chars().count(), path: std::fs::canonicalize(&path).unwrap_or(path), pos })
+        })
+        .collect()
+}
+
 /// A test result line: Meson's ` 1/3 suite:name  OK  0.01s` or CTest's `1/3 Test #1: name ....   Passed`.
 fn test_result(text: &str) -> Option<(&str, bool)> {
     let mut words = text.split_whitespace();
@@ -276,7 +323,7 @@ fn progress(text: &str) -> Option<(usize, usize)> {
 impl Build {
     /// `dir`: the build directory, configured or not.
     pub fn new(root: PathBuf, system: System, dir: PathBuf) -> Self {
-        let mut b = Self { root, system, dir, targets: Vec::new(), options: Vec::new(), tests: Vec::new(), stale: false, switchable: false, compiler: None, step: None, command: String::new(), output: Arc::default(), seen: 0, problems: Vec::new(), current: None, pid: None, progress: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, follow: true, goto: None, fade: Smooth::default(), cols: 0, rows: Vec::new() };
+        let mut b = Self { root, system, dir, targets: Vec::new(), options: Vec::new(), tests: Vec::new(), stale: false, switchable: false, compiler: None, step: None, command: String::new(), output: Arc::default(), seen: 0, problems: Vec::new(), files: Vec::new(), current: None, pid: None, progress: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, follow: true, goto: None, fade: Smooth::default(), cols: 0, rows: Vec::new() };
         b.introspect();
         b
     }
@@ -346,6 +393,7 @@ impl Build {
         let out = Arc::new(Mutex::new(Output { lines: vec![format!("$ {cmd}")], done: None }));
         (self.step, self.command, self.output, self.seen, self.pid) = (Some(step), cmd, out.clone(), 0, Some(child.id()));
         (self.problems, self.current, self.progress, self.follow) = (Vec::new(), None, None, true);
+        self.files.clear();
         self.rows.clear();
         if step == Step::Test {
             self.tests.iter_mut().for_each(|t| t.1 = None);
@@ -388,6 +436,8 @@ impl Build {
             if let Some((path, line, col, error)) = problem(l, &self.dir) {
                 let path = std::fs::canonicalize(&path).unwrap_or(path); // `build/../src/a.cpp` is the open `src/a.cpp`
                 self.problems.push(Problem { at: i, path, line, col, error });
+            } else {
+                self.files.extend(file_links(i, l, [&self.dir, &self.root]));
             }
             if let Some(p) = progress(l) {
                 self.progress = Some(p);
@@ -682,8 +732,16 @@ impl Editor {
         self.jump_to(&p.path, p.line, p.col);
     }
 
-    /// A click in build buffer `buf`: on problem `i`'s path, or on toolbar button `i - BUTTON`.
+    /// A click in build buffer `buf`: on problem `i`'s path, on file `i - FILE` of the output, or
+    /// on toolbar button `i - BUTTON`.
     pub fn build_click(&mut self, buf: usize, i: usize) {
+        if let Some(k) = i.checked_sub(FILE) {
+            let Some(f) = self.buffers[buf].build.as_ref().and_then(|b| b.files.get(k)).cloned() else { return };
+            return match f.pos {
+                Some((line, col)) => self.jump_to(&f.path, line, col),
+                None => self.open_path(&f.path.to_string_lossy()),
+            };
+        }
         if let Some(name) = i.checked_sub(BUTTON).and_then(|k| BUTTONS.get(k)) {
             let cmd = self.registry.get(name).expect("builtin");
             return self.run(cmd);
@@ -863,6 +921,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
+        // A click on a file in the output.
+        std::fs::write(root.join("src/a.c"), "one\ntwo\n").unwrap();
+        e.build().unwrap().files = file_links(0, "src/a.c:2:2: x", [&root, &root]);
+        let bi = e.view().buf;
+        e.build_click(bi, FILE);
+        assert_eq!((e.buf().path.clone(), e.view().sel.head), (Some(root.join("src/a.c")), 5));
+
         // Nothing configured: `c` asks for the name.
         for d in ["old", "mid", "new", "build"] {
             let _ = std::fs::remove_dir_all(root.join(d));
@@ -870,6 +935,26 @@ mod tests {
         let mut e = open();
         e.configure();
         assert!(e.palette.as_ref().is_some_and(|p| p.kind == Kind::BuildName) && !e.build().unwrap().running());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn finds_files_named_in_the_output() {
+        let t = std::env::temp_dir().join(format!("prowl-files-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("build/logs")).unwrap();
+        let t = std::fs::canonicalize(&t).unwrap();
+        let dir = t.join("build");
+        for (name, text) in [("build/logs/testlog.txt", "log"), ("meson.build", "x"), ("test.cpp", "x"), ("build/a.o", "\x7fELF\0")] {
+            std::fs::write(t.join(name), text).unwrap();
+        }
+        let find = |text: &str| file_links(0, text, [&dir, &t]).into_iter().map(|f| (f.chars, f.path, f.pos)).collect::<Vec<_>>();
+        let log = dir.join("logs/testlog.txt");
+        let line = format!("żółw: Full log written to {}", log.display());
+        assert_eq!(find(&line), [(26..line.chars().count(), log, None)], "counted in characters");
+        assert_eq!(find("../test.cpp:42: Failure"), [(0..14, t.join("test.cpp"), Some((41, 0)))], "gtest's, from the build directory");
+        assert_eq!(find("at ('../test.cpp:4:2')."), [(5..20, t.join("test.cpp"), Some((3, 1)))]);
+        assert_eq!(find("meson.build:61: WARNING: x"), [(0..14, t.join("meson.build"), Some((60, 0)))], "from the root");
+        assert_eq!(find("[1/2] Compiling a.o logs/ gone.txt 0.01s . ::"), [], "binary, a folder, not there, no file");
         std::fs::remove_dir_all(&t).unwrap();
     }
 

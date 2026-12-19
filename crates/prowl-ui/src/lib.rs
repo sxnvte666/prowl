@@ -1755,7 +1755,7 @@ fn key_hints(p: &egui::Painter, mut x: f32, right: f32, y: f32, hints: &[(&str, 
 /// left, and the step's output on the right under its status and progress, problems marked and
 /// their paths clickable. Fades and rises in like the preview. True while anything moves.
 fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut prowl_core::build::Build, links: &mut Vec<(Rect, usize, usize)>, dt: f32) -> bool {
-    use prowl_core::build::{BUTTON, Step, System};
+    use prowl_core::build::{BUTTON, FILE, Step, System};
     b.fade.target = 1.0;
     let mut moving = b.fade.step(dt, theme.popup_anim_ms);
     let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
@@ -2022,7 +2022,8 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
         let pi = b.problems.binary_search_by_key(&li, |p| p.at).ok();
         let mut job = LayoutJob::default();
         let fmt = |c: Rgb| TextFormat::simple(mono.clone(), color(c));
-        let mut path_chars = 0;
+        let mut linked = Vec::new(); // characters, and the link
+        let link = || TextFormat { underline: Stroke::new(1.0, color(theme.build_link)), ..fmt(theme.build_link) };
         match pi.map(|i| &b.problems[i]) {
             Some(pr) => {
                 let strip = Rect::from_min_size(Pos2::new(view.left() + pad, ly), Vec2::new(view.width() - 2.0 * pad, h));
@@ -2034,10 +2035,8 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
                 }
                 // `path:line:col:` as a link, then `error:` in its color, then the message.
                 let (head, rest) = text.split_once(": ").unwrap_or((text, ""));
-                let mut f = fmt(theme.build_link);
-                f.underline = Stroke::new(1.0, color(theme.build_link));
-                job.append(head, 0.0, f);
-                path_chars = head.chars().count();
+                job.append(head, 0.0, link());
+                linked.extend(pi.map(|i| (0..head.chars().count(), i)));
                 job.append(": ", 0.0, fmt(theme.build_muted));
                 let (word, msg) = rest.split_once(':').map_or((rest, ""), |(w, m)| (w, m));
                 job.append(word, 0.0, fmt(c));
@@ -2054,16 +2053,26 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
                 } else {
                     theme.build_text
                 };
-                job.append(text, 0.0, fmt(c));
+                let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |c| c.0);
+                let mut done = 0;
+                let from = b.files.partition_point(|f| f.at < li);
+                for (k, f) in b.files.iter().enumerate().skip(from).take_while(|(_, f)| f.at == li) {
+                    let (s, e) = (byte(f.chars.start), byte(f.chars.end));
+                    job.append(&text[done..s], 0.0, fmt(c));
+                    job.append(&text[s..e], 0.0, link());
+                    linked.push((f.chars.clone(), FILE + k));
+                    done = e;
+                }
+                job.append(&text[done..], 0.0, fmt(c));
             }
         }
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(lh));
         job.wrap = TextWrapping { max_width: cols as f32 * cw + 0.5, break_anywhere: true, ..Default::default() };
         let g = pv.layout_job(job);
         let at = Pos2::new(tx, ly);
-        if let Some(i) = pi {
+        if !linked.is_empty() {
             let mut rects = Vec::new();
-            link_rects(&g, at, &[(0..path_chars, i)], buf, &mut rects);
+            link_rects(&g, at, &linked, buf, &mut rects);
             links.extend(rects.into_iter().filter(|r| view.contains(r.0.center())));
         }
         pv.galley(at, g, Color32::PLACEHOLDER);
