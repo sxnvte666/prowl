@@ -1092,6 +1092,8 @@ impl Editor {
                     self.color_insert(c);
                 }
             }
+            PaletteKind::BuildDir => self.pick_build_dir(p),
+            PaletteKind::BuildName => self.name_build_dir(&p.input),
             PaletteKind::Agent => {
                 if let Some(row) = item {
                     self.ai_start(&row);

@@ -1819,17 +1819,22 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
         key_cap(&p, cx, mid, keys[i], theme, [if on { theme.build_panel } else { theme.build_key_bg }, theme.build_muted]);
         x = r.right() + pad / 2.0;
     }
-    // Chips on the right: the build directory, compiler, standard and build type.
+    // Chips from the right, the last left out first: the build directory (a click lists the
+    // others), build type, standard, compiler.
     let mut cx = inner.right();
     let dir = format!("{}/", b.dir.file_name().unwrap_or_default().to_string_lossy());
     let kind = b.options.iter().find(|o| o.0 == "buildtype" || o.0 == "CMAKE_BUILD_TYPE").map(|o| o.1.clone()).filter(|v| !v.is_empty() && v != "none");
-    for chip in [kind, prowl_core::build::standard(&b.options), b.compiler.clone(), Some(dir)].iter().flatten() {
+    let chips = [(Some(dir), b.system == System::Meson), (kind, false), (prowl_core::build::standard(&b.options), false), (b.compiler.clone(), false)];
+    for (chip, click) in chips.iter().filter_map(|(c, click)| Some((c.as_ref()?, *click))) {
         let g = p.layout_no_wrap(chip.clone(), small.clone(), color(theme.build_muted));
         let w = g.size().x + 2.0 * pad;
         if cx - w < x {
             break;
         }
         let r = Rect::from_min_size(Pos2::new(cx - w, mid - fs * 0.85), Vec2::new(w, fs * 1.7));
+        if click {
+            links.push((r, buf, BUTTON + 8));
+        }
         p.rect_filled(r, if theme.rounded { r.height() / 2.0 } else { 0.0 }, color(theme.build_panel));
         p.galley(Pos2::new(r.left() + pad, mid - g.size().y / 2.0), g, Color32::PLACEHOLDER);
         cx = r.left() - pad / 2.0;

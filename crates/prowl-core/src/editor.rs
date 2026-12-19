@@ -789,7 +789,7 @@ impl Editor {
             g.refresh(); // changes made since it was last shown
         }
         if let Some(b) = self.buffers[buf].build.as_deref_mut() {
-            b.check_stale();
+            b.shown();
         }
         self.refresh_dashboard(buf);
         self.git_file_refresh(buf);

@@ -273,6 +273,7 @@ mod tests {
         e.keymaps.set("text.insert", "\\", Some("buffer.save")).unwrap();
         e.search.opts.set("regex.flavor", "rust").unwrap();
         e.search.opts.set("startup.dashboard", "false").unwrap();
+        e.search.opts.set("build.env", "CXX='ccache clang++'").unwrap();
         e.debug.set_adapter("gdb").unwrap();
         e.compile.commands.insert("c".into(), "cc {file} -o {out}".into());
         e.compile.overrides.insert("c".into(), "cc -DX='\"a\"' {file} -o {out}".into());

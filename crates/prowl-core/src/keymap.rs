@@ -360,6 +360,7 @@ impl Default for Keymaps {
             ("C-c", "build.stop"),
             ("e", "build.edit"),
             ("s", "build.switch_system"),
+            ("d", "build.switch_dir"),
             ("n", "build.next_problem"),
             ("p", "build.previous_problem"),
             ("enter", "build.jump"),

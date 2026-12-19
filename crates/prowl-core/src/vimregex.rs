@@ -18,19 +18,22 @@ pub struct Opts {
     pub text_colors: bool,
     /// `startup.dashboard`: the start page when Prowl starts without files (else an empty buffer).
     pub startup_dashboard: bool,
+    /// `build.env`: variables for the build buffer's configure, as `sh` takes them (`CXX=clang++`).
+    pub build_env: String,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, build_env: String::new() }
     }
 }
 
 impl Opts {
     /// Every option with its value, as `set` takes them.
-    pub fn values(&self) -> [(&'static str, &'static str); 7] {
+    pub fn values(&self) -> [(&'static str, &str); 8] {
         let flag = |on| if on { "true" } else { "false" };
         [
+            ("build.env", &self.build_env),
             ("cmdline.completion", flag(self.cmdline_completion)),
             ("regex.flavor", if self.rust { "rust" } else { "vim" }),
             ("regex.ignorecase", flag(self.ignorecase)),
@@ -55,13 +58,21 @@ impl Opts {
                     _ => return Err(format!("option {name}: expected \"vim\" or \"rust\", got {value:?}")),
                 }
             }
+            "build.env" => {
+                // Without a `NAME=` first, `sh` would run the value as a command.
+                let name = value.split_once('=').map_or("", |v| v.0);
+                if !value.is_empty() && (name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())) {
+                    return Err(format!("option build.env: expected variables like \"CXX=clang++\", got {value:?}"));
+                }
+                self.build_env = value.into();
+            }
             "regex.ignorecase" => self.ignorecase = flag()?,
             "regex.smartcase" => self.smartcase = flag()?,
             "cmdline.completion" => self.cmdline_completion = flag()?,
             "text.wrap" => self.text_wrap = flag()?,
             "text.colors" => self.text_colors = flag()?,
             "startup.dashboard" => self.startup_dashboard = flag()?,
-            _ => return Err(format!("unknown option {name:?} (options: cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, startup.dashboard, text.colors, text.wrap)")),
+            _ => return Err(format!("unknown option {name:?} (options: build.env, cmdline.completion, debug.adapter, regex.flavor, regex.ignorecase, regex.smartcase, startup.dashboard, text.colors, text.wrap)")),
         }
         Ok(())
     }
@@ -327,6 +338,9 @@ mod tests {
         o.set("startup.dashboard", "false").unwrap();
         assert!(!o.startup_dashboard);
         assert!(o.set("regex.flavor", "pcre").is_err() && o.set("nope", "1").is_err());
+        o.set("build.env", "CC=clang CXX='ccache clang++'").unwrap();
+        assert!(o.set("build.env", "clang++").is_err() && o.build_env.starts_with("CC="));
+        o.set("build.env", "").unwrap();
     }
 
     #[test]

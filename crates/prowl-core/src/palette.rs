@@ -59,6 +59,10 @@ pub enum Kind {
     Debug(&'static str),
     /// Which agent to start (ai.rs).
     Agent,
+    /// `build.switch_dir`: the project's configured Meson directories.
+    BuildDir,
+    /// A new one's name: no list.
+    BuildName,
     /// The bindings in effect (`help.keymap`): titles, their keys dimmed; no typing, `q` closes.
     Keymap,
     /// `help.about`: version, commit, build date; keys like Keymap's.
@@ -130,7 +134,7 @@ pub struct Palette {
     pub back: usize,
     /// Kind::Color: the color being picked.
     pub pick: Option<crate::color::Pick>,
-    /// Kind::Projects: each row's folder.
+    /// Kind::Projects and BuildDir: each row's folder.
     pub roots: Vec<String>,
     /// Kind::List: the script it belongs to, and its name. A question: what it is about, and its text.
     pub list: (String, String),
@@ -301,6 +305,8 @@ impl Palette {
             Kind::ProjectPath => "project path",
             Kind::Branch => "new branch",
             Kind::Agent => "agent",
+            Kind::BuildDir => "build directory",
+            Kind::BuildName => "configuration name (empty: build)",
             Kind::Debug(what) => what,
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",

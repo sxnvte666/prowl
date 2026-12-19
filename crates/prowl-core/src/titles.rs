@@ -47,6 +47,7 @@ const TITLES: &[(&str, &str)] = &[
     ("build.scroll_down", "Build: Scroll Down"),
     ("build.scroll_up", "Build: Scroll Up"),
     ("build.stop", "Build: Stop"),
+    ("build.switch_dir", "Build: Switch Build Directory (Meson)"),
     ("build.switch_system", "Build: Switch Meson/CMake"),
     ("build.test", "Build: Test"),
     ("build.top", "Build: Scroll to Top"),

@@ -11,7 +11,12 @@ use std::{
     time::Instant,
 };
 
-use crate::{anim::Smooth, buffer::Buffer, editor::Editor};
+use crate::{
+    anim::Smooth,
+    buffer::Buffer,
+    editor::Editor,
+    palette::{Kind, Palette},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum System {
@@ -60,8 +65,9 @@ impl Step {
 }
 
 /// The toolbar's buttons after the steps (Config, then the system switch's two halves), by the
-/// command a click runs. A click on button `k` is link `BUTTON + k` in the UI's link list.
-pub const BUTTONS: [&str; 8] = ["build.configure", "build.build", "build.test", "build.run", "build.clean", "build.edit", "build.switch_system", "build.switch_system"];
+/// command a click runs; then the build directory's chip. A click on button `k` is link
+/// `BUTTON + k` in the UI's link list.
+pub const BUTTONS: [&str; 9] = ["build.configure", "build.build", "build.test", "build.run", "build.clean", "build.edit", "build.switch_system", "build.switch_system", "build.switch_dir"];
 pub const BUTTON: usize = 1 << 32;
 
 /// A compiler's `path:line:col: error|warning: …` in the output.
@@ -86,7 +92,7 @@ pub struct Output {
 pub struct Build {
     pub root: PathBuf,
     pub system: System,
-    /// `build`, in the root.
+    /// Meson: one of the root's configured directories (`pick_dir`), or a new one's name; CMake: `build`.
     pub dir: PathBuf,
     /// Name and kind (`executable`, `static library`, `test`), the file of each, options (name,
     /// value) and tests (name, passed in the last run).
@@ -148,6 +154,51 @@ pub fn find_root(start: &Path) -> Option<(PathBuf, System)> {
         }
     }
     None
+}
+
+/// The directories in `root` that Meson configured for it, the last configured first.
+/// shortcut: only directly in the root, look deeper when a project keeps them in `builds/…`
+fn meson_dirs(root: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let dir = e.path();
+            let source = json(&dir.join("meson-info/meson-info.json"))?["directories"]["source"].as_str().map(std::fs::canonicalize)?.ok()?;
+            let time = std::fs::metadata(dir.join("build.ninja")).and_then(|m| m.modified()).ok()?;
+            (source == root).then_some((time, dir))
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.cmp(a));
+    dirs.into_iter().map(|d| d.1).collect()
+}
+
+/// The Meson build directory to show: the one picked before, else the one `.clangd` names, else
+/// the last configured, else `build`, still to be made.
+fn pick_dir(root: &Path, picked: Option<PathBuf>) -> PathBuf {
+    let dirs = meson_dirs(root);
+    let clangd = std::fs::read_to_string(root.join(".clangd")).unwrap_or_default();
+    let named = clangd.lines().find_map(|l| l.trim().strip_prefix("CompilationDatabase:")).map(|v| root.join(v.split(" #").next().unwrap_or(v).trim().trim_matches(['"', '\''])));
+    [picked, named].into_iter().flatten().find(|d| dirs.contains(d)).or_else(|| dirs.first().cloned()).unwrap_or_else(|| root.join("build"))
+}
+
+fn json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The C++ (else C) compiler in Meson's `--compilers` answer.
+fn meson_compiler(v: &serde_json::Value) -> Option<String> {
+    ["cpp", "c"].iter().find_map(|l| Some(compiler(v["host"][l]["id"].as_str()?, v["host"][l]["version"].as_str()?)))
+}
+
+/// A configured Meson directory's row in the list: `build-meson   clang 22, debug`.
+fn dir_row(dir: &Path) -> String {
+    let info = |name: &str| json(&dir.join("meson-info").join(name)).unwrap_or_default();
+    let kind = info("intro-buildoptions.json").as_array().into_iter().flatten().find(|o| o["name"] == "buildtype").and_then(|o| o["value"].as_str().map(String::from));
+    let about: Vec<String> = [meson_compiler(&info("intro-compilers.json")), kind].into_iter().flatten().collect();
+    format!("{}   {}", dir.file_name().unwrap_or_default().to_string_lossy(), about.join(", "))
 }
 
 /// A path for `sh`, in single quotes.
@@ -223,8 +274,8 @@ fn progress(text: &str) -> Option<(usize, usize)> {
 }
 
 impl Build {
-    pub fn new(root: PathBuf, system: System) -> Self {
-        let dir = root.join("build");
+    /// `dir`: the build directory, configured or not.
+    pub fn new(root: PathBuf, system: System, dir: PathBuf) -> Self {
         let mut b = Self { root, system, dir, targets: Vec::new(), options: Vec::new(), tests: Vec::new(), stale: false, switchable: false, compiler: None, step: None, command: String::new(), output: Arc::default(), seen: 0, problems: Vec::new(), current: None, pid: None, progress: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, follow: true, goto: None, fade: Smooth::default(), cols: 0, rows: Vec::new() };
         b.introspect();
         b
@@ -247,12 +298,13 @@ impl Build {
         self.targets.iter().find(|t| t.1 == "executable").and_then(|t| t.2.as_deref())
     }
 
-    fn command_for(&self, step: Step) -> Result<String, String> {
+    /// `env`: option `build.env`, put before a configure (both tools keep the compiler they find then).
+    fn command_for(&self, step: Step, env: &str) -> Result<String, String> {
         let d = quote(&self.dir);
         let configured = self.configured().is_file();
         let cmd = match (self.system, step) {
             (System::Meson, Step::Configure) if configured => format!("meson setup --reconfigure {d}"),
-            (System::Meson, Step::Configure) => format!("meson setup {d}"),
+            (System::Meson, Step::Configure) => format!("{env} meson setup {d}").trim_start().into(),
             (System::Meson, Step::Build) => format!("meson compile -C {d}"),
             (System::Meson, Step::Test) => format!("meson test -C {d}"),
             (System::Meson, Step::Clean) => format!("meson compile -C {d} --clean"),
@@ -260,14 +312,14 @@ impl Build {
             (System::Cmake, Step::Configure) => {
                 let q = self.dir.join(".cmake/api/v1/query/codemodel-v2");
                 q.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&q, "")).map_err(|e| format!("build: {e}"))?;
-                format!("cmake -S {} -B {d} -DCMAKE_EXPORT_COMPILE_COMMANDS=ON", quote(&self.root))
+                format!("{env} cmake -S {} -B {d} -DCMAKE_EXPORT_COMPILE_COMMANDS=ON", quote(&self.root)).trim_start().into()
             }
             (System::Cmake, Step::Build) => format!("cmake --build {d}"),
             (System::Cmake, Step::Test) => format!("ctest --test-dir {d} --output-on-failure"),
             (System::Cmake, Step::Clean) => format!("cmake --build {d} --target clean"),
             (_, Step::Run) => {
                 let p = self.program().ok_or("no executable target (configure first?)")?;
-                let build = self.command_for(Step::Build)?;
+                let build = self.command_for(Step::Build, env)?;
                 format!("{build} && {}", quote(p))
             }
         };
@@ -278,8 +330,8 @@ impl Build {
     }
 
     /// Starts `step` (stopping one running), its output read on a thread that calls `wake`.
-    pub fn start(&mut self, step: Step, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Result<(), String> {
-        let cmd = self.command_for(step)?;
+    pub fn start(&mut self, step: Step, env: &str, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Result<(), String> {
+        let cmd = self.command_for(step, env)?;
         self.stop();
         use std::os::unix::process::CommandExt;
         let mut child = Command::new("sh")
@@ -374,13 +426,26 @@ impl Build {
     }
 
     /// Sets `stale` (the build file is newer than the configure) and `switchable`; false when
-    /// not configured. Also run when the buffer is shown: Meson's own steps reconfigure first.
+    /// not configured.
     pub fn check_stale(&mut self) -> bool {
         let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let conf = mtime(&self.configured());
         self.stale = conf.is_some_and(|c| mtime(&self.root.join(self.system.file())).is_some_and(|f| f > c));
         self.switchable = self.root.join(self.other().file()).is_file();
         conf.is_some()
+    }
+
+    /// The buffer is shown: the build file may have changed (Meson's own steps reconfigure
+    /// first), or the project been configured outside Prowl.
+    pub fn shown(&mut self) {
+        if self.targets.is_empty() && !self.running() {
+            if self.system == System::Meson && self.step.is_none() && !self.configured().is_file() {
+                self.dir = pick_dir(&self.root, None);
+            }
+            self.introspect();
+        } else {
+            self.check_stale();
+        }
     }
 
     fn other(&self) -> System {
@@ -393,11 +458,7 @@ impl Build {
     fn meson(&mut self) {
         let Ok(out) = Command::new("meson").args(["introspect", "--targets", "--tests", "--buildoptions", "--compilers"]).arg(&self.dir).stderr(Stdio::null()).output() else { return };
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
-        let cc = |l: &str| {
-            let c = &v["compilers"]["host"][l];
-            Some(compiler(c["id"].as_str()?, c["version"].as_str()?))
-        };
-        self.compiler = cc("cpp").or_else(|| cc("c"));
+        self.compiler = meson_compiler(&v["compilers"]);
         let tests: Vec<&str> = v["tests"].as_array().into_iter().flatten().filter_map(|t| t["cmd"][0].as_str()).collect();
         self.tests = v["tests"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str()?.to_string(), None))).collect();
         self.targets = v["targets"]
@@ -512,7 +573,8 @@ impl Editor {
             Some(i) => i,
             None => {
                 let mut b = Buffer::new("", None);
-                b.build = Some(Box::new(Build::new(root, system)));
+                let dir = self.build_dir(&root, system);
+                b.build = Some(Box::new(Build::new(root, system, dir)));
                 self.buffers.push(b);
                 self.buffers.len() - 1
             }
@@ -521,10 +583,92 @@ impl Editor {
         self.message.clear();
     }
 
+    /// The build directory last picked for the project `root` (kept in the state directory).
+    fn picked_dir(&self, root: &Path) -> Option<PathBuf> {
+        self.read_list("builds").into_iter().rev().map(PathBuf::from).find(|d| d.parent() == Some(root))
+    }
+
+    /// The directory to show the project `root` with.
+    fn build_dir(&self, root: &Path, system: System) -> PathBuf {
+        match system {
+            System::Meson => pick_dir(root, self.picked_dir(root)),
+            System::Cmake => root.join("build"),
+        }
+    }
+
+    /// Shows the project with another build system or directory, stopping a step that runs.
+    fn reopen_build(&mut self, system: System, dir: PathBuf) {
+        let Some(b) = self.build() else { return };
+        let fade = b.fade;
+        *b = Build::new(b.root.clone(), system, dir);
+        b.fade = fade;
+    }
+
+    /// `build.switch_dir`: lists the project's configured Meson directories, then a row for a new one.
+    fn list_build_dirs(&mut self) {
+        let Some(b) = self.build() else { return };
+        if b.system != System::Meson {
+            return self.message = "only Meson build directories can be switched".into();
+        }
+        let dirs = meson_dirs(&b.root);
+        let rows = dirs.iter().map(|d| dir_row(d)).chain(["New configuration…".into()]).collect();
+        let mut p = Palette::new(Kind::BuildDir, rows, String::new());
+        p.selected = dirs.iter().position(|d| *d == b.dir).unwrap_or(0);
+        p.roots = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        self.palette = Some(p);
+    }
+
+    /// Enter in that list: shows the directory, and remembers it for the project. The last row,
+    /// or a name that is not listed: asks for the new one's name.
+    pub(crate) fn pick_build_dir(&mut self, p: &Palette) {
+        let Some(dir) = p.matches.get(p.selected).and_then(|m| p.roots.get(m.0)) else {
+            let typed = if p.matches.is_empty() { p.input.clone() } else { String::new() };
+            return self.palette = Some(Palette::new(Kind::BuildName, Vec::new(), typed));
+        };
+        self.push_list("builds", dir);
+        if self.build().is_some_and(|b| b.dir != Path::new(dir)) {
+            self.reopen_build(System::Meson, dir.into());
+        }
+    }
+
+    /// The new configuration's name (none: `build`): configures the project in that directory.
+    pub(crate) fn name_build_dir(&mut self, input: &str) {
+        let Some(root) = self.build().map(|b| b.root.clone()) else { return };
+        let name = Some(input.trim()).filter(|n| !n.is_empty()).unwrap_or("build");
+        let dir = root.join(name);
+        let wrong = if name.contains('/') || matches!(name, "." | "..") {
+            Some("a name, not a path")
+        } else if meson_dirs(&root).contains(&dir) {
+            Some("configured already (d shows it)")
+        } else if dir.exists() && !dir.join("meson-private").is_dir() && !std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
+            Some("there already, and not Meson's") // `src`: the build files would land among the sources
+        } else {
+            None
+        };
+        if let Some(why) = wrong {
+            self.message = format!("{name}: {why}");
+            return self.palette = Some(Palette::new(Kind::BuildName, Vec::new(), input.into()));
+        }
+        self.push_list("builds", &dir.to_string_lossy());
+        self.reopen_build(System::Meson, dir);
+        self.run_step(Step::Configure);
+    }
+
+    /// `build.configure`: asks for a name first when the project has no Meson directory yet.
+    fn configure(&mut self) {
+        let Some(b) = self.build() else { return };
+        // After a configure that failed, again in the same directory.
+        if b.system == System::Meson && b.step.is_none() && !b.configured().is_file() {
+            return self.palette = Some(Palette::new(Kind::BuildName, Vec::new(), String::new()));
+        }
+        self.run_step(Step::Configure);
+    }
+
     fn run_step(&mut self, step: Step) {
+        let env = self.search.opts.build_env.clone();
         let wake = self.lsp.wake.clone();
         let Some(b) = self.build() else { return };
-        let r = b.start(step, wake);
+        let r = b.start(step, &env, wake);
         self.message = r.err().unwrap_or_default();
     }
 
@@ -565,7 +709,7 @@ impl Editor {
 pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
     let cmds: &[(&'static str, crate::editor::Command)] = &[
         ("build.open", Editor::open_build),
-        ("build.configure", |e| e.run_step(Step::Configure)),
+        ("build.configure", Editor::configure),
         ("build.build", |e| e.run_step(Step::Build)),
         ("build.test", |e| e.run_step(Step::Test)),
         ("build.run", |e| e.run_step(Step::Run)),
@@ -583,10 +727,12 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
             if !b.switchable {
                 return e.message = format!("no {} here", b.other().file());
             }
-            let fade = b.fade;
-            *b = Build::new(b.root.clone(), b.other());
-            b.fade = fade;
+            let other = b.other();
+            let root = b.root.clone();
+            let dir = e.build_dir(&root, other);
+            e.reopen_build(other, dir);
         }),
+        ("build.switch_dir", Editor::list_build_dirs),
         ("build.scroll_down", |e| e.build().into_iter().for_each(|b| b.scroll_by(3.0 * b.line))),
         ("build.scroll_up", |e| e.build().into_iter().for_each(|b| b.scroll_by(-3.0 * b.line))),
         ("build.half_page_down", |e| e.build().into_iter().for_each(|b| b.scroll_by(b.page / 2.0))),
@@ -646,5 +792,94 @@ mod tests {
         e.run(e.registry.get("build.next_problem").unwrap());
         assert_eq!(e.buf().build.as_ref().map(|b| b.root.clone()), Some(std::fs::canonicalize(&t).unwrap()));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn finds_and_switches_meson_directories() {
+        let t = std::env::temp_dir().join(format!("prowl-dirs-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let t = std::fs::canonicalize(&t).unwrap();
+        let root = t.join("p");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("meson.build"), "").unwrap();
+        assert_eq!(pick_dir(&root, None), root.join("build"), "nothing configured");
+        let configure = |name: &str, source: &Path, age: u64| {
+            let info = root.join(name).join("meson-info");
+            std::fs::create_dir_all(&info).unwrap();
+            std::fs::write(info.join("meson-info.json"), serde_json::json!({ "directories": { "source": source } }).to_string()).unwrap();
+            std::fs::write(info.join("intro-compilers.json"), r#"{"host":{"cpp":{"id":"clang","version":"22.1.8"}}}"#).unwrap();
+            std::fs::write(info.join("intro-buildoptions.json"), r#"[{"name":"buildtype","value":"release"}]"#).unwrap();
+            let f = std::fs::File::create(root.join(name).join("build.ninja")).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+        };
+        configure("old", &root, 30);
+        configure("mid", &root, 20);
+        configure("new", &root, 10);
+        configure("copied", &t, 0); // another project's
+        assert_eq!(meson_dirs(&root), ["new", "mid", "old"].map(|d| root.join(d)));
+        assert_eq!(pick_dir(&root, None), root.join("new"), "the last configured");
+        std::fs::write(root.join(".clangd"), "CompileFlags:\n  CompilationDatabase: \"./mid/\" # clang\n").unwrap();
+        assert_eq!(pick_dir(&root, None), root.join("mid"), "the one clangd uses");
+        assert_eq!(pick_dir(&root, Some(root.join("gone"))), root.join("mid"));
+        assert_eq!(dir_row(&root.join("old")), "old   clang 22, release");
+
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let open = || {
+            let mut e = Editor::new(vec![Buffer::open(&root.join("src/a.c")).unwrap()], Box::new(NoClip));
+            e.recent_file = Some(t.join("state/recent"));
+            e.open_build();
+            e
+        };
+        std::fs::write(root.join("src/a.c"), "").unwrap();
+        let mut e = open();
+        e.list_build_dirs();
+        let mut p = e.palette.take().unwrap();
+        assert_eq!((p.selected, p.roots.len()), (1, 3), "the shown one is selected");
+        assert_eq!(p.item(3), "New configuration…");
+        p.selected = 2;
+        e.pick_build_dir(&p);
+        assert_eq!(e.build().unwrap().dir, root.join("old"));
+        assert_eq!(open().build().unwrap().dir, root.join("old"), "remembered");
+
+        // A new one: refused names ask again.
+        for (name, why) in [("a/b", "not a path"), ("old", "already"), ("src", "not Meson's"), ("..", "not a path")] {
+            e.palette = None;
+            e.name_build_dir(name);
+            assert!(e.message.contains(why) && e.palette.as_ref().is_some_and(|p| p.kind == Kind::BuildName && p.input == name), "{name}: {}", e.message);
+        }
+        assert_eq!(e.build().unwrap().dir, root.join("old"));
+        e.palette = None;
+        e.name_build_dir(" ");
+        let b = e.build().unwrap();
+        assert!(b.dir == root.join("build") && b.command.starts_with("meson setup"), "{}", b.command);
+        while b.running() {
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Nothing configured: `c` asks for the name.
+        for d in ["old", "mid", "new", "build"] {
+            let _ = std::fs::remove_dir_all(root.join(d));
+        }
+        let mut e = open();
+        e.configure();
+        assert!(e.palette.as_ref().is_some_and(|p| p.kind == Kind::BuildName) && !e.build().unwrap().running());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn a_first_configure_gets_the_environment() {
+        let root = std::env::temp_dir().join(format!("prowl-env-{}", std::process::id()));
+        let b = Build::new(root.clone(), System::Meson, root.join("build"));
+        let d = quote(&root.join("build"));
+        assert_eq!(b.command_for(Step::Configure, "CXX=clang++"), Ok(format!("CXX=clang++ meson setup {d}")));
+        assert_eq!(b.command_for(Step::Configure, ""), Ok(format!("meson setup {d}")));
+        assert!(b.command_for(Step::Build, "CXX=clang++").is_err(), "not configured");
     }
 }
