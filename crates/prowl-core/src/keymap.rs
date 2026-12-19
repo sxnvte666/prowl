@@ -255,6 +255,7 @@ impl Default for Keymaps {
             ("end", "markdown.bottom"),
             ("q", "markdown.preview"),
             ("tab", "markdown.toggle_details"),
+            ("backspace", "docs.back"),
             (":", "command.line"),
         ]);
         bind("debug", &[
@@ -589,6 +590,8 @@ impl Default for Keymaps {
             ("space f f", "find.files"),
             ("space f g", "find.grep"),
             ("space f o", "find.recent"),
+            ("space f d", "docs.open"),
+            ("space f D", "docs.open_word"),
             ("space b l", "buffer.list"),
             ("space p o", "project.open"),
             ("space p l", "project.list"),

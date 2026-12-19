@@ -88,8 +88,8 @@ pub enum Kind {
     Code(String, Option<Highlighted>),
     Rule,
     /// Column alignments (-1 left, 0 center, 1 right, None unset), then rows of cells, the
-    /// first row the header.
-    Table(Vec<Option<i8>>, Vec<Vec<Vec<Span>>>),
+    /// first row the header when the flag is set.
+    Table(Vec<Option<i8>>, Vec<Vec<Vec<Span>>>, bool),
     Image(Pic),
     /// The first line of a GitHub alert: its icon and title.
     AlertTitle(Alert),
@@ -136,7 +136,11 @@ pub struct Preview {
     pub blocks: Vec<Block>,
     pub links: Vec<String>,
     /// Decoded local images by path, kept while the text changes around them.
-    images: HashMap<PathBuf, Image>,
+    pub images: HashMap<PathBuf, Image>,
+    /// Each block's height as last drawn, and the width and font size it was drawn at (set by the UI,
+    /// which lays out only what is in view).
+    pub heights: Vec<f32>,
+    pub laid: (f32, f32),
     /// Scroll from the top (points), content height and the pane's, and a line's height, all
     /// set by the UI; the commands move the target.
     pub scroll: Smooth,
@@ -151,11 +155,27 @@ pub struct Preview {
     pub details: Vec<Details>,
     /// Fading out before its pane closes (`markdown.preview` again).
     pub closing: bool,
+    /// A docs page (docs.rs), not a file's rendering.
+    pub doc: Option<crate::docs::Page>,
 }
 
 impl Preview {
-    fn new(source: usize, name: &str) -> Self {
-        Self { source: Some(source), version: None, title: format!("Preview {name}"), blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false }
+    fn new(source: Option<usize>, title: String) -> Self {
+        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None }
+    }
+
+    /// A docs page from its HTML, at `anchor` or scrolled to `scroll`.
+    pub(crate) fn page(title: String, html: &str, doc: crate::docs::Page, anchor: &str, scroll: f32, languages: &mut crate::syntax::Languages) -> Self {
+        let mut p = Parsing { doc: true, ..Default::default() };
+        p.html(html, 0, Path::new(""), &mut |_| Image::default());
+        p.flush();
+        for (i, lang) in std::mem::take(&mut p.langs) {
+            if let Kind::Code(code, hl) = &mut p.blocks[i].kind {
+                *hl = highlight(languages, &lang, code);
+            }
+        }
+        let goto = p.ids.get(anchor).map(|b| (*b).min(p.blocks.len().saturating_sub(1)));
+        Self { blocks: p.blocks, links: p.links, details: p.details, goto, doc: Some(doc), scroll: Smooth { value: scroll, target: scroll }, ..Self::new(None, title) }
     }
 
     /// The block holding source line `line`: the last one starting at or before it.
@@ -205,14 +225,22 @@ impl Preview {
         }).collect();
         // Images no longer in the text are dropped.
         let in_cell = |b: &Block| match &b.kind {
-            Kind::Table(_, rows) => rows.iter().flatten().flatten().filter_map(|s| s.pic.as_ref()).map(|p| p.image.clone()).collect(),
+            Kind::Table(_, rows, _) => rows.iter().flatten().flatten().filter_map(|s| s.pic.as_ref()).map(|p| p.image.clone()).collect(),
             Kind::Image(p) => vec![p.image.clone()],
             _ => Vec::new(),
         };
         let used: Vec<Image> = blocks.iter().flat_map(in_cell).collect();
         images.retain(|_, i| used.iter().any(|j| Arc::ptr_eq(i, j)));
         (self.blocks, self.links, self.images) = (blocks, links, images);
+        self.heights.clear();
     }
+}
+
+/// A code block's syntax colors, when its language is known.
+fn highlight(languages: &mut crate::syntax::Languages, lang: &str, code: &str) -> Option<Highlighted> {
+    let lang = languages.for_name(match lang.to_ascii_lowercase().as_str() { "c++" => "cpp", l => l })?.ok()?;
+    let lines: Vec<String> = code.lines().map(str::to_string).collect();
+    Some(crate::syntax::highlight_lines(lang, &lines))
 }
 
 /// The blocks and link targets of `text`; `image` gives a local picture's decode.
@@ -320,10 +348,7 @@ fn parse(text: &str, dir: &Path, languages: &mut crate::syntax::Languages, image
                     let lang = p.code.take().unwrap_or_default();
                     let code = std::mem::take(&mut p.text);
                     let code = code.strip_suffix('\n').unwrap_or(&code).to_string();
-                    let hl = languages.for_name(match lang.to_ascii_lowercase().as_str() { "c++" => "cpp", l => l }).and_then(Result::ok).map(|l| {
-                        let lines: Vec<String> = code.lines().map(str::to_string).collect();
-                        crate::syntax::highlight_lines(l, &lines)
-                    });
+                    let hl = highlight(languages, &lang, &code);
                     p.push(Kind::Code(code, hl));
                 }
                 TagEnd::BlockQuote(_) => {
@@ -348,7 +373,7 @@ fn parse(text: &str, dir: &Path, languages: &mut crate::syntax::Languages, image
                 }
                 TagEnd::Table => {
                     if let Some((align, rows, _)) = p.table.take() {
-                        p.push(Kind::Table(align, rows));
+                        p.push(Kind::Table(align, rows, true));
                     }
                 }
                 TagEnd::FootnoteDefinition => {
@@ -497,6 +522,13 @@ struct Parsing {
     notes: Vec<String>,
     noted: bool,
     anchor: Option<String>,
+    /// A docs page (`doc_tag`): the block each id is at, the code blocks' languages, tables open in
+    /// the table's cell, and whether the first row has only `<th>` so far.
+    doc: bool,
+    ids: HashMap<String, usize>,
+    langs: Vec<(usize, String)>,
+    nested: usize,
+    header: bool,
 }
 
 impl Parsing {
@@ -542,10 +574,20 @@ impl Parsing {
             } else if rest.starts_with('<')
                 && let Some(end) = rest.find('>')
             {
-                self.tag(&rest[1..end], line, dir, image);
+                let tag = &rest[1..end];
+                // Drawings and scripts: not text.
+                if self.doc && let Some(n) = ["svg", "script", "style", "annotation"].iter().find(|n| tag.split(char::is_whitespace).next() == Some(n)) {
+                    let close = format!("</{n}>");
+                    rest = rest.find(&close).map_or("", |i| &rest[i + close.len()..]);
+                    continue;
+                }
+                self.tag(tag, line, dir, image);
+                if self.doc && let Some(id) = attr(tag, "id") {
+                    self.ids.entry(entities(id)).or_insert(self.blocks.len());
+                }
                 rest = &rest[end + 1..];
             } else {
-                let n = rest[1..].find('<').map_or(rest.len(), |i| i + 1);
+                let n = rest.char_indices().skip(1).find(|c| c.1 == '<').map_or(rest.len(), |c| c.0);
                 self.html_text(&rest[..n], line);
                 rest = &rest[n..];
             }
@@ -554,6 +596,9 @@ impl Parsing {
 
     /// Text between tags: whitespace runs as one space, none at a line's start, entities decoded.
     fn html_text(&mut self, text: &str, line: usize) {
+        if self.code.is_some() {
+            return self.text.push_str(&entities(text)); // in `<pre>`
+        }
         let mut t = String::new();
         for (i, word) in text.split_whitespace().enumerate() {
             if i > 0 {
@@ -564,7 +609,7 @@ impl Parsing {
         if text.starts_with(char::is_whitespace) && !self.spans.last().is_none_or(|s| s.text.ends_with(['\n', ' '])) {
             t.insert(0, ' ');
         }
-        if text.ends_with(char::is_whitespace) && !t.is_empty() {
+        if text.ends_with(char::is_whitespace) && !t.is_empty() && !t.ends_with(' ') {
             t.push(' ');
         }
         if !t.is_empty() {
@@ -576,6 +621,9 @@ impl Parsing {
     fn tag(&mut self, tag: &str, line: usize, dir: &Path, image: &mut dyn FnMut(PathBuf) -> Image) {
         let (close, tag) = tag.strip_prefix('/').map_or((false, tag), |t| (true, t));
         let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+        if self.doc && self.doc_tag(&name, close, tag) {
+            return;
+        }
         let style = match name.as_str() {
             "b" | "strong" => STRONG,
             "i" | "em" => EMPHASIS,
@@ -655,11 +703,114 @@ impl Parsing {
         }
     }
 
-    /// The paragraph read so far becomes a block (without trailing spaces and line breaks).
-    fn flush(&mut self) {
-        if self.table.is_some() || self.heading.is_some() || self.summary {
-            return;
+    /// The tags a docs page has besides those of GitHub's HTML: lists, definitions, code blocks and
+    /// tables. True when it handled the tag.
+    fn doc_tag(&mut self, name: &str, close: bool, tag: &str) -> bool {
+        if self.code.is_some() {
+            match (name, close) {
+                ("pre", true) => {
+                    let (lang, text) = (self.code.take().unwrap_or_default(), std::mem::take(&mut self.text));
+                    let text = text.trim_start_matches('\n').trim_end();
+                    if self.table.is_some() || self.summary {
+                        self.span(text, CODE);
+                    } else {
+                        self.langs.push((self.blocks.len(), lang));
+                        self.push(Kind::Code(text.into(), None));
+                    }
+                }
+                ("br", _) => self.text.push('\n'),
+                _ => {}
+            }
+            return true;
         }
+        let block = matches!(name, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "dl" | "dt" | "dd" | "blockquote" | "pre" | "details" | "summary" | "section" | "article" | "aside" | "header" | "footer" | "figure" | "figcaption" | "caption" | "hr");
+        if name == "img" {
+            self.span(&entities(attr(tag, "alt").unwrap_or("")), 0);
+            return true;
+        }
+        if self.table.is_some() {
+            // A cell is one text: blocks in it start a new line, and so do rows of a table in it.
+            let nested = self.nested > 0;
+            match (name, close) {
+                ("table", false) => self.nested += 1,
+                ("table", true) if nested => self.nested -= 1,
+                ("table", true) => {
+                    if let Some((align, rows, _)) = self.table.take().filter(|t| !t.1.is_empty()) {
+                        self.push(Kind::Table(align, rows, self.header));
+                    }
+                }
+                ("td" | "th", false) if !nested => {
+                    self.header &= name == "th" || self.table.as_ref().is_some_and(|t| !t.1.is_empty());
+                    self.style |= if name == "th" { STRONG } else { 0 };
+                }
+                ("td" | "th", true) if !nested => {
+                    self.style &= !STRONG;
+                    self.trim_end();
+                    let cell = std::mem::take(&mut self.spans);
+                    self.table.iter_mut().for_each(|t| t.2.push(cell.clone()));
+                }
+                ("tr", true) if !nested => {
+                    if let Some(t) = &mut self.table {
+                        let row = std::mem::take(&mut t.2);
+                        if row.iter().any(|c| !c.is_empty()) {
+                            t.1.push(row);
+                        }
+                    }
+                }
+                ("td" | "th", true) => self.html_text(" ", 0),
+                _ if block || name == "tr" => {
+                    if self.spans.last().is_some_and(|s| !s.text.ends_with('\n')) {
+                        self.span("\n", 0);
+                    }
+                    if name == "pre" {
+                        self.code = Some(String::new());
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        // Rust's pages have `<summary>` without `<details>`; in a real one headings are its text.
+        if !block && name != "table" || name == "details" || name == "summary" && !self.inside.is_empty() {
+            return false;
+        }
+        self.flush();
+        match (name, close) {
+            ("p" | "div", _) => return false,
+            (h, _) if h.len() == 2 && h.starts_with('h') && h != "hr" => return self.summary,
+            ("table", false) => (self.table, self.header, self.nested) = (Some(Default::default()), true, 0),
+            ("pre", false) => self.code = Some(attr(tag, "data-language").unwrap_or("").into()),
+            ("ul" | "ol" | "dd" | "blockquote", false) => {
+                if self.lists.is_empty() && self.quotes.is_empty() {
+                    self.group += 1;
+                }
+                match name {
+                    "blockquote" => self.quotes.push(None),
+                    _ => self.lists.push((name == "ol").then(|| attr(tag, "start").and_then(|n| n.parse().ok()).unwrap_or(1))),
+                }
+            }
+            ("ul" | "ol" | "dd", true) => drop(self.lists.pop()),
+            ("blockquote", true) => drop(self.quotes.pop()),
+            ("li", false) => {
+                self.marker = Some(match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        Marker::Number(*n - 1)
+                    }
+                    _ => Marker::Bullet(self.lists.len().saturating_sub(1) as u8),
+                });
+            }
+            ("li", true) => self.marker = None,
+            ("dt", false) => self.style |= STRONG,
+            ("dt", true) => self.style &= !STRONG,
+            ("hr", _) => self.push(Kind::Rule),
+            _ => {}
+        }
+        true
+    }
+
+    /// Drops trailing spaces and line breaks from the text read so far.
+    fn trim_end(&mut self) {
         while let Some(s) = self.spans.last_mut() {
             let t = s.text.trim_end();
             if !t.is_empty() {
@@ -668,6 +819,14 @@ impl Parsing {
             }
             self.spans.pop();
         }
+    }
+
+    /// The paragraph read so far becomes a block (without trailing spaces and line breaks).
+    fn flush(&mut self) {
+        if self.table.is_some() || self.heading.is_some() || self.summary {
+            return;
+        }
+        self.trim_end();
         if !self.spans.is_empty() {
             let spans = std::mem::take(&mut self.spans);
             self.push(Kind::Text(spans));
@@ -704,7 +863,7 @@ impl Editor {
             return;
         }
         let mut b = Buffer::new("", None);
-        b.md = Some(Box::new(Preview::new(bi, &self.buf().name())));
+        b.md = Some(Box::new(Preview::new(Some(bi), format!("Preview {}", self.buf().name()))));
         self.buffers.push(b);
         let (pi, from) = (self.buffers.len() - 1, self.focus);
         self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
@@ -797,6 +956,9 @@ impl Editor {
             }
             return;
         }
+        if p.doc.is_some() {
+            return self.docs_follow(buf, &url);
+        }
         let (file, anchor) = url.split_once('#').unwrap_or((&url, ""));
         if file.is_empty() {
             // GitHub's heading ids: lowercase, spaces to dashes, punctuation dropped.
@@ -857,7 +1019,7 @@ mod tests {
                     Kind::Text(s) => s.iter().map(|s| format!("{}:{}", s.style, s.text)).collect::<Vec<_>>().join("|"),
                     Kind::Code(c, _) => format!("code {c}"),
                     Kind::Rule => "rule".into(),
-                    Kind::Table(a, rows) => format!("table {a:?} {}x{}", rows.len(), rows[0].len()),
+                    Kind::Table(a, rows, _) => format!("table {a:?} {}x{}", rows.len(), rows[0].len()),
                     Kind::Image(p) => format!("image {} {:?}", p.alt, p.width),
                     Kind::AlertTitle(a) => format!("alert {}", a.title()),
                     Kind::Summary(..) => "summary".into(),
@@ -908,12 +1070,54 @@ mod tests {
             _ => panic!("not an image"),
         }
         match &blocks[3].kind {
-            Kind::Table(_, rows) => assert_eq!(rows[1][0][0].pic.as_ref().map(|p| (p.alt.as_str(), p.width)), Some(("B", Some(420.0)))),
+            Kind::Table(_, rows, _) => assert_eq!(rows[1][0][0].pic.as_ref().map(|p| (p.alt.as_str(), p.width)), Some(("B", Some(420.0)))),
             _ => panic!("not a table"),
         }
         assert_eq!((blocks.len(), links.as_slice()), (4, &["https://x.y".to_string()][..]));
         assert_eq!(images, [PathBuf::from("/d/a.webp"), PathBuf::from("/d/b.png")]);
         assert_eq!(entities("a &lt;b&gt; &#65;&#x42; & c"), "a <b> AB & c");
+    }
+
+    #[test]
+    fn reads_docs_pages() {
+        let html = "<h1 id=\"t\">printf</h1> <table><tr><th>\n<b>Header</b> <a href=\"../x\">x</a></th></tr> <tr><td>\n<pre data-language=\"c\">int f(\n  a );\n</pre>\n</td><td><table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table></td></tr></table>\
+            <ol><li><p>one</p><ul><li>in</li></ul></li><li id=\"two\">two</li></ol><dl><dt><code>k</code></dt><dd>def</dd></dl><svg><text>no</text></svg>\
+            <details><summary><h3>More</h3></summary><pre data-language=\"c\"><span>a</span> &lt; b;\n\n  c</pre></details><summary id=\"s\">’quoted’</summary><img src=\"x.png\" alt=\"pic\">";
+        let page = |anchor| Preview::page("t".into(), html, Default::default(), anchor, 0.0, &mut Default::default());
+        let p = page("two");
+        let show: Vec<String> = p
+            .blocks
+            .iter()
+            .map(|b| {
+                let spans = |s: &[Span]| s.iter().map(|s| format!("{}:{}", s.style, s.text)).collect::<Vec<_>>().join("|");
+                let k = match &b.kind {
+                    Kind::Heading(l, s) => format!("h{l} {}", spans(s)),
+                    Kind::Text(s) => spans(s),
+                    Kind::Code(c, _) => format!("code {c}"),
+                    Kind::Table(_, rows, header) => format!("table {header} {}", rows.iter().map(|r| r.iter().map(|c| spans(c)).collect::<Vec<_>>().join(" || ")).collect::<Vec<_>>().join(" // ")),
+                    Kind::Summary(_, _, s) => format!("summary {}", spans(s)),
+                    _ => "other".into(),
+                };
+                format!("{} {:?} {k}", b.indent, b.marker)
+            })
+            .collect();
+        assert_eq!(
+            show,
+            [
+                "0 None h1 0:printf",
+                "0 None table true 1:Header|0: |0:x // 4:int f(\n  a ); || 0:a b \nc",
+                "1 Some(Number(1)) 0:one",
+                "2 Some(Bullet(1)) 0:in",
+                "1 Some(Number(2)) 0:two",
+                "0 None 5:k",
+                "1 None 0:def",
+                "0 None summary 0:More",
+                "0 None code a < b;\n\n  c",
+                "0 None 0:’quoted’",
+                "0 None 0:pic",
+            ]
+        );
+        assert_eq!((p.goto, page("s").goto, p.links.first().map(String::as_str)), (Some(4), Some(9), Some("../x")));
     }
 
     #[test]

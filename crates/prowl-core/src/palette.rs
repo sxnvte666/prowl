@@ -69,6 +69,10 @@ pub enum Kind {
     List,
     /// `plugin.list`: the plugins, on or off; Enter switches one.
     Plugins,
+    /// Offline docs (docs.rs): the entries to open, the sets to download, those to remove.
+    Docs,
+    DocsDownload,
+    DocsRemove,
     /// The color picker (color.rs): a row per channel, `h l` change it, Enter inserts.
     Color,
 }
@@ -306,6 +310,9 @@ impl Palette {
             Kind::List => &self.list.1,
             Kind::Plugins => "plugins · Enter switches",
             Kind::Compile => "compile command",
+            Kind::Docs => "docs",
+            Kind::DocsDownload => "download docs",
+            Kind::DocsRemove => "remove docs",
         }
     }
 
@@ -459,7 +466,7 @@ impl Palette {
 
     /// Whether this list suggests the rest of what is typed, rows that start with it first.
     fn suggests(&self) -> bool {
-        !self.is_picker() && !matches!(self.kind, Kind::Keymap | Kind::About | Kind::Completion)
+        !self.is_picker() && !matches!(self.kind, Kind::Keymap | Kind::About | Kind::Completion | Kind::Docs)
     }
 
     /// What the selected row adds to the typed text, drawn dimmed after the caret: `nfig (init.lua)`
@@ -535,14 +542,18 @@ impl Palette {
                 idx.sort_unstable();
                 idx.dedup();
                 scored.push((score, i, idx));
-            } else if let Some(score) = self.ids.get(i).and_then(|id| pattern.score(Utf32Str::new(id, &mut buf), &mut self.matcher)) {
+            } else if let Some(score) = self.ids.get(i).filter(|_| self.kind != Kind::Docs).and_then(|id| pattern.score(Utf32Str::new(id, &mut buf), &mut self.matcher)) {
                 scored.push((score, i, Vec::new())); // matched the command name: nothing in the title to light
             }
         }
         if self.suggests() {
             // Rows that start with the typed text come first, so there is one to suggest.
-            let starts = |i: usize| self.items[i] == needle || rest(&self.items[i], needle).is_some();
+            let typed = needle.to_lowercase();
+            let starts = |i: usize| self.items[i].to_lowercase().starts_with(&typed);
             scored.sort_by_cached_key(|s| (!starts(s.1), std::cmp::Reverse(s.0), s.1));
+        } else if self.kind == Kind::Docs {
+            // Of equal matches the first set's (the buffer's language), then the shortest: `Vec::push`.
+            scored.sort_by_cached_key(|s| (std::cmp::Reverse(s.0), self.ids.get(s.1) != self.ids.first(), self.items[s.1].len(), s.1));
         } else {
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         }
@@ -612,6 +623,9 @@ mod tests {
         assert_eq!(typed(&mut p, "open co").as_deref(), Some("nfig (init.lua)"));
         assert_eq!(typed(&mut p, "config.o").as_deref(), Some("pen"), "by its name");
         assert_eq!(typed(&mut p, "cnfg"), None, "only what continues the typed text");
+        let mut docs = Palette::new(Kind::DocsDownload, vec!["C".into(), "C++".into()], "c".into());
+        docs.refresh();
+        assert_eq!(docs.selected_item(), Some("C"), "a whole name in another case");
         typed(&mut p, "open co");
         p.back = 1;
         assert_eq!(p.suggestion(), None, "the caret is not at the end");

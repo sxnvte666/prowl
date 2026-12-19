@@ -1041,6 +1041,11 @@ impl Editor {
                     self.call_command(name);
                 }
             }
+            PaletteKind::Docs | PaletteKind::DocsDownload | PaletteKind::DocsRemove => {
+                if let Some(&(i, _)) = p.matches.get(p.selected) {
+                    self.docs_accept(p.kind, i);
+                }
+            }
             PaletteKind::List => {
                 if let (Some(&(i, _)), Some(item)) = (p.matches.get(p.selected), item) {
                     self.calls.push(crate::plugin::Call::Pick(p.list.0.clone(), item, i + 1));
@@ -1252,8 +1257,8 @@ impl Editor {
         if let Some(t) = &self.buf().term {
             return if t.input { "TERMINAL" } else { "NORMAL" };
         }
-        if self.buf().md.is_some() {
-            return "PREVIEW";
+        if let Some(p) = &self.buf().md {
+            return if p.doc.is_some() { "DOCS" } else { "PREVIEW" };
         }
         if self.buf().build.is_some() {
             return "BUILD";

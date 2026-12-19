@@ -9,6 +9,7 @@ pub mod color;
 pub mod compile;
 pub mod dashboard;
 pub mod debug;
+pub mod docs;
 pub mod editor;
 pub mod export;
 pub mod find;

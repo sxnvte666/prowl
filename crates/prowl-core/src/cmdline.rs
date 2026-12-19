@@ -14,7 +14,7 @@ const EX: [&str; 15] = ["bd", "bd!", "bdelete", "e", "enew", "noh", "nohlsearch"
 
 impl Editor {
     /// A list in the state directory (where the recent files are), oldest entry first.
-    fn state_file(&self, name: &str) -> Option<PathBuf> {
+    pub(crate) fn state_file(&self, name: &str) -> Option<PathBuf> {
         self.recent_file.as_ref().map(|f| f.with_file_name(name))
     }
 

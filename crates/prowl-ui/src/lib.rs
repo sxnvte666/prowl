@@ -1283,8 +1283,6 @@ struct PreviewState {
     /// Prowl's icon on the start page, and the size it was drawn at (physical pixels).
     icon: Option<(u32, egui::TextureHandle)>,
     tops: Vec<f32>,
-    /// Each block's height last frame, to clip one that a `<details>` is opening.
-    heights: Vec<f32>,
     /// The git key menu last shown (kept while it fades out), and its opening.
     git_menu: GitMenu,
     git_menu_open: Smooth,
@@ -1459,14 +1457,17 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
     let mut links = Vec::new();
     let mut y = 0.0;
     st.tops.clear();
-    let heights = std::mem::take(&mut st.heights);
+    let mut heights = std::mem::take(&mut pv.heights);
+    if std::mem::replace(&mut pv.laid, (width, fs)) != (width, fs) {
+        heights.clear();
+    }
+    heights.resize(pv.blocks.len(), -1.0); // not drawn yet
     for (i, b) in pv.blocks.iter().enumerate() {
         // Inside a closed `<details>`: nothing; inside one opening: space and opacity growing,
         // the block cut to that space.
         let k = pv.shown(i);
         if k == 0.0 {
             st.tops.push(y);
-            st.heights.push(heights.get(i).copied().unwrap_or(0.0));
             continue;
         }
         if let Some(prev) = i.checked_sub(1).map(|j| &pv.blocks[j]) {
@@ -1481,9 +1482,15 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         let x = left + b.quote as f32 * (bar + pad) + b.indent as f32 * step;
         let w = (left + width - x).max(fs);
         let (ty, mut h) = (top + y, line_h);
+        // Out of view and drawn before: only its height counts. Pictures still change theirs.
+        let pictures = !pv.images.is_empty() && matches!(b.kind, Kind::Image(_) | Kind::Table(..));
+        if heights[i] >= 0.0 && !pictures && !visible(ty, heights[i]) {
+            y += k * heights[i];
+            continue;
+        }
         let mut p = p.clone();
         if k < 1.0 {
-            p.set_clip_rect(p.clip_rect().intersect(Rect::everything_above(ty + k * heights.get(i).copied().unwrap_or(0.0))));
+            p.set_clip_rect(p.clip_rect().intersect(Rect::everything_above(ty + k * heights[i].max(0.0))));
             p.multiply_opacity(k);
         }
         let alert_color = |a: Alert| theme.md_alert[a as usize];
@@ -1544,10 +1551,10 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 h = (fs * 0.25).round().max(1.0);
                 p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), 0.0, color(theme.md_border));
             }
-            Kind::Table(align, rows) => {
+            Kind::Table(align, rows, header) => {
                 // Columns as wide as their widest cell; when the table is too wide the widest wrap (`fit_columns`).
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-                let cell_job = |spans: &[_], r: usize, wrap: f32, links: &mut Vec<_>| spans_job(spans, fs, if r == 0 { STRONG } else { 0 }, base, theme, wrap, links);
+                let cell_job = |spans: &[_], r: usize, wrap: f32, links: &mut Vec<_>| spans_job(spans, fs, if r == 0 && *header { STRONG } else { 0 }, base, theme, wrap, links);
                 // A cell holding a picture shows it instead of text.
                 fn pic(cell: &[prowl_core::markdown::Span]) -> Option<&prowl_core::markdown::Pic> {
                     cell.iter().find_map(|s| s.pic.as_deref())
@@ -1589,7 +1596,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                             let gsize = size(&g);
                             let cw = widths[c];
                             let cell = Rect::from_min_size(Pos2::new(cx, ry), Vec2::new(cw, rh));
-                            if r == 0 {
+                            if r == 0 && *header {
                                 p.rect_filled(cell, 0.0, color(theme.md_table_header));
                             }
                             p.rect_stroke(cell, 0.0, Stroke::new(theme.border_width, color(theme.md_border)), StrokeKind::Middle);
@@ -1686,9 +1693,10 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
             }
         }
-        st.heights.push(h);
+        heights[i] = h;
         y += k * h;
     }
+    pv.heights = heights;
     pv.height = y + 4.0 * pad;
     pv.page = area.height();
     pv.line = line_h;

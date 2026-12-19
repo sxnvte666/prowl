@@ -652,7 +652,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() | st.editor.debug_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() | st.editor.debug_poll() | st.editor.docs_poll() {
                     st.window.request_redraw();
                 }
             }
