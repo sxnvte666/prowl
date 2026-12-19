@@ -2,7 +2,7 @@
 //! the status line by egui (prowl-ui).
 //!
 //! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme;
-//! grammars/<lang>.so are tree-sitter grammars (the syntax.update_grammars command builds them).
+//! The state dir's grammars/<lang>.so are tree-sitter grammars (the syntax.update_grammars command builds them).
 //! Theme: themes/dark.lua, then the active theme by name (built-in dark-legacy or light, or themes/<name>.lua in the
 //! config dir), then theme.lua (or $PROWL_THEME) as overrides. All of them reload when they change.
 //! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
@@ -117,6 +117,16 @@ fn state_dir() -> Option<PathBuf> {
     Some(state.join("prowl"))
 }
 
+/// Where the built grammars are: `grammars` in the state dir. Those an older Prowl put in the config dir move there.
+fn grammar_dir() -> Option<PathBuf> {
+    let dir = state_dir()?.join("grammars");
+    if let Some(old) = config_dir().map(|c| c.join("grammars")).filter(|o| o.is_dir() && !dir.exists()) {
+        // One that cannot move is built again: opening a file says so.
+        let _ = std::fs::create_dir_all(dir.parent()?).and_then(|_| std::fs::rename(old, &dir));
+    }
+    Some(dir)
+}
+
 /// What init.lua set, and the Lua state it ran in.
 fn read_config(path: Option<&Path>) -> Result<(prowl_lua::Config, prowl_lua::Lua), String> {
     match path.filter(|p| p.exists()) {
@@ -206,7 +216,7 @@ enum Wake {
 }
 
 /// Builds every grammar on a thread, reporting each step; the last message is marked finished.
-fn build_grammars(specs: Vec<Arc<Spec>>, config: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receiver<(String, bool)> {
+fn build_grammars(specs: Vec<Arc<Spec>>, out: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
     std::thread::spawn(move || {
@@ -220,7 +230,7 @@ fn build_grammars(specs: Vec<Arc<Spec>>, config: PathBuf, proxy: EventLoopProxy<
         for (i, spec) in specs.iter().enumerate() {
             let name = &spec.name;
             send(format!("building {name} grammar ({}/{n})", i + 1), false);
-            if let Err(e) = syntax::build_grammar(spec, &config, &cache) {
+            if let Err(e) = syntax::build_grammar(spec, &out, &cache) {
                 failed.push(format!("{name}: {e}"));
             }
         }
@@ -585,6 +595,7 @@ impl ApplicationHandler<Wake> for App {
         let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.languages.dir = config_dir();
+        editor.languages.grammars = grammar_dir();
         editor.recent_file = state_dir().map(|d| d.join("recent"));
         for p in self.files.iter().filter(|p| p.exists()) {
             editor.remember(p);
@@ -748,9 +759,9 @@ impl ApplicationHandler<Wake> for App {
                 }
                 let st = self.st.as_mut().unwrap();
                 if std::mem::take(&mut st.editor.update_grammars) {
-                    match (&self.grammar_job, config_dir()) {
+                    match (&self.grammar_job, st.editor.languages.grammars.clone()) {
                         (Some(_), _) => st.editor.message = "grammars are already being built".into(),
-                        (None, None) => st.editor.message = "no config dir for grammars".into(),
+                        (None, None) => st.editor.message = "no state dir for grammars".into(),
                         (None, Some(dir)) => {
                             let specs = st.editor.languages.specs.iter().filter(|s| s.grammar.is_some()).cloned().collect();
                             self.grammar_job = Some(build_grammars(specs, dir, self.proxy.clone()));

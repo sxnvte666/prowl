@@ -17,8 +17,9 @@ cargo test
 
 Syntax highlighting needs the tree-sitter grammars (Rust, C, C++, Lua and Markdown, and the languages init.lua adds). Build or update
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
-`tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/` (with a
-`.gitignore`, so a dotfiles repository leaves them out; build them again on another machine). Grammars
+`tree-sitter` CLI, runs in the background and puts them in `~/.local/state/prowl/grammars/` (not
+in the config, which can be a dotfiles repository; build them again on another machine). Grammars an older
+Prowl left in `~/.config/prowl/grammars/` move there by themselves. Grammars
 that were already loaded are replaced after a restart.
 
 Language servers come from the system and start when a file of their type opens: `rust-analyzer`

@@ -2,7 +2,7 @@
 
 Date: 2026-12-16. Status: accepted (grammar source chosen by the owner).
 
-- **Grammars** are shared libraries in `<config>/grammars/<lang>.so`, loaded at runtime with
+- **Grammars** are shared libraries in `<state>/grammars/<lang>.so` (`<config>/` until 0009), loaded at runtime with
   `libloading` (approved) and wrapped with `tree-sitter-language`'s `LanguageFn`.
   The command `syntax.update_grammars` clones each grammar at its pinned commit (`GRAMMARS` in
   syntax.rs) into `~/.cache/prowl/grammars` and builds it with the tree-sitter CLI, on a thread,

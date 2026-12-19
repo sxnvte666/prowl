@@ -266,7 +266,7 @@ mod tests {
         let src = "fn a() {\n    if x {\n        y();\n    }\n}\n\nfn b() {\n    z();\n}\n";
         let mut e = Editor::new(vec![Buffer::new(src, Some(PathBuf::from("t.rs")))], Box::new(Mem));
         e.views[0].rows = 20;
-        e.languages.dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
+        e.languages.grammars = crate::syntax::built();
         if !matches!(e.languages.for_path(Path::new("t.rs")), Some(Ok(_))) {
             return eprintln!("rust grammar not built, skipped");
         }

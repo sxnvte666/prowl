@@ -1,4 +1,4 @@
-//! Tree-sitter (spec 2, M3). Grammars are loaded at runtime from `<config>/grammars/<lang>.so`
+//! Tree-sitter (spec 2, M3). Grammars are loaded at runtime from `<state>/grammars/<lang>.so`
 //! (built by the `syntax.update_grammars` command); highlight, fold, text object and indent queries
 //! ship in `queries/` for the built-in languages (language.rs), come from the grammar's repository
 //! for init.lua's, and can be replaced by `<config>/queries/<lang>/<kind>.scm`. Each buffer with a known language keeps a tree that
@@ -32,32 +32,20 @@ fn check(c: &mut Command) -> Result<(), String> {
     Err(format!("{program} failed: {}", err.trim().lines().last().unwrap_or("no output")))
 }
 
-/// `<config>/grammars`, made when missing, with a .gitignore that keeps the built files out of a
-/// dotfiles repository. One already there is left as it is.
-fn grammar_dir(config: &Path) -> Result<PathBuf, String> {
-    let out = config.join("grammars");
-    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let ignore = out.join(".gitignore");
-    if !ignore.exists() {
-        let text = "# Added by Prowl: compiled for this machine, made again by \"Update Tree-sitter Grammars\".\n*\n";
-        fs::write(&ignore, text).map_err(|e| format!("{}: {e}", ignore.display()))?;
-    }
-    Ok(out)
-}
-
 const KINDS: [&str; 4] = ["highlights", "folds", "textobjects", "indents"];
 
 /// Fetches `spec`'s grammar at its pinned commit into `cache/<name>` and builds it into
-/// `<config>/grammars/<name>.so`; the repository's queries go beside it when Prowl ships none.
+/// `out/<name>.so`; the repository's queries go beside it when Prowl ships none.
 /// Needs git, a C compiler and the tree-sitter CLI. Blocks: run it on a thread.
-pub fn build_grammar(spec: &Spec, config: &Path, cache: &Path) -> Result<(), String> {
+pub fn build_grammar(spec: &Spec, out: &Path, cache: &Path) -> Result<(), String> {
     let name = &spec.name;
     let (Some(repo), Some(rev)) = (&spec.grammar, &spec.commit) else { return Err(format!("{name} has no grammar")) };
     let (repo, folder) = match repo.match_indices('/').nth(1) {
         Some((i, _)) => (&repo[..i], &repo[i + 1..]),
         None => (repo.as_str(), ""),
     };
-    let (src, out) = (cache.join(name), grammar_dir(config)?);
+    let src = cache.join(name);
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     if !src.join(".git").exists() {
         check(Command::new("git").args(["init", "-q"]).arg(&src))?;
     }
@@ -132,8 +120,10 @@ pub struct Lang {
 }
 
 pub struct Languages {
-    /// The config dir: grammars and query overrides live under it.
+    /// The config dir: query overrides live under it.
     pub dir: Option<PathBuf>,
+    /// The built grammars' folder, in the state dir: built for this machine, not configuration.
+    pub grammars: Option<PathBuf>,
     /// init.lua's languages first, the last declared before the others, so their extensions win.
     pub specs: Vec<Arc<Spec>>,
     /// What `prowl.language.set` gave, as given.
@@ -143,7 +133,7 @@ pub struct Languages {
 
 impl Default for Languages {
     fn default() -> Self {
-        Self { dir: None, specs: builtin(), declared: Vec::new(), loaded: HashMap::new() }
+        Self { dir: None, grammars: None, specs: builtin(), declared: Vec::new(), loaded: HashMap::new() }
     }
 }
 
@@ -193,8 +183,8 @@ impl Languages {
 
     fn load(&mut self, spec: Arc<Spec>) -> Option<Result<Arc<Lang>, String>> {
         spec.grammar.as_ref()?;
-        let (dir, specs) = (self.dir.as_deref(), &self.specs);
-        Some(self.loaded.entry(spec.name.clone()).or_insert_with(|| load(dir, &spec, specs).map(Arc::new)).clone())
+        let (config, dir, specs) = (self.dir.as_deref(), self.grammars.as_deref(), &self.specs);
+        Some(self.loaded.entry(spec.name.clone()).or_insert_with(|| load(config, dir, &spec, specs).map(Arc::new)).clone())
     }
 
     /// After grammars were built: languages that failed load again on next use. True when some
@@ -205,12 +195,18 @@ impl Languages {
     }
 }
 
+/// The grammars this machine has built, for tests (skipped where there are none).
+#[cfg(test)]
+pub(crate) fn built() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/prowl/grammars"))
+}
+
 type LangFn = unsafe extern "C" fn() -> *const ();
 
-fn load(dir: Option<&Path>, spec: &Spec, specs: &[Arc<Spec>]) -> Result<Lang, String> {
+fn load(config: Option<&Path>, dir: Option<&Path>, spec: &Spec, specs: &[Arc<Spec>]) -> Result<Lang, String> {
     let name = &spec.name;
-    let dir = dir.ok_or("no config dir for grammars")?;
-    let so = dir.join("grammars").join(format!("{name}.so"));
+    let dir = dir.ok_or("no state dir for grammars")?;
+    let so = dir.join(format!("{name}.so"));
     if !so.exists() {
         return Err(format!("no {name} grammar: run syntax.update_grammars"));
     }
@@ -221,10 +217,10 @@ fn load(dir: Option<&Path>, spec: &Spec, specs: &[Arc<Spec>]) -> Result<Lang, St
     let language = Language::new(unsafe { tree_sitter_language::LanguageFn::from_raw(f) });
     let shipped = shipped(spec);
     let query = |file: &str, builtin: Option<&str>| {
-        let own = fs::read_to_string(dir.join("queries").join(name).join(format!("{file}.scm")));
-        let src = own.unwrap_or_else(|_| match builtin {
+        let own = config.and_then(|c| fs::read_to_string(c.join("queries").join(name).join(format!("{file}.scm"))).ok());
+        let src = own.unwrap_or_else(|| match builtin {
             Some(q) => q.to_string(),
-            None => fs::read_to_string(dir.join("grammars").join(format!("{name}.{file}.scm"))).unwrap_or_default(),
+            None => fs::read_to_string(dir.join(format!("{name}.{file}.scm"))).unwrap_or_default(),
         });
         let mut q = Query::new(&language, &src).map_err(|e| format!("{name} {file}.scm: {e}"))?;
         // A test only Neovim knows (`#lua-match?`) would pass for every node: the pattern is left out
@@ -243,7 +239,7 @@ fn load(dir: Option<&Path>, spec: &Spec, specs: &[Arc<Spec>]) -> Result<Lang, St
     let inline = match INLINE.iter().find(|i| i.0 == name) {
         Some(&(_, inner, kinds)) => {
             let inner = specs.iter().find(|s| s.name == inner).expect("built in");
-            Some((Arc::new(load(Some(dir), inner, specs)?), kinds))
+            Some((Arc::new(load(config, Some(dir), inner, specs)?), kinds))
         }
         None => None,
     };
@@ -554,7 +550,7 @@ mod tests {
             assert!(s.grammar.is_some() && s.commit.is_some() && s.ext.as_ref().is_some_and(|e| !e.is_empty()), "{}", s.name);
         }
         assert!(build_grammar(&Spec::default(), Path::new("/nonexistent"), Path::new("/nonexistent")).unwrap_err().contains("no grammar"));
-        let mut l = Languages { dir: Some(PathBuf::from("/nonexistent")), ..Default::default() };
+        let mut l = Languages { grammars: Some(PathBuf::from("/nonexistent")), ..Default::default() };
         assert!(l.for_path(Path::new("x.txt")).is_none());
         assert!(l.for_path(Path::new("x.rs")).unwrap().err().unwrap().contains("syntax.update_grammars"));
     }
@@ -588,21 +584,10 @@ mod tests {
         assert_eq!(l.spec(Path::new("x.h")).unwrap().name, "c");
     }
 
-    #[test]
-    fn built_grammars_stay_out_of_git() {
-        let config = std::env::temp_dir().join(format!("prowl-grammar-dir-{}", std::process::id()));
-        let ignore = grammar_dir(&config).unwrap().join(".gitignore");
-        assert!(fs::read_to_string(&ignore).unwrap().ends_with("\n*\n"));
-        fs::write(&ignore, "mine").unwrap();
-        grammar_dir(&config).unwrap();
-        assert_eq!(fs::read_to_string(&ignore).unwrap(), "mine", "the user's own is kept");
-        fs::remove_dir_all(config).unwrap();
-    }
-
     /// Every built grammar loads with the shipped queries (missing grammars are skipped).
     #[test]
     fn shipped_queries_compile() {
-        let mut l = Languages { dir: std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl")), ..Default::default() };
+        let mut l = Languages { grammars: built(), ..Default::default() };
         for s in builtin() {
             match l.for_name(&s.name).unwrap() {
                 Err(e) if !e.contains("update_grammars") => panic!("{e}"),
@@ -614,8 +599,7 @@ mod tests {
     /// Needs the built rust grammar; skipped when it is not built.
     #[test]
     fn highlights_a_snippet_by_line() {
-        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
-        let mut l = Languages { dir, ..Default::default() };
+        let mut l = Languages { grammars: built(), ..Default::default() };
         let Some(Ok(lang)) = l.for_path(Path::new("a.rs")) else { return eprintln!("rust grammar not built, skipped") };
         let h = highlight_lines(lang.clone(), &["fn f() {".into(), "    1".into(), "}".into()]);
         let name = |line: usize, byte: usize| h.lines[line].iter().find(|r| r.0 <= byte && byte < r.1).and_then(|r| r.2).map(|i| h.lang.highlights.capture_names()[i as usize]);
@@ -635,8 +619,7 @@ mod tests {
     /// Markdown parses in two layers: blocks, then the inline text. Needs both grammars built.
     #[test]
     fn markdown_inline_layer() {
-        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
-        let mut l = Languages { dir, ..Default::default() };
+        let mut l = Languages { grammars: built(), ..Default::default() };
         let Some(Ok(lang)) = l.for_path(Path::new("a.md")) else { return eprintln!("markdown grammars not built, skipped") };
         let rope = Rope::from_str("# Title\n\nSome **bold** and `code`.\n\n| a | *b* |\n|---|---|\n");
         let mut s = Syntax::new(lang).unwrap();
@@ -665,8 +648,7 @@ mod tests {
     /// Needs the built rust grammar; skipped when it is not built.
     #[test]
     fn incremental_parse_matches_a_fresh_one() {
-        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/prowl"));
-        let mut l = Languages { dir, ..Default::default() };
+        let mut l = Languages { grammars: built(), ..Default::default() };
         let Some(Ok(lang)) = l.for_path(Path::new("a.rs")) else { return eprintln!("rust grammar not built, skipped") };
         let mut rope = Rope::from_str("fn main() {\n    let x = 1;\n}\n");
         let mut s = Syntax::new(lang.clone()).unwrap();

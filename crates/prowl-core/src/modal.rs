@@ -2072,7 +2072,7 @@ mod tests {
         let src = "fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\nstruct P { x: i32 }\n";
         let mut e = Editor::new(vec![Buffer::new(src, Some("t.rs".into()))], Box::new(Mem(None)));
         e.views[0].rows = 10;
-        e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+        e.languages.grammars = crate::syntax::built();
         e.attach_syntax(0);
         if e.buf().syntax.is_none() {
             return eprintln!("rust grammar not built, skipped");
@@ -2099,7 +2099,7 @@ mod tests {
         let ts = |src: &str, name: &str| {
             let mut e = Editor::new(vec![Buffer::new(src, Some(name.into()))], Box::new(Mem(None)));
             e.views[0].rows = 10;
-            e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+            e.languages.grammars = crate::syntax::built();
             e.attach_syntax(0);
             e.buf().syntax.is_some().then_some(e)
         };
@@ -2130,7 +2130,7 @@ mod tests {
     fn autopairs() {
         let mut e = ed("fn f() {\n    \n}\n");
         e.buffers[0].path = Some("t.rs".into());
-        e.languages.dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/prowl"));
+        e.languages.grammars = crate::syntax::built();
         e.attach_syntax(0);
         if e.buf().syntax.is_none() {
             return eprintln!("rust grammar not built, skipped");
