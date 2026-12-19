@@ -213,7 +213,7 @@ these apply while Prowl runs. Syntax colors are `syntax.<capture>` tokens (`synt
 `syntax["function.method"]`); a capture without its own token uses its parent's (`function`).
 To change a language's highlight or fold query, put your own in `~/.config/prowl/queries/<lang>/`
 (`highlights.scm`, `folds.scm`; start from [queries/](../queries/)). `font.family` is the code font (default `"JetBrainsMono Nerd Font"`, which has ligatures; one not installed falls back to the system's monospace).
-Tab bar: each pane's own tabs, every buffer shown in it with its file icon (click one to show it; on the tab under the pointer the file icon fades into a `×` that closes it, as `SPC b d` does, colors `tabbar.close` and `tabbar.close_hover`; `•` marks unsaved ones; a split starts with its pane's tabs);
+Tab bar: each pane's own tabs, scrolled with the wheel or a sideways swipe over it when they do not fit (a tab shown comes into view), every buffer shown in it with its file icon (click one to show it; on the tab under the pointer the file icon fades into a `×` that closes it, as `SPC b d` does, colors `tabbar.close` and `tabbar.close_hover`; `•` marks unsaved ones; a split starts with its pane's tabs);
 `ui.tabbar_height = 0` hides it; colors `tabbar.bg`, `tabbar.text`, `tabbar.active`,
 `tabbar.active_text`, `tabbar.accent` (the underline, which glides to the shown tab), `tabbar.unfocused`
 (the underline in panes without focus; it fades between the two when focus moves).

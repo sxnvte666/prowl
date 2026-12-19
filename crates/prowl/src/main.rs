@@ -1103,6 +1103,15 @@ impl ApplicationHandler<Wake> for App {
                     }
                     return;
                 }
+                // The wheel over a tab bar scrolls it sideways, as a sideways swipe does.
+                let sideways = match delta {
+                    MouseScrollDelta::LineDelta(x, _) => x * 3.0 * st.renderer.line_h,
+                    MouseScrollDelta::PixelDelta(p) => p.x as f32,
+                };
+                if st.status.scroll_tabs(self.pointer.0, self.pointer.1, if sideways.abs() > dy.abs() { sideways } else { dy }) {
+                    st.window.request_redraw();
+                    return;
+                }
                 if let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
                     if dy != 0.0 {
                         self.show_bar(vi);

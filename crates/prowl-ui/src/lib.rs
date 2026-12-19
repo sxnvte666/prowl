@@ -51,10 +51,8 @@ pub struct StatusBar {
     /// The context menu's fade and gliding selection, and where it was drawn.
     ctx_menu: Glide,
     menu_hits: Hits,
-    /// Each pane's tab underline, gliding: x and width (points). Where each tab was drawn, with
-    /// its view and buffer.
-    /// Per pane also the close button's fade and the buffer whose tab shows it.
-    tab_glide: Vec<([Smooth; 4], usize)>,
+    /// One per pane.
+    tab_bars: Vec<TabBar>,
     /// Each tab (rect, view, buffer) and its close button.
     tab_hits: Vec<(Rect, usize, usize, Rect)>,
     md: PreviewState,
@@ -199,7 +197,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_glide: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: 0.0, shown: None, fade: Smooth::default(), menu: None, pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -301,6 +299,14 @@ impl StatusBar {
     pub fn tab_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         let p = self.point(x, y);
         self.tab_hits.iter().find(|t| t.0.contains(p)).map(|t| (t.1, t.2))
+    }
+
+    /// Scrolls the tab bar at the physical point (x, y) by `d` physical pixels; true when one is there.
+    pub fn scroll_tabs(&mut self, x: f32, y: f32, d: f32) -> bool {
+        let (p, d) = (self.point(x, y), d / self.ctx.pixels_per_point());
+        let Some(bar) = self.tab_bars.iter_mut().find(|b| b.strip.is_some_and(|s| s.contains(p))) else { return false };
+        bar.scroll.target -= d; // kept in range when drawn
+        true
     }
 
     /// The view and buffer of the tab whose close button is at the physical point (x, y).
@@ -418,7 +424,7 @@ impl StatusBar {
                 let g = p.layout_job(job);
                 p.galley(Pos2::new(x, y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
             }
-            animating |= draw_tabs(&mut self.tab_glide, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
+            animating |= draw_tabs(&mut self.tab_bars, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
             // The file manager and palettes fade and rise in like the hover card, and fade out after they closed.
             let room = Rect::from_min_max(screen.min, Pos2::new(screen.right(), bar.top()));
             self.fm.fade.target = if files.is_some() { 1.0 } else { 0.0 };
@@ -864,11 +870,11 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
             x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_text)).right() + pad / 2.0;
             let chips: &[(&str, usize)] = if pal.kind == Kind::Diagnostics { &[("All", 0), ("Errors", 1), ("Warnings", 2), ("Info", 3), ("Hints", 4)] } else { &[("All", 0)] };
             for &(label, sev) in chips {
-                let dot = (sev > 0).then(|| p.layout_no_wrap("●".into(), font.clone(), color(theme.diagnostic[sev - 1])));
                 let text = p.layout_no_wrap(label.into(), font.clone(), color(theme.popup_text));
                 let count = p.layout_no_wrap(pal.counts[sev].to_string(), mono.clone(), color(theme.popup_muted));
                 let gap = pad / 3.0;
-                let inner = dot.as_ref().map_or(0.0, |d| d.size().x + gap) + text.size().x + gap + count.size().x;
+                let dot = if sev > 0 { theme.ui_font_size * 0.55 } else { 0.0 }; // drawn: a font's `●` may be wider than its cell
+                let inner = if sev > 0 { dot + gap } else { 0.0 } + text.size().x + gap + count.size().x;
                 let chip = Rect::from_min_size(Pos2::new(x, y - chip_h / 2.0), Vec2::new(inner + pad, chip_h));
                 let active = pal.severity as usize == sev;
                 p.rect_filled(chip, theme.radius, color(if active { theme.popup_selected } else { theme.popup_chip }));
@@ -876,7 +882,11 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
                     p.rect_filled(Rect::from_min_max(Pos2::new(chip.left() + theme.radius, chip.bottom() - 2.0 * bw), Pos2::new(chip.right() - theme.radius, chip.bottom())), 0.0, color(theme.popup_accent));
                 }
                 let mut cx = chip.left() + pad / 2.0;
-                for g in [dot, Some(text), Some(count)].into_iter().flatten() {
+                if sev > 0 {
+                    p.circle_filled(Pos2::new(cx + dot / 2.0, y), dot / 2.0, color(theme.diagnostic[sev - 1]));
+                    cx += dot + gap;
+                }
+                for g in [text, count] {
                     let gw = g.size().x;
                     p.galley(Pos2::new(cx, y - g.size().y / 2.0), g, color(theme.popup_text));
                     cx += gw + gap;
@@ -936,7 +946,9 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
         let loc = pal.locs.get(*item);
         let mut left = row_r.left() + pad;
         if let Some(l) = loc.filter(|l| l.sev > 0) {
-            left = p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "●", font.clone(), color(theme.diagnostic[(l.sev as usize).min(4) - 1])).right() + pad / 2.0;
+            let dot = theme.ui_font_size * 0.55;
+            p.circle_filled(Pos2::new(left + dot / 2.0, cy), dot / 2.0, color(theme.diagnostic[(l.sev as usize).min(4) - 1]));
+            left += dot + pad / 2.0;
         } else if matches!(pal.kind, Kind::Files | Kind::Recent | Kind::Buffers) {
             let name = pal.item(*item).rsplit('/').next().unwrap_or_default();
             left = draw_icon(p, Pos2::new(left, cy), name, false, theme, font);
@@ -1173,16 +1185,30 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     moving
 }
 
-/// Each pane's tab bar (design: Main), the shown buffer's tab scrolled into view, its
-/// underline gliding to it. True while an underline moves.
-fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize, usize, Rect)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
+/// A pane's tab bar between frames.
+#[derive(Clone, Default)]
+struct TabBar {
+    /// The underline's left (from the first tab's) and width, the pane's focus, the close button.
+    glide: [Smooth; 4],
+    /// The buffer whose tab has the close button.
+    closing: usize,
+    /// How far it is scrolled (the wheel, or to bring the shown tab into view), in points.
+    scroll: Smooth,
+    /// What the shown tab was brought into view for: its buffer and right edge, the strip's width.
+    seen: (usize, f32, f32),
+    strip: Option<Rect>,
+}
+
+/// Each pane's tab bar (design: Main), scrolled so that a tab newly shown is in view, the
+/// underline gliding to it. True while anything moves.
+fn draw_tabs(bars: &mut Vec<TabBar>, hits: &mut Vec<(Rect, usize, usize, Rect)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
     hits.clear();
-    glides.resize(tabs.panes.len(), Default::default());
+    bars.resize(tabs.panes.len(), Default::default());
     let pointer = Some(Pos2::new(tabs.pointer[0], tabs.pointer[1]) / ppp);
     let font = FontId::proportional(theme.ui_font_size);
     let pad = theme.padding;
     let mut moving = false;
-    for ((vi, buf, r, range), (glide, closing)) in tabs.panes.iter().zip(glides) {
+    for ((vi, buf, r, range), TabBar { glide, closing, scroll, seen, strip: at }) in tabs.panes.iter().zip(bars) {
         let (vi, r, list) = (*vi, *r, &tabs.bufs[range.clone()]);
         let shown = list.iter().position(|b| b == buf).unwrap_or(0);
         let strip = Rect::from_min_size(Pos2::new(r[0], r[1]) / ppp, Vec2::new(r[2], r[3]) / ppp);
@@ -1200,13 +1226,26 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
         let width = |(icon, text): &(std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>)| icon_w(icon) + text.size().x + 2.0 * pad;
         let mut hovered = false;
         let right = |i: usize| galleys[..=i].iter().map(width).sum::<f32>();
-        // Scrolled left just enough that the shown tab ends inside the strip.
-        let mut x = strip.left() - (right(shown.min(galleys.len().saturating_sub(1))) - strip.width()).max(0.0);
+        if let Some(g) = galleys.get(shown) {
+            let now = (*buf, right(shown), strip.width());
+            if *seen != now {
+                // Just enough to see all of it; its start, if it is wider than the strip.
+                scroll.target = scroll.target.max(now.1 - strip.width()).min(now.1 - width(g));
+                *seen = now;
+            }
+            scroll.target = scroll.target.clamp(0.0, (right(galleys.len() - 1) - strip.width()).max(0.0));
+        }
+        if at.replace(strip).is_none() {
+            scroll.value = scroll.target;
+        }
+        moving |= scroll.step(dt, theme.scroll_anim_ms);
+        let start = strip.left() - scroll.value;
+        let mut x = start;
         for (i, g) in galleys.into_iter().enumerate() {
             let tab = Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(width(&g), strip.height()));
             if i == shown {
                 p.rect_filled(tab, 0.0, color(theme.tabbar_active));
-                [glide[0].target, glide[1].target] = [tab.left(), tab.width()];
+                [glide[0].target, glide[1].target] = [tab.left() - start, tab.width()];
             }
             let (icon, g) = g;
             let text_x = tab.left() + pad + icon_w(&icon);
@@ -1242,7 +1281,7 @@ fn draw_tabs(glides: &mut Vec<([Smooth; 4], usize)>, hits: &mut Vec<(Rect, usize
         moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms) | glide[2].step(dt, theme.popup_anim_ms) | glide[3].step(dt, theme.popup_anim_ms);
         let accent = color(theme.tabbar_unfocused).lerp_to_gamma(color(theme.tabbar_accent), glide[2].value);
         let line = 2.0 * theme.border_width;
-        p.rect_filled(Rect::from_min_size(Pos2::new(glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, accent);
+        p.rect_filled(Rect::from_min_size(Pos2::new(start + glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, accent);
     }
     moving
 }
@@ -2692,5 +2731,38 @@ mod tests {
         assert_eq!(fit_columns(vec![900.0, 60.0, 900.0], 460.0), [200.0, 60.0, 200.0]);
         assert_eq!(fit_columns(vec![100.0, 200.0], 400.0), [100.0, 200.0], "it fits: left alone");
         assert_eq!(fit_columns(vec![300.0, 300.0], 200.0), [100.0, 100.0]);
+    }
+
+    #[test]
+    fn a_tab_bar_too_narrow_scrolls_and_shows_the_tab_shown() {
+        let mut t = Default::default();
+        prowl_lua::load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+        let theme = Theme::from_tokens(&t).unwrap();
+        let names: Vec<TabName> = (0..10).map(|i| (format!("some_file_{i}.cpp"), false, None, ("", "file"))).collect();
+        let bufs: Vec<usize> = (0..10).collect();
+        let (ctx, mut bars, mut hits) = (egui::Context::default(), Vec::new(), Vec::new());
+        // Draws until nothing moves: the tabs that can be clicked, whole or in part.
+        let mut draw = |bars: &mut Vec<TabBar>, shown: usize, w: f32| {
+            let panes = [(0, shown, [0.0, 0.0, w, 30.0], 0..10)];
+            let tabs = Tabs { names: &names, panes: &panes, bufs: &bufs, focus: 0, pointer: [-1.0; 2] };
+            for _ in 0..200 {
+                ctx.run_ui(Default::default(), |ui| _ = draw_tabs(bars, &mut hits, ui.painter(), 1.0, &theme, tabs, 0.02)).textures_delta.clear();
+            }
+            let seen: Vec<(usize, f32)> = hits.iter().filter(|h| h.0.width() > 0.5).map(|h| (h.2, h.0.width())).collect();
+            (seen[0], seen[seen.len() - 1])
+        };
+        let (first, last) = draw(&mut bars, 0, 300.0);
+        let tab = first.1;
+        assert!(first.0 == 0 && last.0 < 9, "{first:?} {last:?}");
+        bars[0].scroll.target += 1e4; // the wheel, past the end
+        let (_, last) = draw(&mut bars, 0, 300.0);
+        assert!(last.0 == 9 && (last.1 - tab).abs() < 1.0, "the last one, whole, though 0 is shown: {last:?}");
+        bars[0].scroll.target -= 1e4;
+        assert_eq!(draw(&mut bars, 0, 300.0).0, first);
+        let (_, last) = draw(&mut bars, 7, 300.0);
+        assert!(last.0 == 7 && (last.1 - tab).abs() < 1.0, "a tab shown comes into view: {last:?}");
+        let (first, _) = draw(&mut bars, 6, 300.0);
+        assert!(first.0 < 6, "one in view already: nothing moves");
+        assert_eq!(draw(&mut bars, 6, 5000.0).0.0, 0, "room for all");
     }
 }

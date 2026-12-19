@@ -10,3 +10,6 @@ egui-wgpu.workspace = true
 egui-winit.workspace = true
 wgpu.workspace = true
 prowl-core.workspace = true
+
+[dev-dependencies]
+prowl-lua.workspace = true

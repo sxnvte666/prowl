@@ -2187,6 +2187,7 @@ dependencies = [
  "egui-winit",
  "epaint",
  "prowl-core",
+ "prowl-lua",
  "wgpu",
 ]
 
