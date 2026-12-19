@@ -48,7 +48,7 @@ pub struct Doc {
     sent: Option<u64>,
 }
 
-/// The completion menu: the server's items, filtered by the word typed since `start`.
+/// The completion menu: the server's items, or a folder's files, filtered by what is typed since `start`.
 pub struct Completion {
     pub buf: usize,
     /// Char where the completed word starts.
@@ -58,6 +58,8 @@ pub struct Completion {
     pub menu: Palette,
     /// The server said the list is incomplete: ask again as the word grows.
     incomplete: bool,
+    /// The files of the path being typed, not the server's items.
+    path: bool,
 }
 
 pub struct Item {
@@ -292,6 +294,19 @@ fn word_start(rope: &Rope, at: usize) -> usize {
         s -= 1;
     }
     s
+}
+
+/// The path being typed at the end of `line`, as byte offsets of the path and of its last name: it
+/// starts with `/`, `~/`, `./` or `../`, after an open quote (then it may hold spaces) or as a word.
+fn path_at(line: &str) -> Option<(usize, usize)> {
+    let is_path = |s: &str| s.starts_with('/') && !s.starts_with("//") || ["~/", "./", "../"].iter().any(|p| s.starts_with(p));
+    let open = line.rfind(['"', '\'', '`']).filter(|&i| line.matches(&line[i..i + 1]).count() % 2 == 1).map(|i| i + 1);
+    let start = open.filter(|&i| is_path(&line[i..])).or_else(|| {
+        let i = line.rfind(|c: char| c.is_whitespace() || "\"'`=:,;|&()[]{}".contains(c)).map_or(0, |i| i + line[i..].chars().next().map_or(0, char::len_utf8));
+        // A lone `/` outside quotes is a division or a comment's start.
+        (is_path(&line[i..]) && &line[i..] != "/").then_some(i)
+    })?;
+    Some((start, line.rfind('/')? + 1))
 }
 
 /// End of the word that starts at `at`.
@@ -605,6 +620,10 @@ impl Editor {
         }
         if std::mem::take(&mut self.lsp.want_completion) {
             self.request_completion();
+            // A path's files are there at once; a server's items come later (`lsp_poll`).
+            if self.lsp.completion.as_ref().is_some_and(|c| c.path) {
+                return true;
+            }
         }
         self.update_completion()
     }
@@ -636,7 +655,14 @@ impl Editor {
 
     fn request_completion(&mut self) {
         // shortcut: no completion with multiple cursors (an accepted item would land at one only); apply it at each if missed.
-        if !self.vim.mode.is_typing() || self.buf().lsp.is_none() || !self.buf().cursors.is_empty() {
+        if !self.vim.mode.is_typing() || !self.buf().cursors.is_empty() {
+            return;
+        }
+        if let Some(c) = self.path_completion() {
+            self.lsp.completion = Some(c);
+            return;
+        }
+        if self.buf().lsp.is_none() {
             return;
         }
         let Some((ci, params)) = self.at_cursor() else { return };
@@ -644,10 +670,46 @@ impl Editor {
         self.lsp.clients[ci].request("textDocument/completion", params, Pending::Completion { buf });
     }
 
-    /// Typed text in Insert mode: a word char opens completion (or asks again for an incomplete
+    /// The path being typed at the cursor: its folder as written, and the char where its last name starts.
+    fn path_at_cursor(&self) -> Option<(String, usize)> {
+        let (rope, head) = (&self.buf().rope, self.view().sel.head);
+        let first = rope.line_to_char(rope.char_to_line(head));
+        let line = String::from(rope.slice(first..head));
+        let (start, name) = path_at(&line)?;
+        Some((line[start..name].to_string(), first + line[..name].chars().count()))
+    }
+
+    /// The menu of the files that fit the path at the cursor; `./` and `../` are from the file's own folder.
+    fn path_completion(&self) -> Option<Completion> {
+        let (dir, start) = self.path_at_cursor()?;
+        let dir = match self.buf().path.as_deref().map(abs) {
+            Some(file) if dir.starts_with('.') => file.parent()?.join(&dir).to_string_lossy().into_owned(),
+            _ => dir,
+        };
+        let mut names = crate::palette::list_dir(&dir);
+        names.sort_by_key(|n| n.starts_with('.')); // hidden ones last
+        let typed: String = self.buf().rope.slice(start..self.view().sel.head).into();
+        // A folder goes in without its `/`: typing that lists it, and Enter after a whole path is a new line.
+        let items: Vec<Item> = names.iter().map(|n| Item { label: n.clone(), detail: String::new(), insert: n.trim_end_matches('/').into(), edit_start: None, additional: Vec::new() }).collect();
+        if items.iter().any(|i| i.insert == typed) {
+            return None;
+        }
+        let menu = Palette::new(PaletteKind::Completion, names, typed);
+        (!menu.matches.is_empty()).then_some(Completion { buf: self.view().buf, start, items, menu, incomplete: false, path: true })
+    }
+
+    /// Typed text in Insert mode: a path's char lists its folder; a word char opens completion (or asks again for an incomplete
     /// list), a trigger char (`.`, `::`) asks anew.
     pub(crate) fn completion_typed(&mut self, text: &str) {
-        let (Some(c), Some(doc)) = (text.chars().last(), &self.buf().lsp) else { return };
+        let Some(c) = text.chars().last() else { return };
+        if self.path_at_cursor().is_some() {
+            if c == '/' {
+                self.lsp.completion = None;
+            }
+            self.lsp.want_completion = self.lsp.completion.is_none();
+            return;
+        }
+        let Some(doc) = &self.buf().lsp else { return };
         let client = &self.lsp.clients[doc.client];
         let trigger = client.caps.pointer("/completionProvider/triggerCharacters").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t.as_str().is_some_and(|t| t.ends_with(c))));
         if trigger {
@@ -660,12 +722,17 @@ impl Editor {
 
     /// Closes the menu when the cursor left the word or Insert mode, else filters by the word.
     fn update_completion(&mut self) -> bool {
+        let path = self.lsp.completion.as_ref().is_some_and(|c| c.path).then(|| self.path_at_cursor());
         let Some(c) = &mut self.lsp.completion else { return false };
         let v = &self.views[self.focus];
         let rope = &self.buffers[v.buf].rope;
         let head = v.sel.head;
         let typed: Option<String> = (self.vim.mode.is_typing() && v.buf == c.buf && head >= c.start && head <= rope.len_chars()).then(|| rope.slice(c.start..head).into());
-        match typed.filter(|t| t.chars().all(is_word)) {
+        let valid = |t: &String| match &path {
+            Some(at) => at.as_ref().is_some_and(|at| at.1 == c.start) && !c.items.iter().any(|i| i.insert == *t),
+            None => t.chars().all(is_word),
+        };
+        match typed.filter(valid) {
             Some(t) if t == c.menu.input => false,
             Some(t) => {
                 c.menu.input = t;
@@ -809,7 +876,8 @@ impl Editor {
             }
             Pending::Completion { buf } => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::CompletionResponse>>(result) else { return };
-                if buf != self.view().buf || !self.vim.mode.is_typing() {
+                // A path typed meanwhile keeps its own menu.
+                if buf != self.view().buf || !self.vim.mode.is_typing() || self.lsp.completion.as_ref().is_some_and(|c| c.path) {
                     return;
                 }
                 let (incomplete, mut items) = match resp {
@@ -839,7 +907,7 @@ impl Editor {
                     .collect();
                 let typed: String = rope.slice(start..head).into();
                 let menu = Palette::new(PaletteKind::Completion, filters, typed);
-                self.lsp.completion = (!menu.matches.is_empty()).then_some(Completion { buf, start, items, menu, incomplete });
+                self.lsp.completion = (!menu.matches.is_empty()).then_some(Completion { buf, start, items, menu, incomplete, path: false });
             }
             Pending::Jump(what) => {
                 let Ok(Some(resp)) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result) else { return self.message = format!("no {what} found") };
@@ -1274,6 +1342,68 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_path_being_typed() {
+        for (line, path) in [
+            ("x = \"/usr/lo", "/usr/|lo"),
+            ("\"/", "/|"),
+            ("f(\"a\", '/my dir/b c", "/my dir/|b c"),
+            ("source ~/.config/", "~/.config/|"),
+            ("don't cd ../", "../|"),
+            ("[ż](./a.b", "./|a.b"),
+            ("PATH=/usr/bin:/op", "/|op"),
+        ] {
+            let (s, n) = path_at(line).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(format!("{}|{}", &line[s..n], &line[n..]), path, "{line}");
+        }
+        for line in ["", "a /", "// x", "//x", "https://x.y/z", "</div", "a/b", "\"/a\"", "\"/a b\" c", "1 / 2"] {
+            assert_eq!(path_at(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn paths_complete_without_a_server() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let dir = std::env::temp_dir().join(format!("prowl-paths-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        for f in [".hidden", "some file.txt", "src/main.c"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let mut e = Editor::new(vec![Buffer::new("", Some(dir.join("a.txt")))], Box::new(NoClip));
+        let typed = |e: &mut Editor, keys: &str| {
+            for c in keys.chars() {
+                e.key(&c.to_string(), Some(&c.to_string()));
+                let before = e.lsp.completion.is_some();
+                assert!(e.sync_lsp() || before == e.lsp.completion.is_some(), "a menu that opens is drawn");
+            }
+        };
+        let shown = |e: &Editor| e.lsp.completion.as_ref().map(|c| c.menu.matches.iter().map(|m| c.items[m.0].label.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        typed(&mut e, "i\"./");
+        assert_eq!(shown(&e), ["some file.txt", "src/", ".hidden"]);
+        typed(&mut e, "sr");
+        assert_eq!(shown(&e), ["src/"]);
+        e.key("tab", None);
+        e.sync_lsp();
+        assert!(e.buf().rope.to_string().starts_with("\"./src"), "{}", e.buf().rope);
+        assert!(shown(&e).is_empty());
+        typed(&mut e, "/");
+        assert_eq!(shown(&e), ["deep/", "main.c"], "a / lists the next folder");
+        typed(&mut e, "deep");
+        assert!(shown(&e).is_empty(), "a whole name: Enter is a new line again");
+        e.key("enter", None);
+        typed(&mut e, &format!("{}/some f", dir.display()));
+        assert!(shown(&e).is_empty(), "no spaces outside quotes");
+        typed(&mut e, &format!(" \"{}/some f", dir.display()));
+        assert_eq!(shown(&e), ["some file.txt"], "an absolute path, with a space");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn changed_languages_reach_open_files() {
