@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 prowl-core.workspace = true
 mlua.workspace = true
+serde_json.workspace = true

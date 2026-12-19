@@ -106,7 +106,7 @@ end
 
 -- Once a script has loaded, what it set up stands: Rust read it.
 function prowl._loaded()
-  for domain, action in pairs { command = "set", event = "on", timer = "every", keymap = "set", option = "set", cc = "set", theme = "set" } do
+  for domain, action in pairs { command = "set", event = "on", timer = "every", keymap = "set", option = "set", cc = "set", theme = "set", language = "set" } do
     prowl[domain][action] = function() error(domain .. "." .. action .. ": only while the script loads, not in a command, event or timer", 2) end
   end
   prowl.keymap.del = prowl.keymap.set

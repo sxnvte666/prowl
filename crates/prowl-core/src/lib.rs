@@ -17,6 +17,7 @@ pub mod fold;
 pub mod git;
 pub mod keymap;
 pub mod latency;
+pub mod language;
 pub mod layout;
 pub mod lsp;
 pub mod markdown;

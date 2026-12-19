@@ -2164,6 +2164,7 @@ version = "0.7.0"
 dependencies = [
  "mlua",
  "prowl-core",
+ "serde_json",
 ]
 
 [[package]]

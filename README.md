@@ -13,14 +13,14 @@ cargo test
 ./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
 ```
 
-Syntax highlighting needs the tree-sitter grammars (rust c cpp css json lua nix markdown markdown_inline). Build or update
+Syntax highlighting needs the tree-sitter grammars (Rust, C, C++, Lua and Markdown, and the languages init.lua adds). Build or update
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
 `tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/` (with a
 `.gitignore`, so a dotfiles repository leaves them out; build them again on another machine). Grammars
 that were already loaded are replaced after a restart.
 
 Language servers come from the system and start when a file of their type opens: `rust-analyzer`
-(with clippy), `clangd`, `lua-language-server`, `bash-language-server`, `nil`, `qmlls`, `marksman` (Markdown: links,
+(with clippy), `clangd`, `lua-language-server`, `marksman` (Markdown: links,
 headings, completion in links; `grn` on a heading changes the links to it too). A server
 that is not installed is reported once in the status line. Diagnostics show as an underline and
 as text at the end of the line. Saving formats the file first when the server can (up to 1 s,
@@ -122,6 +122,26 @@ prowl.option.set("startup.dashboard", false)      -- default true: the start pag
 prowl.option.set("text.colors", false)            -- default true: #rrggbb, rgba(…) shown on their own color
 ```
 
+`prowl.language.set` adds a language, or changes a built-in one (Rust, C, C++, Lua, Markdown):
+
+```lua
+prowl.language.set("python", {
+  ext     = { "py", "pyi" },
+  grammar = "tree-sitter/tree-sitter-python",   -- on GitHub; owner/repo/folder when it holds several
+  commit  = "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
+  server  = "pyright-langserver --stdio",       -- installed by you; false: none
+  root    = { "pyproject.toml", ".git" },       -- marks the project's folder; default { ".git" }
+})
+prowl.language.set("cpp", { server = "clangd --background-index" })   -- the rest stays built in
+```
+
+`files = { ".zshrc", "Makefile" }` lists whole file names, for files without an extension; they win over
+extensions. Two more fields: `id`, the language id the server expects (default: the name), and `options`, its
+initializationOptions. A field given replaces the built-in one whole. The name is the grammar's own
+(`c_sharp`). After adding a grammar, run Update Tree-sitter Grammars in the palette. Its queries come from
+`~/.config/prowl/queries/<name>/` (`highlights.scm`, `folds.scm`, `indents.scm`, `textobjects.scm`), else from the
+grammar's repository.
+
 Export Config in the palette (`config.export`) writes the configuration in effect, every option, key
 and default included, as Lua into a scratch buffer: `:w ~/.config/prowl/init.lua` saves it (`:w!` over an
 existing file). Export Keymap, Export Options and Export Compile Commands give one part; Export Theme
@@ -163,7 +183,7 @@ prowl.keymap.set("text.normal", "space h", "hello.say")
 | `prowl.store.set(name, value)` `.get(name)` | keeps text, numbers, booleans and tables of them between sessions |
 | `prowl.editor.idle()` `.focused()` | seconds since the last key, click or wheel; whether the window has the focus |
 
-The functions above this section (`prowl.keymap.set`, `prowl.option.set`, `prowl.cc.set`) work in plugins too,
+The functions above this section (`prowl.keymap.set`, `prowl.option.set`, `prowl.cc.set`, `prowl.language.set`) work in plugins too,
 while the file loads; `prowl.theme.set` is init.lua's. init.lua can use everything here, the ones that act on
 the editor inside a command, event or timer. A plugin that fails says so in the status line; one that
 runs longer than 2 seconds at once is stopped. Plugins are programs with access to your files: only use ones you trust.

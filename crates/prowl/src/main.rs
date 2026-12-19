@@ -24,6 +24,7 @@ use prowl_core::{
     terminal::Mouse,
     editor::{Clipboard, Editor},
     keymap::{Keymaps, LAYERS},
+    language::Spec,
     latency::Samples,
     layout::Rect,
     motion::line_col,
@@ -136,9 +137,11 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
     editor.search.opts = Default::default();
     editor.debug.adapter = 0;
     editor.compile.commands.clear();
+    let mut languages = Vec::new();
     for (who, config) in plugins.configs().chain([("init.lua", init)]) {
         let n = errors.len();
         editor.compile.commands.extend(config.compile.iter().cloned());
+        languages.extend(config.languages.iter().cloned());
         for (name, value) in &config.options {
             let set = if name == "debug.adapter" { editor.debug.set_adapter(value) } else { editor.search.opts.set(name, value) };
             if let Err(e) = set {
@@ -162,6 +165,7 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
         }
     }
     editor.keymaps = keymaps;
+    errors.extend(editor.set_languages(languages));
     (!errors.is_empty()).then(|| errors.join("; "))
 }
 
@@ -202,7 +206,7 @@ enum Wake {
 }
 
 /// Builds every grammar on a thread, reporting each step; the last message is marked finished.
-fn build_grammars(config: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receiver<(String, bool)> {
+fn build_grammars(specs: Vec<Arc<Spec>>, config: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")));
     std::thread::spawn(move || {
@@ -211,11 +215,12 @@ fn build_grammars(config: PathBuf, proxy: EventLoopProxy<Wake>) -> mpsc::Receive
             let _ = proxy.send_event(Wake::Grammars);
         };
         let Some(cache) = cache.map(|c| c.join("prowl/grammars")) else { return send("no cache dir (HOME unset)".into(), true) };
-        let n = syntax::GRAMMARS.len();
+        let n = specs.len();
         let mut failed = Vec::new();
-        for (i, (name, ..)) in syntax::GRAMMARS.iter().enumerate() {
+        for (i, spec) in specs.iter().enumerate() {
+            let name = &spec.name;
             send(format!("building {name} grammar ({}/{n})", i + 1), false);
-            if let Err(e) = syntax::build_grammar(name, &config, &cache) {
+            if let Err(e) = syntax::build_grammar(spec, &config, &cache) {
                 failed.push(format!("{name}: {e}"));
             }
         }
@@ -588,10 +593,6 @@ impl ApplicationHandler<Wake> for App {
         editor.lsp.wake = Some(Arc::new(move || {
             let _ = proxy.send_event(Wake::Lsp);
         }));
-        for i in 0..editor.buffers.len() {
-            editor.attach_syntax(i);
-            editor.attach_lsp(i);
-        }
         editor.git_file_refresh(editor.view().buf);
         if !errors.is_empty() {
             editor.message = errors.join("; ");
@@ -605,6 +606,19 @@ impl ApplicationHandler<Wake> for App {
         self.plugins.refresh(&mut editor);
         self.plugins.changed = false;
         self.config_error = apply_config(&self.config, &self.plugins, &mut editor).or(init.err().map(|e| format!("init.lua: {e}"))).or(self.config_error.take());
+        // After init.lua, which may declare their languages. An earlier message matters more.
+        let said = std::mem::take(&mut editor.message);
+        for i in 0..editor.buffers.len() {
+            if editor.buffers[i].syntax.is_none() {
+                editor.attach_syntax(i);
+            }
+            if editor.buffers[i].lsp.is_none() {
+                editor.attach_lsp(i);
+            }
+        }
+        if !said.is_empty() {
+            editor.message = said;
+        }
         if self.files.is_empty() && editor.search.opts.startup_dashboard {
             editor.start_dashboard(); // after init.lua: it shows the keys in effect
         }
@@ -737,7 +751,10 @@ impl ApplicationHandler<Wake> for App {
                     match (&self.grammar_job, config_dir()) {
                         (Some(_), _) => st.editor.message = "grammars are already being built".into(),
                         (None, None) => st.editor.message = "no config dir for grammars".into(),
-                        (None, Some(dir)) => self.grammar_job = Some(build_grammars(dir, self.proxy.clone())),
+                        (None, Some(dir)) => {
+                            let specs = st.editor.languages.specs.iter().filter(|s| s.grammar.is_some()).cloned().collect();
+                            self.grammar_job = Some(build_grammars(specs, dir, self.proxy.clone()));
+                        }
                     }
                 }
                 let Some(st) = self.st.as_mut() else { return };

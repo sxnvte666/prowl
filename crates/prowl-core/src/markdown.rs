@@ -320,7 +320,7 @@ fn parse(text: &str, dir: &Path, languages: &mut crate::syntax::Languages, image
                     let lang = p.code.take().unwrap_or_default();
                     let code = std::mem::take(&mut p.text);
                     let code = code.strip_suffix('\n').unwrap_or(&code).to_string();
-                    let hl = languages.for_path(Path::new(&format!("x.{}", extension(&lang)))).and_then(Result::ok).map(|l| {
+                    let hl = languages.for_name(match lang.to_ascii_lowercase().as_str() { "c++" => "cpp", l => l }).and_then(Result::ok).map(|l| {
                         let lines: Vec<String> = code.lines().map(str::to_string).collect();
                         crate::syntax::highlight_lines(l, &lines)
                     });
@@ -459,16 +459,6 @@ fn entities(s: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// A fence's language as a file extension Prowl knows (`rust` → `rs`).
-fn extension(lang: &str) -> &str {
-    match lang.to_ascii_lowercase().as_str() {
-        "rust" => "rs",
-        "c++" | "cpp" => "cpp",
-        "javascript" | "js" => "js",
-        _ => lang,
-    }
 }
 
 type Row = Vec<Vec<Span>>;

@@ -167,7 +167,7 @@ pub struct TextRenderer {
     /// shortcut: one cache for all views, so split windows recompute every frame; key it per view if that shows.
     spans_for: Option<(usize, usize, u64, u64, usize, usize)>,
     line_spans: Vec<(usize, usize, Rgb)>,
-    capture_colors: HashMap<&'static str, Vec<Option<Rgb>>>,
+    capture_colors: HashMap<String, Vec<Option<Rgb>>>,
     query_cursor: QueryCursor,
     /// The focused cursor's top left in physical pixels, for popups anchored to it.
     pub cursor: [f32; 2],
@@ -639,7 +639,10 @@ impl TextRenderer {
             let fresh = self.spans.is_empty();
             for (lang, tree) in syntax.iter().filter(|_| fresh).flat_map(|s| s.layers()) {
                 let q = &lang.highlights;
-                let colors = self.capture_colors.entry(lang.name).or_insert_with(|| q.capture_names().iter().map(|n| theme.syntax_color(n)).collect());
+                if !self.capture_colors.contains_key(&lang.name) {
+                    self.capture_colors.insert(lang.name.clone(), q.capture_names().iter().map(|n| theme.syntax_color(n)).collect());
+                }
+                let colors = &self.capture_colors[&lang.name];
                 self.query_cursor.set_byte_range(rope.line_to_byte(first)..rope.line_to_byte(last));
                 let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
                 let mut caps = self.query_cursor.captures(q, tree.root_node(), text);

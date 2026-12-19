@@ -19,42 +19,10 @@ use serde_json::{Value, json};
 use crate::{
     buffer::{Buffer, Group, Sel},
     editor::Editor,
+    language::{Spec, clangd_options},
     motion::line_len,
     palette::{Kind as PaletteKind, Loc, Palette},
 };
-
-/// A language server: command, arguments, (file extension, LSP language id), project root
-/// markers (the first marker found in some ancestor wins) and initializationOptions.
-pub struct Server {
-    pub cmd: &'static str,
-    args: &'static [&'static str],
-    exts: &'static [(&'static str, &'static str)],
-    roots: &'static [&'static str],
-    options: fn() -> Value,
-}
-
-/// Spec 4's servers.
-pub const SERVERS: &[Server] = &[
-    Server {
-        cmd: "rust-analyzer",
-        args: &[],
-        exts: &[("rs", "rust")],
-        roots: &["Cargo.lock", "Cargo.toml", ".git"],
-        options: || json!({ "check": { "command": "clippy" } }),
-    },
-    Server {
-        cmd: "clangd",
-        args: &["--background-index", "--clang-tidy", "--header-insertion=iwyu", "--completion-style=detailed"],
-        exts: &[("c", "c"), ("h", "c"), ("cpp", "cpp"), ("cc", "cpp"), ("cxx", "cpp"), ("hpp", "cpp"), ("hh", "cpp"), ("hxx", "cpp")],
-        roots: &["compile_commands.json", "compile_flags.txt", ".git"],
-        options: || json!({ "fallbackFlags": ["-std=c++23"] }),
-    },
-    Server { cmd: "lua-language-server", args: &[], exts: &[("lua", "lua")], roots: &[".luarc.json", ".git"], options: || Value::Null },
-    Server { cmd: "bash-language-server", args: &["start"], exts: &[("sh", "shellscript"), ("bash", "shellscript")], roots: &[".git"], options: || Value::Null },
-    Server { cmd: "nil", args: &[], exts: &[("nix", "nix")], roots: &["flake.nix", ".git"], options: || Value::Null },
-    Server { cmd: "qmlls", args: &[], exts: &[("qml", "qml")], roots: &[".git"], options: || Value::Null },
-    Server { cmd: "marksman", args: &["server"], exts: &[("md", "markdown"), ("markdown", "markdown")], roots: &[".marksman.toml", ".git"], options: || Value::Null },
-];
 
 /// How long a save waits for the server's formatting before it saves unformatted.
 const FORMAT_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -74,7 +42,8 @@ pub struct Diagnostic {
 /// A buffer's link to its server.
 pub struct Doc {
     pub client: usize,
-    lang: &'static str,
+    /// The LSP language id.
+    lang: String,
     /// Buffer version last sent; None until didOpen.
     sent: Option<u64>,
 }
@@ -105,7 +74,7 @@ pub struct Item {
 #[derive(Clone)]
 pub struct Hover {
     pub lines: Vec<(HoverLine, String)>,
-    pub server: &'static str,
+    pub server: String,
     /// Opened by the mouse resting on text: shown at the pointer and kept while the pointer stays
     /// on `range` (buffer, chars) or on the card.
     pub mouse: bool,
@@ -199,7 +168,7 @@ enum Pending {
 }
 
 pub struct Client {
-    server: &'static Server,
+    server: Arc<Spec>,
     root: PathBuf,
     tx: mpsc::Sender<Out>,
     rx: mpsc::Receiver<In>,
@@ -225,8 +194,8 @@ pub struct Lsp {
     pub clients: Vec<Client>,
     /// Wakes the event loop when a server sent something; set by the app.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Servers that failed to start: not tried again.
-    failed: Vec<&'static str>,
+    /// Servers (command lines) that failed to start: not tried again until init.lua changes languages.
+    failed: Vec<String>,
     pub completion: Option<Completion>,
     /// Typing asked for completion; sent after the edit is synced.
     want_completion: bool,
@@ -411,9 +380,10 @@ fn c_fallback(path: &Path) -> Option<Value> {
 
 /// The project root for `file`: the nearest ancestor holding the server's first root marker that
 /// any ancestor holds, else the file's directory.
-fn root_for(server: &Server, file: &Path) -> PathBuf {
+fn root_for(server: &Spec, file: &Path) -> PathBuf {
     let dir = file.parent().unwrap_or(Path::new("/"));
-    server.roots.iter().find_map(|m| dir.ancestors().find(|a| a.join(m).exists())).unwrap_or(dir).to_path_buf()
+    let git = [".git".to_string()];
+    server.root.as_deref().unwrap_or(&git).iter().find_map(|m| dir.ancestors().find(|a| a.join(m).exists())).unwrap_or(dir).to_path_buf()
 }
 
 fn frame(v: &Value) -> Vec<u8> {
@@ -478,8 +448,9 @@ pub(crate) fn reader(stdout: impl Read, tx: mpsc::Sender<In>, wake: Option<Arc<d
 }
 
 impl Client {
-    fn start(server: &'static Server, root: PathBuf, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> std::io::Result<Self> {
-        let mut child = Command::new(server.cmd).args(server.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    fn start(server: Arc<Spec>, root: PathBuf, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> std::io::Result<Self> {
+        let (program, args) = server.command().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let mut child = Command::new(program).args(args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let (tx, out_rx) = mpsc::channel();
         let (in_tx, rx) = mpsc::channel();
         let (stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
@@ -494,7 +465,7 @@ impl Client {
                 "processId": std::process::id(),
                 "rootUri": uri,
                 "workspaceFolders": [{ "uri": uri, "name": name }],
-                "initializationOptions": (server.options)(),
+                "initializationOptions": c.server.options,
                 "capabilities": {
                     "general": { "positionEncodings": ["utf-32", "utf-16"] },
                     "workspace": { "applyEdit": true, "workspaceEdit": { "documentChanges": true } },
@@ -532,6 +503,11 @@ impl Client {
         let _ = self.tx.send(Out::Msg(json!({ "jsonrpc": "2.0", "id": id, "result": result })));
     }
 
+    /// Whether this server is the one `spec` asks for (C and C++ share one clangd).
+    fn serves(&self, spec: &Spec) -> bool {
+        (&self.server.server, &self.server.root, &self.server.options) == (&spec.server, &spec.root, &spec.options)
+    }
+
     fn can(&self, provider: &str) -> bool {
         self.caps.get(provider).is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
     }
@@ -541,27 +517,66 @@ impl Editor {
     /// Links buffer `i` to the language server for its file type, starting the server if needed.
     pub fn attach_lsp(&mut self, i: usize) {
         let Some(path) = self.buffers[i].path.clone() else { return };
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else { return };
-        let Some((server, lang)) = SERVERS.iter().find_map(|s| Some((s, s.exts.iter().find(|e| e.0 == ext)?.1))) else { return };
-        if self.lsp.failed.contains(&server.cmd) {
+        let Some(server) = self.languages.spec(&path).filter(|s| s.command().is_some()).cloned() else { return };
+        let line = server.server.clone().unwrap_or_default();
+        if self.lsp.failed.contains(&line) {
             return;
         }
-        let root = root_for(server, &abs(&path));
-        let client = match self.lsp.clients.iter().position(|c| std::ptr::eq(c.server, server) && c.root == root && !c.dead) {
+        let root = root_for(&server, &abs(&path));
+        let client = match self.lsp.clients.iter().position(|c| c.serves(&server) && c.root == root && !c.dead) {
             Some(c) => c,
-            None => match Client::start(server, root, self.lsp.wake.clone()) {
+            None => match Client::start(server.clone(), root.clone(), self.lsp.wake.clone()) {
                 Ok(c) => {
                     self.lsp.clients.push(c);
                     self.lsp.clients.len() - 1
                 }
                 Err(e) => {
-                    self.lsp.failed.push(server.cmd);
-                    self.message = format!("{}: {e}", server.cmd);
+                    self.lsp.failed.push(line);
+                    // A missing project folder is "not found" too.
+                    let missing = e.kind() == std::io::ErrorKind::NotFound && root.is_dir();
+                    self.message = if missing { format!("{} is not installed (the language server for {})", server.program(), server.name) } else { format!("{}: {e}", server.program()) };
                     return;
                 }
             },
         };
+        let lang = server.id.as_ref().unwrap_or(&server.name).clone();
         self.buffers[i].lsp = Some(Doc { client, lang, sent: None });
+    }
+
+    /// The languages init.lua declares now. When they changed, open files get their new language
+    /// and server, and servers no file uses any more stop. Returns the mistakes in them.
+    pub fn set_languages(&mut self, declared: Vec<Spec>) -> Vec<String> {
+        let changed = declared != self.languages.declared;
+        let errors = self.languages.set(declared);
+        if !changed {
+            return errors;
+        }
+        self.lsp.failed.clear();
+        for i in 0..self.buffers.len() {
+            let Some(path) = self.buffers[i].path.clone().filter(|_| !self.buffers[i].special()) else { continue };
+            let spec = self.languages.spec(&path).cloned();
+            let grammar = spec.as_ref().filter(|s| s.grammar.is_some()).map(|s| &s.name);
+            if self.buffers[i].syntax.as_ref().map(|s| &s.lang.name) != grammar {
+                self.buffers[i].syntax = None;
+                self.attach_syntax(i);
+            }
+            let id = spec.as_ref().map(|s| s.id.as_ref().unwrap_or(&s.name));
+            let kept = self.buffers[i].lsp.as_ref().is_some_and(|d| spec.as_ref().is_some_and(|s| self.lsp.clients[d.client].serves(s)) && Some(&d.lang) == id);
+            if !kept {
+                self.lsp_closed(i);
+                self.buffers[i].lsp = None;
+                self.buffers[i].diagnostics.clear();
+                self.attach_lsp(i);
+            }
+        }
+        for (ci, c) in self.lsp.clients.iter_mut().enumerate() {
+            if !c.dead && !self.buffers.iter().any(|b| b.lsp.as_ref().is_some_and(|d| d.client == ci)) {
+                c.dead = true;
+                let _ = c.child.kill();
+                let _ = c.child.wait();
+            }
+        }
+        errors
     }
 
     /// Sends didOpen/didChange for buffers whose text the server has not seen, then a completion
@@ -576,7 +591,10 @@ impl Editor {
             }
             let uri = file_uri(&abs(path));
             if doc.sent.is_none() {
-                if let Some(settings) = c_fallback(&abs(path)) {
+                // Not when init.lua gave C options of its own.
+                if c.server.options == Some(clangd_options())
+                    && let Some(settings) = c_fallback(&abs(path))
+                {
                     c.notify("workspace/didChangeConfiguration", settings);
                 }
                 c.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": doc.lang, "version": b.version, "text": b.rope.to_string() } }));
@@ -606,7 +624,7 @@ impl Editor {
         let ci = doc.client;
         let c = &self.lsp.clients[ci];
         if c.dead || !c.ready {
-            self.message = format!("{} is {}", c.server.cmd, if c.dead { "not running" } else { "starting" });
+            self.message = format!("{} is {}", c.server.program(), if c.dead { "not running" } else { "starting" });
             return None;
         }
         self.sync_lsp();
@@ -718,7 +736,7 @@ impl Editor {
                 Ok(msg) => self.lsp_handle(ci, msg),
                 Err(_) => {
                     self.lsp.clients[ci].pending.remove(&id);
-                    self.message = format!("{} did not format in time", self.lsp.clients[ci].server.cmd);
+                    self.message = format!("{} did not format in time", self.lsp.clients[ci].server.program());
                 }
             }
         }
@@ -740,8 +758,10 @@ impl Editor {
         match msg {
             In::Exit => {
                 let c = &mut self.lsp.clients[ci];
-                c.dead = true;
-                self.message = format!("{} exited", c.server.cmd);
+                // Already dead: Prowl stopped it.
+                if !std::mem::replace(&mut c.dead, true) {
+                    self.message = format!("{} exited", c.server.program());
+                }
             }
             In::Msg(v) => match (v.get("id").cloned(), v.get("method").and_then(Value::as_str).map(String::from)) {
                 (Some(id), Some(method)) => self.lsp_request(ci, &id, &method, v),
@@ -771,7 +791,7 @@ impl Editor {
     fn lsp_response(&mut self, ci: usize, id: u64, mut v: Value) {
         let c = &mut self.lsp.clients[ci];
         let Some(kind) = c.pending.remove(&id) else { return };
-        let cmd = c.server.cmd;
+        let cmd = c.server.program().to_string();
         if let Some(e) = v.get("error") {
             if !matches!(kind, Pending::Completion { .. } | Pending::Hover { mouse: true, .. } | Pending::Link { .. }) {
                 self.message = format!("{cmd}: {}", e.get("message").and_then(Value::as_str).unwrap_or("request failed"));
@@ -957,7 +977,7 @@ impl Editor {
             }
             "window/showMessage" => {
                 if let Some(m) = v.pointer("/params/message").and_then(Value::as_str) {
-                    self.message = format!("{}: {m}", c.server.cmd);
+                    self.message = format!("{}: {m}", c.server.program());
                 }
             }
             _ => {}
@@ -1114,7 +1134,7 @@ impl Editor {
     /// A hover answer for char `at` of buffer `buf`: the diagnostics there (in full), then the
     /// server's documentation. Its range is the server's, else the word, widened by the diagnostics.
     #[allow(clippy::too_many_arguments)]
-    fn show_hover(&mut self, h: Option<lt::Hover>, buf: usize, at: usize, mouse: bool, server: &'static str, utf16: bool, id: u64) {
+    fn show_hover(&mut self, h: Option<lt::Hover>, buf: usize, at: usize, mouse: bool, server: String, utf16: bool, id: u64) {
         let Some(b) = self.buffers.get(buf) else { return };
         let rope = &b.rope;
         let diags: Vec<&Diagnostic> = b.diagnostics.iter().filter(|d| d.start <= at && at < d.end.max(d.start + 1)).collect();
@@ -1256,6 +1276,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changed_languages_reach_open_files() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let toy = |server: &str| Spec { name: "toy".into(), ext: Some(vec!["toy".into()]), server: Some(server.into()), ..Default::default() };
+        let file = |n: &str| Buffer::new("x\n", Some(std::env::temp_dir().join(n)));
+        let mut e = Editor::new(vec![file("a.toy"), file("b.toy")], Box::new(NoClip));
+        // Any program that stays will do: it never answers.
+        e.set_languages(vec![toy("sleep 60")]);
+        assert_eq!(e.lsp.clients.len(), 1, "one server for both: {}", e.message);
+        assert_eq!(e.buffers[1].lsp.as_ref().unwrap().lang, "toy");
+        e.set_languages(vec![toy("sleep 60")]);
+        assert_eq!(e.lsp.clients.len(), 1, "unchanged: left alone");
+        e.set_languages(vec![toy("sleep 61")]);
+        assert!(e.lsp.clients[0].dead && !e.lsp.clients[1].dead, "the old one stops");
+        assert_eq!(e.buffers[0].lsp.as_ref().unwrap().client, 1);
+        e.message.clear();
+        e.lsp.clients[0].child.wait().unwrap();
+        assert!(matches!(e.lsp.clients[0].rx.recv(), Ok(In::Exit)));
+        e.lsp_handle(0, In::Exit);
+        assert_eq!(e.message, "", "a server Prowl stopped is no news");
+        e.set_languages(vec![toy("prowl-no-such-server --stdio")]);
+        assert!(e.message.starts_with("prowl-no-such-server is not installed"), "{}", e.message);
+        e.message.clear();
+        e.attach_lsp(0);
+        assert!(e.message.is_empty() && e.buffers[0].lsp.is_none(), "said once: {}", e.message);
+        e.set_languages(vec![toy("")]);
+        assert!(e.message.is_empty() && e.lsp.clients.iter().all(|c| c.dead), "switched off");
+    }
+
+    #[test]
     fn c_files_without_a_database_get_c23() {
         let t = std::env::temp_dir().join(format!("prowl-cfb-{}", std::process::id()));
         std::fs::create_dir_all(t.join("a/src")).unwrap();
@@ -1319,12 +1374,12 @@ mod tests {
         let mut e = Editor::new(vec![Buffer::new("let x = foo(1);\n", None)], Box::new(NoClip));
         let d = Diagnostic { start: 8, end: 14, severity: 2, message: "unused\nresult".into(), raw: Value::Null };
         e.buffers[0].diagnostics = vec![d];
-        e.show_hover(None, 0, 9, true, "srv", false, 1);
+        e.show_hover(None, 0, 9, true, "srv".into(), false, 1);
         let h = e.lsp.hover.as_ref().expect("diagnostics alone make a hover");
         assert_eq!(h.lines, [(HoverLine::Diagnostic(2), "unused".into()), (HoverLine::Diagnostic(2), "result".into())]);
         assert_eq!(h.range, (0, 8, 14), "the word `foo` widened to the diagnostic");
         e.lsp.hover = None;
-        e.show_hover(None, 0, 4, true, "srv", false, 2);
+        e.show_hover(None, 0, 4, true, "srv".into(), false, 2);
         assert!(e.lsp.hover.is_none() && e.message.is_empty(), "nothing to show: silent for the mouse");
     }
 

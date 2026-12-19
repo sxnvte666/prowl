@@ -59,7 +59,7 @@ Date: 2026-12-16. Status: accepted (grammar source chosen by the owner).
 - **Later (finishing touches):** languages declared in init.lua (`prowl.language.add(name,
   { extensions, repo, rev })`), so a new language needs no Rust change; queries from
   `<config>/queries/<lang>/`, falling back to the grammar repo's own. Scheduled as M8 (owner,
-  2026-12-16), together with each language's server (see the spec).
+  2026-12-16), together with each language's server: done, see 0012.
 
 ## Measurements (release, `scripts/bench.sh` on a copy of modal.rs, 1300 lines)
 

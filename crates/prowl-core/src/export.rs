@@ -4,6 +4,8 @@
 
 use std::{collections::HashMap, fmt::Write, path::Path};
 
+use serde_json::Value;
+
 use crate::{
     buffer::Buffer,
     editor::{Command, Editor},
@@ -47,7 +49,40 @@ pub fn theme(t: &Tokens) -> String {
     format!("return {{\n{}}}\n", lines.concat())
 }
 
+/// A JSON value as a Lua one; null, which init.lua cannot give, is nil.
+fn lua(v: &Value) -> String {
+    match v {
+        Value::Null => "nil".into(),
+        Value::String(s) => format!("{s:?}"),
+        Value::Array(a) => format!("{{ {} }}", a.iter().map(lua).collect::<Vec<_>>().join(", ")),
+        Value::Object(o) => format!("{{ {} }}", o.iter().map(|(k, v)| format!("[{k:?}] = {}", lua(v))).collect::<Vec<_>>().join(", ")),
+        v => v.to_string(),
+    }
+}
+
 impl Editor {
+    /// What `prowl.language.set` gave; the built-in languages need no line.
+    fn export_languages(&self) -> String {
+        let mut s = String::from("-- Languages, on top of the built-in ones\n");
+        for l in &self.languages.declared {
+            let list = |l: &Vec<String>| lua(&l.clone().into());
+            let text = |t: &String| format!("{t:?}");
+            let fields = [
+                ("ext", l.ext.as_ref().map(list)),
+                ("files", l.files.as_ref().map(list)),
+                ("grammar", l.grammar.as_ref().map(text)),
+                ("commit", l.commit.as_ref().map(text)),
+                ("server", l.server.as_ref().map(|s| if s.is_empty() { "false".into() } else { text(s) })),
+                ("root", l.root.as_ref().map(list)),
+                ("id", l.id.as_ref().map(text)),
+                ("options", l.options.as_ref().map(lua)),
+            ];
+            let fields: String = fields.into_iter().filter_map(|(k, v)| Some(format!("  {k} = {},\n", v?))).collect();
+            let _ = writeln!(s, "prowl.language.set({:?}, {{\n{fields}}})", l.name);
+        }
+        s
+    }
+
     fn export_options(&self) -> String {
         let mut s = String::from("-- Options\n");
         for (name, value) in self.search.opts.values() {
@@ -73,7 +108,7 @@ impl Editor {
 
     /// Everything init.lua can say.
     pub fn export_config(&self) -> String {
-        format!("-- Theme (its colors, fonts and sizes: \"Export Theme\")\nprowl.theme.set({:?})\n\n{}\n{}\n{}", self.theme_name, self.export_options(), self.export_compile(), keymap(&self.keymaps))
+        format!("-- Theme (its colors, fonts and sizes: \"Export Theme\")\nprowl.theme.set({:?})\n\n{}\n{}\n{}\n{}", self.theme_name, self.export_options(), self.export_compile(), self.export_languages(), keymap(&self.keymaps))
     }
 
     /// `text` in a new scratch buffer, highlighted as Lua, under `note` on how to keep it
