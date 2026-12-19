@@ -1,6 +1,6 @@
 # Prowl: Project Specification
 
-Prowl is a personal, native code editor with a GUI. It is written in Rust, uses GPU rendering, and is configured and extended in Lua. It is built for daily use by one person (no plans to publish; licensing is not a concern).
+Prowl is a personal, native code editor with a GUI. It is written in Rust, uses GPU rendering, and is configured and extended in Lua. It is built for daily use by one person (the repository is public under the WTFPL, but it is not a product: no releases, no support).
 
 Motto: **a fast, quiet core (Focus), smooth like Neovide, edited like Neovim, with the rich GUI of Emacs.**
 

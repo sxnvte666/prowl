@@ -1,252 +1,224 @@
+<div align="center">
+
+<img src="packaging/prowl.svg" width="120" alt="Prowl's icon: an orange cat peeking over a terminal prompt">
+
 # Prowl
 
-A personal, native code editor: Rust core, GPU rendering (wgpu), Lua for configuration.
-Spec: [PROWL-SPEC.md](PROWL-SPEC.md). Decisions: [docs/decisions/](docs/decisions/).
+**A quiet, fast, endlessly tweakable code editor.**
+Modal like Neovim · smooth like Neovide · rich like Emacs · light like Focus
 
-Status: M7 done (start page, projects, compile command, color picker, config export, Lua plugins, new colors and icon; see decisions [0009](docs/decisions/0009-m7.md), [0010](docs/decisions/0010-plugins.md) and [0011](docs/decisions/0011-projects.md)). Next: M8, languages from Lua. Grep and the file finder need `rg`; the file manager's trash needs `gio`.
+[![License: WTFPL](https://img.shields.io/badge/license-WTFPL-brightgreen.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/written%20in-Rust-orange.svg)
+![Platform](https://img.shields.io/badge/platform-Linux-blue.svg)
+![Status](https://img.shields.io/badge/status-pre--alpha-yellow.svg)
+![Vibecoded](https://img.shields.io/badge/vibecoded-98%25-ff69b4.svg)
 
-## Build and run
+[Why](#-why-create-yet-another-code-editor) ·
+[Features](#-features) ·
+[Config](#-what-the-config-looks-like) ·
+[Architecture](#-how-it-fits-together) ·
+[Roadmap](#-roadmap) ·
+[Vibecoded](#-98-vibecoded) ·
+[Building](#-building)
 
-```
-cargo build --release
-cargo test
-./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
-```
+<img src="docs/images/code.png" width="900" alt="Rust code in Prowl, with a documentation card open over it">
 
-Syntax highlighting needs the tree-sitter grammars (Rust, C, C++, Lua and Markdown, and the languages init.lua adds). Build or update
-them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
-`tree-sitter` CLI, runs in the background and puts them in `~/.config/prowl/grammars/` (with a
-`.gitignore`, so a dotfiles repository leaves them out; build them again on another machine). Grammars
-that were already loaded are replaced after a restart.
+</div>
 
-Language servers come from the system and start when a file of their type opens: `rust-analyzer`
-(with clippy), `clangd`, `lua-language-server`, `marksman` (Markdown: links,
-headings, completion in links; `grn` on a heading changes the links to it too). A server
-that is not installed is reported once in the status line. Diagnostics show as an underline and
-as text at the end of the line. Saving formats the file first when the server can (up to 1 s,
-then it saves unformatted). See [decision 0006](docs/decisions/0006-m4-lsp.md).
+---
 
-A missing file opens empty and is created on save. With no files Prowl opens its start page
-(recent files, and cards for a new file, the file manager, git, a terminal, themes and init.lua).
-Open files with `:e path`, Ctrl+O or `buffer.open` in the palette.
+> [!NOTE]
+> **This is my editor, not a product.** Prowl is what you get when you take my Neovim config, my Emacs config, my habits and my taste in colors, and melt them down into one program. I made it so I could stop hopping between editors and never have to pick one again. Every key, default and odd little feature is here because *I* wanted it, usually because I already had it in one of those configs and was tired of keeping them all alive.
+>
+> So it isn't trying to be for everyone. It is public because why not: look around, steal ideas, fork it. I use it every day, it is still pre-alpha, and things change whenever I feel like it.
 
-## Keys (text buffer)
+## ✨ What is it?
 
-Prowl starts in Normal mode. Every key runs a named command; the palette (Ctrl+P) lists them all, titled for people
-("Save File", "Split Window Right") with the command's own name dimmed on the right; typing
-either finds it.
+Prowl is a native GUI code editor written in Rust, with its own GPU text renderer and Lua for configuration and plugins.
 
-| Mode | Keys |
+| | |
 |---|---|
-| Normal motions (with counts) | `h j k l`, arrows, `w b e W B E`, `0 ^ $`, Home/End, `gg G` (`5G` = line 5), `f t F T ; ,`, `{ }`, `%` (matching bracket), Ctrl+D/U (half page), Ctrl+F/B, PageUp/PageDown |
-| Operators | `d c y` + motion or text object (`dw`, `c3e`, `yi(`), `dd cc yy`, `x X D C Y s S`, `r<char>`, `J`, `~` (toggle case), `p P` |
-| Text objects | `iw aw iW aW`, `i" a" i' a' i` a``, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<`; tree-sitter: `af if` function, `ac ic` class/struct/impl, `aa ia` argument (at or after the cursor; one covering whole lines acts on lines) |
-| Registers | `"a`-`"z` (`"A` appends), `"0` last yank, `"1`-`"9` line deletes, `"-` small deletes, `"+` system clipboard, `"_` discard |
-| Macros | `qa` records into `a` (`a`-`z`, `0`-`9`; `qA` appends), `q` stops (the status line shows `recording @a`), `@a` plays (`3@a`), `@@` the last one; every key is recorded, palettes and `/` included; `.` afterwards repeats the macro's last change |
-| Multiple cursors | `Ctrl+N` or `gzd` keep a cursor here and go to the next match of the word (in Visual: of the selection), `gzm` a cursor at every match, `gzj`/`gzk` keep one here and go down/up, Visual `gzI`/`gzA` one at each line's start/end; then every motion, operator, Insert-mode key, `.` and `@a` runs at each cursor (one undo step); undo, `:s`, pickers and LSP act at the main cursor only; Alt+click adds a cursor there (again: removes it); `gzq` or Esc in Normal drop them. Token `cursor_extra` |
-| Folds (tree-sitter) | `za` toggle, `zo` open, `zc` close (again: the enclosing one), `zO`/`zC` open/close recursively, `zR` open all, `zM` close all; `j k` step over a closed fold |
-| Other Normal | `R` or Insert: Replace mode (typing overwrites, Backspace restores; Insert toggles Insert/Replace), `i a I A o O` insert (`3ix<Esc>`, `2o` repeat the typed text), `v V` visual, `u` undo, Ctrl+R redo, `.` repeat (`3.` with a new count), `zz` center the cursor line (`view.center`), `:` command line |
-| Wrapping | Long lines continue on the rows below (word wrap; option `text.wrap`, on by default): the wrapped rows have no line number, relative numbers count lines, `j`/`k` move by lines, `gj`/`gk` by screen rows (Normal and Visual) |
-| Clear history | "Clear History" in the palette (`history.clear`) forgets the commands run, the `:` lines, the recent files and the projects opened. It asks twice; only `y` is a yes. What plugins keep (playtime's hours) stays |
-| Projects | A project is a folder with a git repository. `SPC p o` (Open Project; also `SPC p l`) lists the ones opened before, the last one first, then "Find another folder…", which asks for a path (with none opened yet it says so above that row), `SPC p n` (Create Project) asks "initialize a git repository? y/n", a name and a path (Tab completes folders), makes the folder and runs `git init`. The open one shows in the file manager and in the status line; the file finder, grep, the file manager, new terminals and the agent work in it. Started inside a repository, that is the project; `prowl file` asks when the file is in another one |
-| System clipboard | Ctrl+Shift+V or Shift+Insert pastes text from other programs, in every mode, prompt and the terminal (over a Visual selection, in Normal mode after the cursor; a prompt takes the first line); Ctrl+Shift+C copies the selection, or the line. Insert mode has Ctrl+V and Ctrl+C too. `y` and `p` stay inside Prowl |
-| Count | `g Ctrl+G` (Count Lines, Words and Characters in the palette): of the buffer, or of the Visual selection, in the status line |
-| Visual | motions and text objects extend; `d x Delete c s y p ~`, `o` swaps ends, `v V` switch or leave, Esc |
-| Insert | Enter, `o`, `O` indent from the syntax tree (a closer typed first on a line dedents; Enter between `{}` opens the pair); in files with a language brackets and quotes pair and closers step over, Backspace in `()` takes both (no `'` pairs in Rust, none inside strings or comments); typing, arrows, Shift+arrows select, Ctrl+Z/Y undo/redo, Ctrl+X/C/V clipboard, Tab indents to 4, Esc to Normal |
-| LSP (Normal) | `K` hover, `gd` definition (at a declaration: its references), `grr` references, `gri` implementation, `grt` type definition, `grn` rename, `gra` code actions (also in Visual), `[d` `]d` previous/next diagnostic; several results open a picker |
-| Start page | Shown when Prowl starts without files (option `startup.dashboard`), by "Open Start Page" (`dashboard.open`), and when the last file closes. `j k` (arrows) move, Enter opens, `1`-`6` open that recent file, `n` new file, `f` file manager, `p` open project, `P` create project, `g` git, `t` terminal, `T` themes, `c` init.lua (`config.open`), `/` file finder, `?` keys, `q` closes it (an empty buffer), `:`, `SPC` leader; the mouse works on all of it. Its tab goes when the pane shows something else. Layer `dashboard` |
-| Pickers (Normal) | `SPC e` diagnostics, `SPC f f` files, `SPC f g` grep (needs `rg`), `SPC f o` recent files, `SPC b l` buffers (a buffer another pane shows or has a tab for opens there, and that pane takes the focus). In the diagnostics and references lists: `j k` move, `e w i h` show only errors/warnings/info/hints (again: all), `Tab` buffer/project, `a` quick fix (code actions at it), Enter jump, Esc close; the others filter as you type (grep searches as you type). Mouse: click a row to open it, the filter chips, the Buffer/Project switch or a key hint to run it; the wheel moves; a click outside closes. `PROWL_KEYLOG=1` also logs what each click hit |
-| File manager | `SPC .` at the current file, `SPC c w` in the working directory: parent, current and preview columns; `j k` move, `h` parent, `l`/Enter open, `g G` top/bottom, Ctrl+D/U page, `.` dotfiles, images previewed in the preview column (decoded off the UI thread, fading in), `/` search (narrows the list as you type; Enter keeps it, Esc clears it), Space marks (several entries: `y x d` act on the marked ones), `a` new (`name/` a folder), `r` rename, `d d` trash (gio), `D D` delete for good (no trash), `y`/`x` then `p` copy/move here, Esc or `q` close; mouse: click selects (again: opens), right click opens a menu of these actions, wheel moves, a click outside closes; Nerd Font icons from the first installed font matching `ui.icon_font`; layer `files` |
-| Image buffers | PNG, JPEG, GIF (first frame), WebP and SVG open as images (from the command line, `:e`, pickers or the file manager), fitted to the pane: `+`/`=` and `-` zoom, `0` fit, `1` actual size, `h j k l` or arrows pan, the wheel zooms around the pointer and dragging pans (all smooth); `:` command line, `q` close, `SPC` leader keys as in Normal mode; never saved; layer `image`; token `image.bg` |
-| Completion (Insert) | opens as you type a word or after `.`/`::` (language server), and in a path starting with `/`, `~/`, `./` or `../` (`./`: from the file's folder), in any file; Down/Up or Ctrl+N/P select, Tab, Enter or Ctrl+Y accept, Ctrl+E close, Ctrl+Space open; layer `completion` |
-| Markdown preview | `SPC m p` (Markdown Preview in the palette) on a `.md` file opens it rendered in a pane to the right, fading in, or closes it (also from the preview, or `q` there). Rendered as on GitHub: headings, bold, italic, strikethrough, inline code, links, lists, task lists, quotes, the five alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) with their icons and colors, tables, rules, local images (decoded off the UI thread; web images show their alt text), the HTML READMEs use (`<h1>`…`<h6>`, `<p>`/`<div>` with `align="center"`, `<b>`, `<i>`, `<s>`, `<code>`, `<kbd>`, `<a href>`, `<br>`, `<img src alt width>`, `<sub>`, `<sup>`, `<details>`/`<summary>` (closed unless `open`; a click on the summary, or `Tab` in the preview / `SPC m d` in the source with the cursor in it, opens or closes it), images in table cells, tables inside a centered `<div>`; comments and other tags hidden), footnotes (`[^1]`: numbered, the number scrolls to the note), emoji in color (from the first installed font matching `ui.emoji_font`, default `"Color Emoji"`), code blocks in syntax colors (for languages Prowl has a grammar for; long lines wrap). It updates as you type and scrolls so the block under the source's cursor stays in view. Keys: `j k` (arrows) scroll, Ctrl+D/U half a page, Ctrl+F/B (PageDown/Up) a page, `g g`/`G` (Home/End) top/bottom, `:`, `SPC` leader; the wheel scrolls (all smooth). A click on a link opens it: a web address in the browser (`xdg-open`), `#heading` scrolls there, a file opens in Prowl. Closing fades it out. Never saved; layer `markdown` |
-| Build | `SPC c b` (Open Build Buffer) opens the Meson or CMake project around the current file (the outermost directory with `meson.build`, else `CMakeLists.txt`), build directory `build/`: `c` configure (again: reconfigure), `b` build, `t` test, `r` build and run the first executable that is not a test, `x` clean, Ctrl+C stop. Targets, options and tests (green passed, red failed) on the left; the step's output on the right with its status, progress, error and warning counts and time. Compiler errors and warnings are marked: `n`/`p` step through them, Enter or a click on the path opens the source there. A note says when the build file changed since configuring. `e` (Config) opens `meson.build` or `CMakeLists.txt`; with both in the project, `s` switches between Meson and CMake. Every toolbar button, the switch and the note's keys are clickable. Chips show the build directory, compiler, standard and build type. Long output lines wrap. `j k`, Ctrl+D/U, `g g`/`G` and the wheel scroll the output (it follows new output while at the bottom). Never saved; layer `build` |
-| Git | `SPC l g` (Git Status) opens the repository around the current file (from the start page, or outside a repository, it asks for a path first: folders complete as in Ctrl+O, Enter goes into a folder or opens it when it is a repository, `./` opens the one typed so far): branch and upstream, changed files (index and worktree letters), branches, stashes and commits on the left, the selected item's diff on the right (a file's changes, a branch's log, a stash's or commit's patch). `h l` (arrows) move between the panels, `j k` (or a click, which also focuses the panel) select, `s`/`u` stage/unstage the file, `S`/`U` all, Enter opens the file (on a branch: checks it out), `r` refresh (also whenever the buffer is shown), Ctrl+D/U, Ctrl+E/Y and the wheel scroll the diff. Hunks: `n`/`p` pick one (a band behind it), `d` menu: `s` stage, `u` unstage, `r` throw away (asks: `d r` again), `t` show the file's staged side instead of the unstaged one. Single lines: `v` starts a line selection in the hunk, `j k` move its end, the `d` keys then act on those lines only, Esc ends it. A prefix key shows its menu (Esc closes it): `c` commit: `c` commit, `a` amend, `w` reword, `e` extend (amend, keep the message), `f` fixup and `s` squash of the commit selected in Commits, `F` instant fixup (fixup, then folded in by an autosquash rebase). `b` branch: `b` check out the selected, `c` new (a name prompt; switches to it), `d` delete (`git branch -d`), `D` delete even unmerged (asks). `R` rebase: `i` interactively from the commit selected in Commits (the todo opens as a text buffer: change `pick` to `drop`, `fixup`, ..., move lines; `C-c C-c` runs it, `C-c C-k` aborts), `b` onto the selected branch, `u` onto the upstream, and while one is stopped (the status panel says so) `c` continue, `s` skip, `a` abort; uncommitted changes are stashed and put back (`--autostash`). `z` stash: `z` stash, `p` pop, `a` apply, `d` drop (asks) the selected. `P` push: `p` push, `u` push and set the upstream (first remote). `F` pull: `p` pull, `f` fetch all. Push, pull and fetch run off the UI thread (the status panel shows them running). Commit, amend and reword open `COMMIT_EDITMSG` as a text buffer, as magit does (Insert mode when empty; the old message for amend/reword; `#` lines list what goes in and are left out): `C-c C-c` commits, `C-c C-k` aborts, both go back to the git buffer. Never saved; `o` opens the selected file, branch or commit on the remote's website (GitHub, GitLab, Gitea; `xdg-open`). In code buffers: a bar in the gutter on lines added or changed since the index and a mark below removed ones (from the saved file: they move on save), `SPC l s` stages the hunk at the cursor, `SPC l r` throws it away (asks), `SPC l b` shows the cursor line's blame after it (toggle), "Git: Open on Remote" opens the file at the cursor's line; tab names and file manager entries are colored by git state (modified, staged, untracked; ignored greyed out). Layers `git`, `git.message` |
-| Debugger | A DAP client: `lldb-dap` (C, C++, Rust) or GDB's own (`gdb -i dap`). F9 or `SPC d b` toggles a breakpoint on the cursor line (a red mark in the gutter; works without a session), `SPC d c` sets its condition (yellow mark), `SPC d B` removes them all. F5 (or `SPC d d`) starts the adapter set by `debug.adapter` (lldb by default, see Configuration; `SPC d g` starts GDB once): it asks for `program args` (the last one, else a guess: `target/debug/<dir>` or `build/<dir>` of the working directory) and starts: a side pane opens left of the code and a console under it, fading in. When the program stops, the code pane goes to the line (a band and the number in the accent) and the side pane shows the state, buttons (Continue, Over, Into, Out, Restart, Stop: clickable), the call stack, the variables (the first scope open), watches and breakpoints. From anywhere: F5 continue, F10 step over, F11 into, Shift+F11 out, F6 pause, Shift+F5 (`SPC d q`) stop (again: kill the adapter), Ctrl+Shift+F5 (`SPC d r`) restart, `SPC d e` evaluate in the console (the adapter's own: `p expr` works in both), `SPC d w` add a watch, `SPC d p` hide or show the panes. Side pane: `Tab`/`S-Tab` or `h l` panels, `j k` (or a click) rows, Enter: show a frame (its line, variables and watches), open or close a variable, go to a breakpoint; `x` removes a watch or breakpoint, `a` watch, `e` evaluate, `c n s o` continue, over, into, out, `q` hides the panes. Console: program output, adapter notes, evaluations; `e`/`i` evaluate, `j k`, Ctrl+D/U and the wheel scroll, `G` follows. Layers `debug`, `debug.console` |
-| Claude Code / Codex | `SPC a c` toggles the agent's pane on the right; with none running, a palette picks one: Claude Code or Codex, new, resume a session or continue the last one (run in the git repository around the current file). It is the agent's own TUI in a terminal (keys as in the terminal below). `SPC a f` focuses it, `SPC a s` puts the cursor's line (Visual: the selection) at its prompt as `path:lines` and a fenced block, `SPC a b` puts `@path` of this buffer there, both without sending; `SPC a m` runs `/model` (with an empty prompt). Hiding the pane keeps the agent running; when it exits, its pane closes. Open files the agent (or anything in a terminal, or git) changes reload by themselves; a buffer with unsaved changes keeps them and the message says so |
-| Terminal | `SPC t` opens the terminal (a tab named `terminal`; the shell's title is at the right of the status line) (your login shell in Prowl's directory; the existing one if there is one), "New Terminal" in the palette starts another. Keys go to the shell, except Esc, which leaves them to Prowl (status `NORMAL`): `j k` (arrows) and Ctrl+D/U, Ctrl+F/B (PageDown/Up) scroll back, `g g`/`G` top/prompt, `y` copy the selection, `p` paste the last yank (from any buffer; the clipboard when nothing is yanked yet), `:`, `SPC` leader and Ctrl+W window keys; `i`, `a` or Enter type again, Esc sends Esc to the shell (so Esc Esc reaches a program like vim). Ctrl+Shift+V or Shift+Insert paste (bracketed when the program asks). From a code buffer, `g s` puts the cursor's line (Visual: the selection) at the terminal's prompt without running it. Drag with the mouse to select (double click: a word, triple click: lines), Ctrl+Shift+C (or `y` after Esc) copies; a program that uses the mouse (htop, vim with `mouse=a`) gets clicks (all three buttons), drags and the wheel instead (hold Shift to select anyway). Otherwise the wheel scrolls back (in less: arrow keys); scroll and cursor glide. Programs can copy to the clipboard (OSC 52) and ask for the colors (vim's light/dark detection). Bold and italic use the font's faces. Shown in several panes, the focused one sizes it and the others show its bottom. `exit` closes the buffer; closing the buffer ends the shell. Layers `terminal`, `terminal.normal` |
-| Keymap | `SPC k m` or "Show Keymap" in the palette: every key in effect for the current buffer and mode, by title with its keys; `j k` move, `/` search (titles and keys, e.g. `split` or `ctrl+w`; Enter keeps it, Esc clears it), `q`/Esc, a click outside or the window losing focus close it; layers `keymap`, `keymap.search` |
-| Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+PageDown/PageUp this pane's tabs, `SPC b d` close the tab (the buffer too when no other pane has it; Normal), drag the line between two panes to resize them, windows as in Vim: Ctrl+W then `v` split right, `s` split down, `q`/`c` close, `h j k l` (or arrows) focus that way, `w`/Ctrl+W next, `W` previous; Ctrl+Tab/Ctrl+Shift+Tab focus next/previous, Ctrl+Q quit (config and theme reload by themselves; "Reload Config and Theme" in the palette forces it), `Ctrl +`/`Ctrl -`/`Ctrl 0` code font bigger/smaller/back (the UI keeps its size); Normal: `SPC` + arrow resizes the window and enters resize mode (status `RESIZE`): arrows or `h j k l` move its dividers (gliding), `=` makes all equal, Esc or Enter leaves |
+| 🎹 **Modal where it matters** | Vim-style motions, operators, text objects and regex in code. Everywhere else you get plain, sane shortcuts. No Emacs pinky. |
+| ⌨️ **Everything is a command** | One registry of named commands. Keys, the palette, the `:` line and Lua all call the same thing. |
+| 🧩 **Everything is a buffer** | Code, images, git, terminal, debugger, builds. Each type has its own look and its own keys. Open a picture in the editor with no terminal graphics hacks. |
+| ⚡ **Fast and smooth** | Low input latency (about 8 ms from key to screen on my machine), animated cursor, smooth scrolling. Parsing and language servers wait until your keypress is on the screen. |
+| 🎨 **Rice everything** | No hardcoded colors, ever. Themes are plain token files, and fonts, sizes, corners and animations are all in there, with live reload. |
+| 🔧 **Real tooling** | Tree-sitter, a proper LSP client, a debugger, and a git UI that is part lazygit, part magit. |
 
-Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),
-`* #` (word under the cursor), also as motions (`d/foo`) and in Visual mode. Matches stay
-highlighted until `:noh`. Patterns use Vim syntax (magic, or `\v` very magic) translated to the
-`regex` crate; backreferences and lookaround in patterns, `\zs`/`\ze` and `\%` items are not
-supported and say so. See [decision 0004](docs/decisions/0004-vim-regex-flavour.md).
+<table>
+<tr>
+<td width="50%"><img src="docs/images/start.png" alt="The start page: recent files and big buttons"></td>
+<td width="50%"><img src="docs/images/git.png" alt="The git buffer: files, branches and commits on the left, a diff on the right"></td>
+</tr>
+<tr>
+<td align="center">The start page. Yes, the cat is the icon.</td>
+<td align="center">Git. Stage files, hunks or single lines.</td>
+</tr>
+</table>
 
-Substitute: `:[range]s/pat/rep/[gniI]` with any delimiter (`:s#a#b#`), ranges `% N . $ 'X,'Y +N -N`
-(`:` from Visual mode starts with `'<,'>`), `&`/`\0` `\1`-`\9` `\r` `\t` in the replacement. With `c` (`:%s/a/b/gc`) each match asks:
-`y` replace, `n` skip, `a` replace the rest, `l` replace and stop, `q`/Esc stop (layer `confirm`).
-`:&` / `:s` repeat without flags, `:&&` with them, `&` in Normal mode. One `:s` is one undo step.
+## 🤔 Why create yet another code editor?
 
-Command line: `:w`, `:w path` (a scratch buffer gets that file; a buffer with a file writes a copy; `:w!` overwrites), `:enew` (new empty buffer, also `buffer.new`), `:bd` (close the buffer, as `SPC b d`; `:bd!` drops unsaved changes), `:q`, `:q!`, `:wq`/`:x`, `:wq!`/`:x!` (quit even with other buffers unsaved), `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
-command name (`:window.split_right`). Up/Down (Ctrl+P/N) go through the history (lines starting
-with what is typed; kept across restarts), Tab/Shift+Tab complete the word from the list under the line (command names;
-theme names after `:theme `, paths after `:e `/`:w `); Enter runs the line as typed. The palette
-lists the commands you ran last first.
+Because I used every editor that Prowl is inspired by, for real, for a long time. Every single one had something great in it, and every single one had something that drove me up the wall.
 
-Palette: type to fuzzy-filter, Up/Down or Tab/Ctrl+N/Ctrl+P to move, Enter to run, Esc to close.
-In every prompt Alt+Backspace (or Alt+Delete) deletes the word before the caret, as in Emacs.
-In the file picker, Enter on a directory goes into it; with no match, Enter opens the typed path.
+| Editor | What's great | What got on my nerves |
+|---|---|---|
+| **Neovim** | The best way of editing text there is: modal, composable, regex everywhere, tree-sitter | It lives in a terminal, and a terminal can only do so much |
+| **Neovide** | Makes Neovim feel wonderfully smooth | Under the hood it is still Neovim, with all of its limits |
+| **Emacs** | A GUI that can do practically anything, even show images. Magit is great | Default keybindings are a pinky workout, and Elisp and I did not become friends |
+| **Focus** | Proof that an editor can be small, fast and get out of your way | Written in Jai, which I cannot even compile |
 
-The status line shows the keys of an unfinished command (`"a2d`) left of the position.
+So I thought: *screw it, I'll combine them all.*
 
-Keyboard trouble: `PROWL_KEYLOG=1 prowl ... 2> keys.txt` logs every key event and what the editor made of it.
+Editing from Neovim. Smoothness from Neovide. The GUI and the "everything is a buffer" idea from Emacs. Minimalism and speed from Focus. Add a command palette, because I love command palettes, and make the whole thing rice-able down to the last pixel.
 
-Mouse: click to place the cursor and focus a window, drag to select (Visual mode), wheel to scroll
-(a scroll bar shows meanwhile, and when the pointer reaches the pane's right edge: drag it, or click beside it to jump; theme: `scrollbar`, `ui.scrollbar_width`, 0 for none, `ui.scrollbar_opacity`, `anim.scrollbar_ms`).
-Resting the pointer on code for half a second opens its hover card there: diagnostics under the
-pointer in full, then the server's documentation. The card stays while the pointer is on the word
-or the card, and the wheel scrolls it; it fades in and out (`anim.popup_ms`). Holding Ctrl over
-a name whose definition is elsewhere draws it as a link (not at the declaration itself) (`link` token) with a hand pointer; Ctrl+click goes
-there. Click a completion item to accept it.
+Is it better than any of them? Probably not for you. It is made to fit exactly one person's hands, and that person is me. If it fits yours too, great.
 
-## Configuration: `~/.config/prowl/init.lua`
+## 🧰 Features
 
-Reloaded when it changes. Key strings: `"C-s"`, `"A-v"`, `"S-tab"`, `"space"`, `"escape"`, or the
-typed character (`"x"`, `"$"`); a sequence is keys separated by spaces.
+<table>
+<tr>
+<td valign="top" width="50%">
+
+**Editing**
+- Motions, operators, text objects, registers, macros, `.` repeat
+- Vim-flavored regex search and `:s`
+- Multiple cursors
+- Code folding
+- Completion of file paths, in any file
+
+**Language tooling**
+- Tree-sitter highlighting, folding, text objects and indentation
+- LSP: diagnostics, completion, go to definition, rename, hover, code actions, format on save
+- Debugger (LLDB or GDB)
+- Meson and CMake builds, or just "compile this file and run it"
+- Rust, C, C++, Lua and Markdown out of the box; [anything else](#-what-the-config-looks-like) in a few lines of Lua
+
+</td>
+<td valign="top" width="50%">
+
+**Buffers**
+- Code and text (modal)
+- Images, Markdown preview, terminal
+- Git: lazygit-style panels with magit-style key hints
+- Claude Code or Codex in a side pane
+
+**Getting around**
+- Command palette, file finder, grep, recent files, projects
+- A file manager with previews
+- Splits, with tabs in each one
+- The mouse works too: hover docs, Ctrl+click, drag the dividers
+
+**Customization**
+- Themes as token files with live reload
+- Configuration and plugins in Lua
+- Two plugins built in: hours played, Steam-style, and a psychotherapist (you may need one)
+
+</td>
+</tr>
+</table>
+
+Every key, option and Lua function is in [`docs/README.LLM.md`](docs/README.LLM.md). It is written for robots, but humans may look. Or press `SPC k m` in Prowl to see the keys.
+
+## 🛠 What the config looks like
+
+> Prowl's API should be dead simple and self-explanatory — you're configuring a damn text editor, not programming the software for a nuclear reactor.
+
+`~/.config/prowl/init.lua`, applied the moment you save it:
 
 ```lua
-prowl.keymap.set("text.normal", "space f f", "buffer.open")
-prowl.keymap.set("text.insert", "C-s", "buffer.save")
-prowl.keymap.del("text.normal", "s")            -- unbind
-prowl.theme.set("light")                          -- startup theme
-prowl.cc.set("cpp", "clang++", "-Wall -O0 -g")    -- SPC c c on a .cpp: compile, then run; or a whole command with {file} and {out}
-prowl.option.set("regex.ignorecase", true)        -- default false
-prowl.option.set("regex.smartcase", false)        -- default true: an uppercase letter matches case
-prowl.option.set("regex.flavor", "rust")          -- default "vim"; "rust" passes patterns untouched
-prowl.option.set("debug.adapter", "gdb")          -- default "lldb" (lldb-dap); what F5 and SPC d d start
-prowl.option.set("cmdline.completion", false)     -- default true: the `:` line lists what Tab completes
-prowl.option.set("text.wrap", false)              -- default true: long lines continue on the next rows
-prowl.option.set("startup.dashboard", false)      -- default true: the start page when started without files; false: an empty buffer
-prowl.option.set("text.colors", false)            -- default true: #rrggbb, rgba(…) shown on their own color
-```
+prowl.theme.set("light")
+prowl.keymap.set("text.normal", "space w", "buffer.save")
+prowl.cc.set("cpp", "clang++", "-Wall -O0 -g")   -- SPC c c compiles the file and runs it
 
-`prowl.language.set` adds a language, or changes a built-in one (Rust, C, C++, Lua, Markdown):
-
-```lua
+-- A language Prowl has never heard of
 prowl.language.set("python", {
   ext     = { "py", "pyi" },
-  grammar = "tree-sitter/tree-sitter-python",   -- on GitHub; owner/repo/folder when it holds several
+  grammar = "tree-sitter/tree-sitter-python",
   commit  = "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
-  server  = "pyright-langserver --stdio",       -- installed by you; false: none
-  root    = { "pyproject.toml", ".git" },       -- marks the project's folder; default { ".git" }
+  server  = "pyright-langserver --stdio",
 })
-prowl.language.set("cpp", { server = "clangd --background-index" })   -- the rest stays built in
-```
 
-`files = { ".zshrc", "Makefile" }` lists whole file names, for files without an extension; they win over
-extensions. Two more fields: `id`, the language id the server expects (default: the name), and `options`, its
-initializationOptions. A field given replaces the built-in one whole. The name is the grammar's own
-(`c_sharp`). After adding a grammar, run Update Tree-sitter Grammars in the palette. Its queries come from
-`~/.config/prowl/queries/<name>/` (`highlights.scm`, `folds.scm`, `indents.scm`, `textobjects.scm`), else from the
-grammar's repository.
-
-Export Config in the palette (`config.export`) writes the configuration in effect, every option, key
-and default included, as Lua into a scratch buffer: `:w ~/.config/prowl/init.lua` saves it (`:w!` over an
-existing file). Export Keymap, Export Options and Export Compile Commands give one part; Export Theme
-gives the active theme, `theme.lua` included, as a theme file for `~/.config/prowl/themes/`.
-
-Layers: `text` (all modes of a text buffer), `text.normal`, `text.visual`, `text.operator`
-(after `d`/`c`/`y`), `text.motion` (Normal, Visual and after an operator), `text.insert`,
-`completion` (Insert mode while the completion menu is open), `palette`, `picker` (before
-`palette` in pickers that take no typing: diagnostics, references), `files` (the file manager),
-`dashboard` (the start page).
-Earlier layers in a mode's chain win; see [keymap.rs](crates/prowl-core/src/keymap.rs) for the defaults.
-
-## Plugins
-
-A plugin is a Lua file. Yours go in `~/.config/prowl/plugins/<name>.lua`: read when Prowl starts, and
-again when saved, nothing to build. [doctor](plugins/doctor.lua) (the psychotherapist, `doctor.open`) and
-[playtime](plugins/playtime.lua) (hours on record: `playtime.report`, `playtime.show`, `playtime.forget`)
-are built in; a file of yours with the same name replaces one. "Plugins" in the palette (`plugin.list`)
-lists them all, Enter switches one on or off, and Prowl remembers it.
-
-```lua
--- Word of the day            (the first line is what the plugin list shows)
-prowl.command.set("hello.say", function() prowl.message.show("hello") end)
+-- A command of your own
+prowl.command.set("hello.say", function() prowl.message.show("hello from Lua") end)
 prowl.keymap.set("text.normal", "space h", "hello.say")
 ```
 
-| Function | |
-|---|---|
-| `prowl.command.set(name, fn)` | a new command, `<domain>.<action>`, for the palette, `:` and keys |
-| `prowl.command.run(name)` | runs any command (a script's own after the function that asked returns) |
-| `prowl.event.on(name, fn)` | `fn` after `buffer.open`, `buffer.save`, or before `editor.quit` (also when the plugin is switched off) |
-| `prowl.timer.every(seconds, fn)` | `fn` again and again |
-| `prowl.buffer.new(name, text)` | a new scratch buffer; keys set in the layer `name` work in it, in every mode |
-| `prowl.buffer.open(path)` | opens a file |
-| `prowl.buffer.path()` `.text()` `.append(text)` | of the buffer shown: its file (or nil), its text, text added at the end |
-| `prowl.palette.open(name, items, fn)` | a list; `fn(item, i)` gets the row picked |
-| `prowl.status.set(name, text)` | text at the right of the status line; nil takes it away |
-| `prowl.message.show(text)` | a message, until the next command |
-| `prowl.store.set(name, value)` `.get(name)` | keeps text, numbers, booleans and tables of them between sessions |
-| `prowl.editor.idle()` `.focused()` | seconds since the last key, click or wheel; whether the window has the focus |
+Colors, fonts and sizes go in `~/.config/prowl/theme.lua`, on top of whichever theme you picked:
 
-The functions above this section (`prowl.keymap.set`, `prowl.option.set`, `prowl.cc.set`, `prowl.language.set`) work in plugins too,
-while the file loads; `prowl.theme.set` is init.lua's. init.lua can use everything here, the ones that act on
-the editor inside a command, event or timer. A plugin that fails says so in the status line; one that
-runs longer than 2 seconds at once is stopped. Plugins are programs with access to your files: only use ones you trust.
-
-## Theme
-
-Built in: [themes/dark.lua](themes/dark.lua), [themes/dark-legacy.lua](themes/dark-legacy.lua) (the old dark colors) and [themes/light.lua](themes/light.lua). Switch with
-`theme.set` in the palette or `:theme light`. Your own themes go in `~/.config/prowl/themes/<name>.lua`
-(copy a built-in one; any token you leave out comes from the dark theme). Small tweaks go in
-`~/.config/prowl/theme.lua` (or `PROWL_THEME`), which layers on whichever theme is active. All of
-these apply while Prowl runs. Syntax colors are `syntax.<capture>` tokens (`syntax.keyword`,
-`syntax["function.method"]`); a capture without its own token uses its parent's (`function`).
-To change a language's highlight or fold query, put your own in `~/.config/prowl/queries/<lang>/`
-(`highlights.scm`, `folds.scm`; start from [queries/](queries/)). `font.family` is the code font (default `"JetBrainsMono Nerd Font"`, which has ligatures; one not installed falls back to the system's monospace).
-Tab bar: each pane's own tabs, every buffer shown in it with its file icon (click one to show it; on the tab under the pointer the file icon fades into a `×` that closes it, as `SPC b d` does, colors `tabbar.close` and `tabbar.close_hover`; `•` marks unsaved ones; a split starts with its pane's tabs);
-`ui.tabbar_height = 0` hides it; colors `tabbar.bg`, `tabbar.text`, `tabbar.active`,
-`tabbar.active_text`, `tabbar.accent` (the underline, which glides to the shown tab), `tabbar.unfocused`
-(the underline in panes without focus; it fades between the two when focus moves).
-Line numbers: `ui.line_numbers = "relative"` (the default: the cursor line's number, distances
-elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`; git marks
-`gutter.diff.add`, `gutter.diff.change`, `gutter.diff.delete`.
-Corners: `ui.radius` (default 6) for popups, panels, chips and key caps; `ui.rounded = false` makes
-every corner square, the gutter's git marks included.
-Terminal: `terminal.black` … `terminal.white` and `terminal.bright_black` … `terminal.bright_white`
-(the 16 colors programs pick from; bright ones fall back to the plain ones), `terminal.fg`,
-`terminal.bg`, `terminal.cursor`. A program's own RGB colors and the 256-color palette beyond the 16
-come from the program; `terminal.min_contrast` (default 3, a WCAG ratio; 1 turns it off) pushes text
-that close to its background toward readable, so a prompt colored for dark terminals reads in a light theme.
-Markdown preview: `markdown.bg`, `markdown.text`, `markdown.heading`, `markdown.muted` (quote text),
-`markdown.link`, `markdown.code` and `markdown.code_bg` (inline code and code blocks), `markdown.border`
-(rules, heading underlines, table lines), `markdown.quote` (quote bars), `markdown.check` (done tasks),
-`markdown.table_header`, alerts `markdown.note`, `markdown.tip`, `markdown.important`, `markdown.warning`,
-`markdown.caution`; sizes `markdown.font_size`, `markdown.h1` … `markdown.h6`, `markdown.max_width` (the text column).
-
-Build buffer: `build.bg`, `build.panel`, `build.border`, `build.key_bg` (key caps, option values),
-`build.text`, `build.muted`, `build.accent` and `build.on_accent` (the active step and build system),
-`build.link` (problem paths), `build.ok`, `build.warn`, `build.error`, `build.problem_bg` (an error's
-line), target kinds `build.executable`, `build.library`, `build.test`.
-
-Git buffer: `git.bg`, `git.panel`, `git.border`, `git.key_bg`, `git.text`, `git.muted`, `git.accent`,
-`git.selected` (the selected row, fainter in panels without the focus, and the selected hunk), `git.popup` (the key menu), `git.staged` and `git.unstaged`
-(status letters), `git.added` and `git.removed` (diff lines), `git.hash` (commit hashes).
-
-Debugger: `debug.bg`, `debug.panel`, `debug.border`, `debug.key_bg` (buttons, key caps), `debug.text`, `debug.muted`,
-`debug.accent` (the focused panel, the shown frame, the stopped line's number and bar), `debug.selected`, `debug.line` (the
-stopped line's band), `debug.breakpoint` and `debug.condition` (marks), `debug.name`, `debug.value`, `debug.type` (variables),
-`debug.error`, `debug.go` (Continue); `ui.breakpoint` is the gutter mark (default `●`).
-
-## Measuring latency (Hyprland)
-
-```
-cargo build --release
-scripts/bench.sh [files...]
+```lua
+return { accent = "#f0a45d", font = { size = 15 }, ui = { radius = 10 } }
 ```
 
-Env: `KEYS`, `GAP`, `KEY=page` (the bench types `i` first), `PROWL_PRESENT=fifo|mailbox|immediate`, `PROWL_FRAME_LATENCY`.
-Prowl also prints its timings to stderr when it quits.
+Plugins are Lua files in `~/.config/prowl/plugins/`. No package manager, no build step, no ceremony.
 
-## Layout
+## 🧱 How it fits together
 
-- `crates/prowl-core`: buffer (rope, undo tree), motions and text objects, editor and command registry, modal editing, palette, keymaps, layout, theme
-- `crates/prowl-render`: own wgpu text renderer
-- `crates/prowl-ui`: egui chrome (status line, palette)
-- `crates/prowl-lua`: Lua 5.4; loads theme files and init.lua
-- `crates/prowl`: binary, winit event loop
-- `themes/`: shipped themes
+```mermaid
+flowchart LR
+    Keys[Keys / Palette / Command line] --> Reg[Command registry]
+    Lua[Lua config and plugins] --> Reg
+    Reg --> Buffers[Buffers: code, image, git, terminal, debugger]
+    Buffers --> Render[GPU renderer, wgpu]
+    Theme[Theme tokens] --> Render
+    LSP[LSP client] --> Buffers
+    TS[Tree-sitter] --> Buffers
+```
+
+The Rust core does everything heavy and time-critical. Lua only configures things and adds light plugins.
+
+## 🗺 Roadmap
+
+- [x] **M0**: skeleton, window, text rendering, UI toolkit spike
+- [x] **M1**: basic editing, themes, buffers and splits
+- [x] **M2**: modal editing and the command palette
+- [x] **M3**: tree-sitter
+- [x] **M4**: LSP
+- [x] **M5**: search and file manager
+- [x] **M6**: git, terminal, images, debugger and the rest
+- [x] **M7**: start page, projects, plugins, polish
+- [x] **M8**: languages from Lua
+- [ ] **M9**: leftovers: snippets, semantic tokens, offline docs, and whatever annoys me by then
+
+The full plan lives in [`PROWL-SPEC.md`](PROWL-SPEC.md).
+
+## 🤖 98% vibecoded
+
+> [!IMPORTANT]
+> Roughly **98% of this project is vibecoded**. I write the spec and make the decisions, and an AI coding agent ([Claude Code](https://claude.com/product/claude-code)) writes nearly all of the code. I steer, test and review, but I am not hand-crafting every line.
+
+What that means for you:
+
+- Expect rough edges, odd architecture choices and the occasional "why is it like this".
+- The spec and the decision log in [`docs/decisions/`](docs/decisions/) are the source of truth, and they are meant to be readable by humans and agents alike.
+- If that is not your cup of tea, no hard feelings. See the license below.
+
+## 📦 Building
+
+You need Linux with Wayland and a recent stable Rust. Then, in a clone of this repository:
+
+```sh
+cargo run --release -p prowl    # try it
+make install                    # or put it in ~/.local, with a menu entry
+```
+
+On the first start, press `Ctrl+P` and run **Update Tree-sitter Grammars**, or your code will be very monochrome. That needs `git`, a C compiler and the `tree-sitter` CLI.
+
+Nice to have: `rg` (file finder and grep), `gio` (the file manager's trash), a Nerd Font (the icons), and a language server for whatever you write. Prowl does not install servers for you; it only complains once when one is missing.
+
+
+## 🤝 Contributing
+
+Thanks, but this is a personal project built to fit one person's workflow. Feel free to fork it and bend it however you like.
+
+## 📜 License
+
+[WTFPL](LICENSE): do what the f*** you want to. I only use this for myself, so I do not care what anyone does with the code.
+
+The small print, because some of it is not mine:
+
+- [`plugins/doctor.lua`](plugins/doctor.lua) is a port of Emacs's doctor and stays GPL-3.0-or-later. It is built into the binary, so if you hand out binaries, the GPL comes along.
+- The tree-sitter queries in [`queries/`](queries/) come from the grammars (MIT) and from nvim-treesitter (Apache-2.0). Each file says which.
+
+## 🙏 Inspired by
+
+[Neovim](https://neovim.io) · [Neovide](https://neovide.dev) · [Emacs](https://www.gnu.org/software/emacs/) · [Focus](https://github.com/focus-editor/focus) · [lazygit](https://github.com/jesseduffield/lazygit) · [Magit](https://magit.vc) · [yazi](https://yazi-rs.github.io)

@@ -5,7 +5,7 @@ Date: 2026-12-18. Status: done (M7).
 - **The rule** (owner, in CLAUDE.md): `prowl.<domain>.<action>()`, the words of the commands, plain
   values, what is named comes first, nothing made for one plugin. Extended, not rewritten:
   `keymap.set/del`, `option.set`, `theme.set`, `cc.set` and every command are as they were, their
-  tests untouched. The list is in README.md, "Plugins".
+  tests untouched. The list is in docs/README.LLM.md, "Plugins".
 - **prowl-core knows no Lua.** `Registry` also holds the names of scripts' commands; running one,
   picking a row of a script's list, and the events put a `plugin::Call` in `Editor::calls`. The
   app has `prowl_lua::Plugins` run them right after the key, before the next one. So a script's

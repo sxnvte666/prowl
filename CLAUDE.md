@@ -6,6 +6,8 @@ Prowl is a personal, native code editor with a GUI: Rust core, GPU rendering (wg
 
 `PROWL-SPEC.md` in the repository root. Read it before any task. If code and spec disagree, stop and ask, then update the spec if the decision changes.
 
+`docs/README.LLM.md` is the reference: every key, option, theme token and Lua function. Read it to learn what exists, and update it with every change a user can see. `README.md` is the showcase for people: keep its loose tone, and touch it only when something worth showing there changes.
+
 ## Current focus
 
 Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a later milestone until the current one works and is tested.
