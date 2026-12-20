@@ -32,7 +32,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - Build tree-sitter grammars into ~/.local/state/prowl/grammars: run `syntax.update_grammars` in Prowl's palette (needs git, a C compiler, the tree-sitter CLI)
 - Compile (`SPC c c`) runs `sh -c` with the extension's command from init.lua (`prowl.cc.set`), then the program, in a terminal pane
 - The build buffer (`SPC c b`) runs `meson` (configure, compile, test, introspect) or `cmake`/`ctest` through `sh`
-- The git buffer (`SPC l g`) runs `git` (status, diff, add, reset, apply, commit, branch, switch, log, show, stash, push, pull, fetch, remote, rebase)
+- The git buffer (`SPC l g`) runs `git` (status, diff, add, reset, apply, commit, branch, switch, log, show, stash, push, pull, fetch, remote, rebase, submodule, config, rm)
 - The debugger (`F5`, `SPC d`) runs `lldb-dap` or `gdb -i dap` (GDB 14+)
 - `SPC a c` runs `claude` or `codex` (picked in the palette) in a terminal pane
 - Offline docs ("Download Docs" in the palette) are fetched from devdocs.io with `curl`

@@ -57,6 +57,8 @@ pub enum Kind {
     ClearHistory(bool),
     /// The git buffer's new branch name: no list.
     Branch,
+    /// `git.submodule_add`'s prompts, by what they ask: no list.
+    Submodule(&'static str),
     /// The debugger's prompts (debug.rs), by what they ask: no list.
     Debug(&'static str),
     /// Which agent to start (ai.rs).
@@ -312,7 +314,7 @@ impl Palette {
             Kind::Agent => "agent",
             Kind::BuildDir => "build directory",
             Kind::BuildName => "configuration name (empty: build)",
-            Kind::Debug(what) => what,
+            Kind::Debug(what) | Kind::Submodule(what) => what,
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap if !self.input.is_empty() => "keymap · / search, q closes ·",
             Kind::Keymap => "keymap · j k move, / search, q closes",

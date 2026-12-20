@@ -1085,6 +1085,7 @@ impl Editor {
             PaletteKind::Project | PaletteKind::Projects | PaletteKind::NewProject | PaletteKind::ProjectName | PaletteKind::ProjectPath | PaletteKind::UseProject => self.project_accept(p),
             PaletteKind::ClearHistory(sure) => self.clear_history(sure),
             PaletteKind::Branch => self.git_branch_new(&p.input),
+            PaletteKind::Submodule(_) => self.git_submodule_add(p),
             PaletteKind::Debug(what) => self.debug_prompt(what, &p.input),
             PaletteKind::Compile => self.compile_set(&p.input),
             PaletteKind::Color => {

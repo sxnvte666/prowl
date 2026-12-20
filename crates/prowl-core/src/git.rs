@@ -26,7 +26,90 @@ pub struct File {
 pub const FILES: usize = 0;
 pub const BRANCHES: usize = 1;
 pub const STASHES: usize = 2;
-pub const COMMITS: usize = 3;
+/// Skipped while the repository has none.
+pub const SUBMODULES: usize = 3;
+pub const COMMITS: usize = 4;
+
+/// A submodule (`.gitmodules`' name, path and URL) and how it stands to what the index records.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Submodule {
+    name: String,
+    pub path: String,
+    url: String,
+    /// The commit it is on (the recorded one while it is missing), short.
+    pub hash: String,
+    /// Its folder has no repository: not downloaded.
+    pub missing: bool,
+    /// It is on another commit than the recorded one.
+    pub other: bool,
+    /// It has uncommitted changes or untracked files.
+    pub changed: bool,
+}
+
+impl Submodule {
+    pub fn state(&self) -> &'static str {
+        match (self.missing, self.other, self.changed) {
+            (true, ..) => "not downloaded",
+            (_, true, true) => "other commit, changed",
+            (_, true, _) => "other commit",
+            (_, _, true) => "changed",
+            _ => "up to date",
+        }
+    }
+}
+
+/// The submodules of the repository at `root`, by path.
+fn submodules(root: &Path) -> Vec<Submodule> {
+    if !root.join(".gitmodules").exists() {
+        return Vec::new();
+    }
+    let mut list: Vec<Submodule> = Vec::new();
+    let config = git(root, &["config", "-z", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url)$"]).unwrap_or_default();
+    for (key, value) in config.split('\0').filter_map(|e| e.split_once('\n')) {
+        let Some((name, field)) = key.strip_prefix("submodule.").and_then(|k| k.rsplit_once('.')) else { continue };
+        let i = list.iter().position(|s| s.name == name).unwrap_or_else(|| {
+            list.push(Submodule { name: name.into(), ..Default::default() });
+            list.len() - 1
+        });
+        *if field == "path" { &mut list[i].path } else { &mut list[i].url } = value.into();
+    }
+    list.retain(|s| !s.path.is_empty());
+    let paths: Vec<String> = list.iter().map(|s| s.path.clone()).collect();
+    let on = |args: &[&str]| git(root, &["--literal-pathspecs"].iter().chain(args).copied().chain(paths.iter().map(String::as_str)).collect::<Vec<_>>()).unwrap_or_default();
+    // `160000 <hash> <stage>\t<path>`: those listed but not in the index are none.
+    for e in on(&["ls-files", "-s", "-z", "--"]).split('\0') {
+        let Some((info, path)) = e.split_once('\t') else { continue };
+        if let (Some(hash), Some(s)) = (info.strip_prefix("160000 "), list.iter_mut().find(|s| s.path == path)) {
+            s.hash = hash.chars().take(7).collect();
+        }
+    }
+    list.retain(|s| !s.hash.is_empty());
+    for s in &mut list {
+        s.missing = !root.join(&s.path).join(".git").exists();
+    }
+    // `1 XY S<commit><modified><untracked> … <path>`; a renamed one has a score more, and its old path after it.
+    let status = on(&["status", "--porcelain=v2", "-z", "--ignore-submodules=none", "--"]);
+    let mut entries = status.split('\0');
+    while let Some(e) = entries.next() {
+        let n = match e.as_bytes().first() {
+            Some(b'1') => 9,
+            Some(b'2') => 10,
+            Some(b'u') => 11,
+            _ => continue,
+        };
+        if n == 10 {
+            entries.next();
+        }
+        let f: Vec<&str> = e.splitn(n, ' ').collect();
+        let Some(s) = list.iter_mut().find(|s| f.get(n - 1) == Some(&s.path.as_str()) && !s.missing) else { continue };
+        (s.other, s.changed) = (f[2].contains('C'), f[2].contains(['M', 'U']));
+        if s.other {
+            s.hash = git(&root.join(&s.path), &["rev-parse", "--short=7", "HEAD"]).unwrap_or_default().trim().into();
+        }
+    }
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    list
+}
 
 pub struct Git {
     pub root: PathBuf,
@@ -39,9 +122,10 @@ pub struct Git {
     pub branches: Vec<(bool, String)>,
     pub stashes: Vec<(String, String)>,
     pub commits: Vec<(String, String)>,
+    pub submodules: Vec<Submodule>,
     /// The panel with the focus, and the selected row of each.
     pub panel: usize,
-    pub sel: [usize; 4],
+    pub sel: [usize; 5],
     /// The selected item's diff (a file's without its header, which `header` keeps for hunk
     /// patches), its title and what it shows (`unstaged`, `staged`, `untracked`, `commit`, ...).
     pub diff: Vec<String>,
@@ -81,6 +165,9 @@ pub struct Message {
 fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(root).args(args).env("GIT_TERMINAL_PROMPT", "0").stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Git takes submodules from a local path only when told to: the tests have no other remote.
+    #[cfg(test)]
+    c.envs([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "protocol.file.allow"), ("GIT_CONFIG_VALUE_0", "always")]);
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = c.spawn().map_err(|e| format!("git: {e}"))?;
     if let (Some(i), Some(mut w)) = (input, child.stdin.take()) {
@@ -89,7 +176,9 @@ fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, Str
     let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("git failed").trim().to_string());
+        // Past progress like `Cloning into …`.
+        let why = err.lines().find(|l| l.starts_with("fatal: ") || l.starts_with("error: "));
+        return Err(why.or_else(|| err.lines().find(|l| !l.trim().is_empty())).unwrap_or("git failed").trim().to_string());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -210,14 +299,14 @@ fn cut_hunk(h: &[String], pick: std::ops::Range<usize>, reverse: bool) -> Vec<St
 impl Git {
     pub fn new(root: PathBuf) -> Self {
         let git_dir = git(&root, &["rev-parse", "--absolute-git-dir"]).map(|d| PathBuf::from(d.trim_end())).unwrap_or_else(|_| root.join(".git"));
-        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), panel: FILES, sel: [0; 4], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default() };
+        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), submodules: Vec::new(), panel: FILES, sel: [0; 5], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default() };
         g.git_dir = git_dir;
         g.refresh();
         g
     }
 
     pub fn len(&self, panel: usize) -> usize {
-        [self.files.len(), self.branches.len(), self.stashes.len(), self.commits.len()][panel]
+        [self.files.len(), self.branches.len(), self.stashes.len(), self.submodules.len(), self.commits.len()][panel]
     }
 
     /// Reads the status, branches, stashes and commits again, keeping the selected file (and,
@@ -234,8 +323,12 @@ impl Git {
         self.branches = pairs(git(&self.root, &["branch", "--format=%(HEAD)%00%(refname:short)"])).into_iter().map(|(h, n)| (h == "*", n)).collect();
         self.stashes = pairs(git(&self.root, &["stash", "list", "--format=%gd%x00%s"]));
         self.commits = pairs(git(&self.root, &["log", "-n", "50", "--format=%h%x00%s"]));
+        self.submodules = submodules(&self.root);
+        if self.panel == SUBMODULES && self.submodules.is_empty() {
+            self.panel = FILES;
+        }
         self.sel[FILES] = keep.and_then(|k| self.files.iter().position(|f| f.path == k)).unwrap_or(self.sel[FILES]);
-        for p in 0..4 {
+        for p in 0..self.sel.len() {
             self.sel[p] = self.sel[p].min(self.len(p).saturating_sub(1));
         }
         let (title, side, hunk, scroll) = (std::mem::take(&mut self.title), self.side, self.hunk, self.scroll);
@@ -271,6 +364,19 @@ impl Git {
             },
             STASHES => match self.stashes.get(i) {
                 Some((r, _)) => (r.clone(), "stash", git(&self.root, &["stash", "show", "-p", "--no-color", r])),
+                None => (String::new(), "", Ok(String::new())),
+            },
+            SUBMODULES => match self.submodules.get(i) {
+                Some(s) if s.missing => (s.path.clone(), s.state(), Ok(format!("{}\n\nm u downloads it.", s.url))),
+                Some(s) => {
+                    // Its commits since the recorded one and its changed files, else its log.
+                    let dir = self.root.join(&s.path);
+                    let moved = if s.other { git(&self.root, &["--literal-pathspecs", "diff", "--no-color", "--ignore-submodules=dirty", "--submodule=log", "--", &s.path]).unwrap_or_default() } else { String::new() };
+                    let files = if s.changed { git(&dir, &["status", "--short"]).unwrap_or_default() } else { String::new() };
+                    let parts: Vec<&str> = [moved.trim_end(), files.trim_end()].into_iter().filter(|p| !p.is_empty()).collect();
+                    let out = if parts.is_empty() { git(&dir, &["log", "--no-color", "-n", "100", "--format=%h %s"]) } else { Ok(parts.join("\n\n")) };
+                    (s.path.clone(), s.state(), out)
+                }
                 None => (String::new(), "", Ok(String::new())),
             },
             _ => match self.commits.get(i) {
@@ -352,6 +458,15 @@ impl Git {
             self.panel = panel;
             self.load_diff();
         }
+    }
+
+    fn step_panel(&mut self, by: usize) {
+        let n = self.sel.len();
+        let mut to = (self.panel + by) % n;
+        if to == SUBMODULES && self.submodules.is_empty() {
+            to = (to + by) % n;
+        }
+        self.focus(to);
     }
 
     /// The next (or previous) hunk, glided to the top of the diff.
@@ -504,7 +619,7 @@ impl Editor {
             STASHES => g.stashes.get(i).map(|s| s.0.clone()),
             _ => g.commits.get(i).map(|c| c.0.clone()),
         };
-        let Some(item) = item else { return self.message = ["", "no branch", "no stash", "no commit"][panel].into() };
+        let Some(item) = item else { return self.message = ["", "no branch", "no stash", "", "no commit"][panel].into() };
         let args: Vec<String> = if args.iter().any(|a| a.contains("{}")) { args.iter().map(|a| a.replace("{}", &item)).collect() } else { args.iter().map(|a| a.to_string()).chain([item]).collect() };
         self.git_run(&args.iter().map(String::as_str).collect::<Vec<_>>(), false);
     }
@@ -539,6 +654,17 @@ impl Editor {
     /// Push, pull or fetch: `git args…` on a thread (it can wait on the network), the result
     /// shown when it ends. `{remote}` in an arg is the first remote.
     fn git_net(&mut self, what: &'static str, args: &'static [&'static str]) {
+        self.git_job(what, move |root| {
+            let remote = git(root, &["remote"]).ok().and_then(|r| r.lines().next().map(str::to_string));
+            match (args.contains(&"{remote}"), remote) {
+                (true, None) => Err("no remote".into()),
+                (_, remote) => git(root, &args.iter().map(|a| if *a == "{remote}" { remote.as_deref().unwrap_or("") } else { a }).collect::<Vec<_>>()),
+            }
+        });
+    }
+
+    /// Runs `job` with the repository's root on a thread, one at a time; `git_poll` shows its result.
+    fn git_job(&mut self, what: &'static str, job: impl FnOnce(&Path) -> Result<String, String> + Send + 'static) {
         let wake = self.lsp.wake.clone();
         let Some(g) = self.git() else { return };
         if let Some((running, _)) = &g.job {
@@ -548,12 +674,7 @@ impl Editor {
         let (tx, rx) = mpsc::channel();
         g.job = Some((what, rx));
         std::thread::spawn(move || {
-            let remote = git(&root, &["remote"]).ok().and_then(|r| r.lines().next().map(str::to_string));
-            let r = match (args.contains(&"{remote}"), remote) {
-                (true, None) => Err("no remote".into()),
-                (_, remote) => git(&root, &args.iter().map(|a| if *a == "{remote}" { remote.as_deref().unwrap_or("") } else { a }).collect::<Vec<_>>()),
-            };
-            let _ = tx.send(r);
+            let _ = tx.send(job(&root));
             if let Some(w) = wake {
                 w();
             }
@@ -710,7 +831,7 @@ impl Editor {
 }
 
 /// The prefixes with a key menu, and its title.
-const MENUS: [(&str, &str); 7] = [("c", "Commit"), ("d", "Hunk"), ("b", "Branch"), ("z", "Stash"), ("P", "Push"), ("F", "Pull"), ("R", "Rebase")];
+const MENUS: [(&str, &str); 8] = [("m", "Submodule"), ("c", "Commit"), ("d", "Hunk"), ("b", "Branch"), ("z", "Stash"), ("P", "Push"), ("F", "Pull"), ("R", "Rebase")];
 
 pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
     let cmds: &[(&'static str, crate::editor::Command)] = &[
@@ -719,8 +840,8 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
         ("git.browse", Editor::git_browse),
         ("git.next", |e| e.git().into_iter().for_each(|g| g.select(1))),
         ("git.previous", |e| e.git().into_iter().for_each(|g| g.select(-1))),
-        ("git.panel_next", |e| e.git().into_iter().for_each(|g| g.focus((g.panel + 1) % 4))),
-        ("git.panel_previous", |e| e.git().into_iter().for_each(|g| g.focus((g.panel + 3) % 4))),
+        ("git.panel_next", |e| e.git().into_iter().for_each(|g| g.step_panel(1))),
+        ("git.panel_previous", |e| e.git().into_iter().for_each(|g| g.step_panel(g.sel.len() - 1))),
         ("git.stage", |e| e.git_run(&["add", "-A"], true)),
         ("git.unstage", |e| e.git_run(&["reset", "-q"], true)),
         ("git.stage_all", |e| e.git_run(&["add", "-A"], false)),
@@ -795,9 +916,25 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
                     e.open_path(&p.to_string_lossy());
                 }
                 BRANCHES => e.git_on(BRANCHES, &["switch", "-q"]),
+                SUBMODULES => {
+                    let Some(s) = g.submodules.get(g.sel[SUBMODULES]) else { return };
+                    if s.missing {
+                        return e.message = "not downloaded: m u gets it".into();
+                    }
+                    let dir = g.root.join(&s.path);
+                    if let Err(err) = e.open_repo(&dir) {
+                        e.message = err;
+                    }
+                }
                 _ => {}
             }
         }),
+        ("git.submodule_add", |e| e.palette = Some(Palette::new(crate::palette::Kind::Submodule("submodule URL"), Vec::new(), String::new()))),
+        ("git.submodule_update", |e| e.git_submodule("submodule update", &["update", "--init"])),
+        ("git.submodule_update_all", |e| e.git_net("submodule update", &["submodule", "update", "--init", "--recursive"])),
+        ("git.submodule_latest", |e| e.git_submodule("submodule update", &["update", "--init", "--remote"])),
+        ("git.submodule_sync", |e| e.git_submodule("submodule sync", &["sync", "--recursive"])),
+        ("git.submodule_remove", Editor::git_submodule_remove),
         ("git.scroll_down", |e| e.git().into_iter().for_each(|g| g.scroll_by(3.0 * g.line))),
         ("git.scroll_up", |e| e.git().into_iter().for_each(|g| g.scroll_by(-3.0 * g.line))),
         ("git.half_page_down", |e| e.git().into_iter().for_each(|g| g.scroll_by(g.page / 2.0))),
@@ -813,6 +950,75 @@ impl Editor {
             return;
         }
         self.git_run(&["switch", "-q", "-c", name.trim()], false);
+    }
+
+    /// Runs `git submodule args… path` for the selected submodule, on a thread.
+    fn git_submodule(&mut self, what: &'static str, args: &'static [&'static str]) {
+        let Some(g) = self.git() else { return };
+        let Some(path) = g.submodules.get(g.sel[SUBMODULES]).map(|s| s.path.clone()) else { return self.message = "no submodule".into() };
+        self.git_job(what, move |root| git(root, &["submodule"].iter().chain(args).copied().chain(["--", &path]).collect::<Vec<_>>()));
+    }
+
+    /// Enter in `git.submodule_add`'s prompts: the URL, then the folder, filled in from it.
+    pub(crate) fn git_submodule_add(&mut self, p: &Palette) {
+        let typed = p.input.trim().trim_end_matches('/').to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let url = p.list.0.clone();
+        if url.is_empty() {
+            let name = typed.trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
+            let mut next = Palette::new(crate::palette::Kind::Submodule("submodule folder"), Vec::new(), name);
+            next.list.0 = typed;
+            self.palette = Some(next);
+            return;
+        }
+        let Some(kept) = self.git().map(|g| g.git_dir.join("modules").join(&typed)) else { return };
+        self.git_job("submodule add", move |root| {
+            let mut args = vec!["submodule", "add"];
+            // A removed submodule's history stays in `.git/modules`; git takes it up again only when told to.
+            if kept.exists() {
+                let old = git(root, &["config", "-f", &kept.join("config").to_string_lossy(), "remote.origin.url"]).unwrap_or_default();
+                if old.trim_end().trim_end_matches('/') != url {
+                    return Err(format!("{} keeps the history of {}: pick another folder", kept.display(), old.trim_end()));
+                }
+                args.push("--force");
+            }
+            args.extend(["--", &url, &typed]);
+            git(root, &args).map(|_| format!("{typed} added: commit it"))
+        });
+    }
+
+    /// `git.submodule_remove`: deletes the selected submodule's folder and its entry, after asking;
+    /// not while it holds work that is not committed. Its history stays in `.git/modules`.
+    fn git_submodule_remove(&mut self) {
+        let Some(g) = self.git() else { return };
+        let Some(s) = g.submodules.get(g.sel[SUBMODULES]).cloned() else { return self.message = "no submodule".into() };
+        let root = g.root.clone();
+        let dir = root.join(&s.path);
+        // Asked now, not from the last refresh. Without a repository of its own, git there would answer for this one.
+        let busy = if dir.join(".git").exists() {
+            git(&dir, &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).map(|o| !o.is_empty())
+        } else {
+            Ok(std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()))
+        };
+        match busy {
+            Err(e) => return self.message = e,
+            Ok(true) => return self.message = format!("{} has changes that are not committed: commit or drop them first", s.path),
+            Ok(false) => {}
+        }
+        if !self.confirm("git.submodule_remove", format!("remove {} and its folder, ignored files too? m k again to do it", s.path)) {
+            return;
+        }
+        // `-f`: without it git refuses one that was added but not committed yet, or is on another commit.
+        let r = git(&root, &["--literal-pathspecs", "rm", "-q", "-f", "--", &s.path]);
+        if r.is_ok() {
+            let _ = git(&root, &["config", "--remove-section", &format!("submodule.{}", s.name)]); // there only once it was downloaded
+        }
+        if let Some(g) = self.git() {
+            g.refresh();
+        }
+        self.message = r.map_or_else(|e| e, |_| format!("{} removed: commit it", s.path));
     }
 }
 
@@ -1042,5 +1248,106 @@ mod tests {
         keys(&mut e, "b D");
         assert!(!run(&["branch"]).contains("side"));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// Runs keys, waits for the job they started, and gives the message.
+    fn wait(e: &mut Editor, ks: &str) -> String {
+        keys(e, ks);
+        while e.git().unwrap().job.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            e.git_poll();
+        }
+        e.message.clone()
+    }
+
+    #[test]
+    fn adds_updates_and_removes_submodules() {
+        let (lib, in_lib) = repo("sub-lib");
+        let commit = |msg: &str| {
+            std::fs::write(lib.join("l.txt"), msg).unwrap();
+            in_lib(&["add", "-A"]);
+            in_lib(&["commit", "-q", "-m", msg]);
+        };
+        commit("one");
+        let (t, run) = repo("sub");
+        run(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let mut e = editor(Git::new(t.clone()));
+        let state = |e: &mut Editor| e.git().unwrap().submodules.iter().map(|s| (s.path.clone(), s.state())).collect::<Vec<_>>();
+        let is = |s: &'static str| vec![("my lib".to_string(), s)];
+        let name = lib.file_name().unwrap().to_string_lossy().into_owned();
+        keys(&mut e, "h");
+        assert_eq!(e.git().unwrap().panel, COMMITS);
+        keys(&mut e, "h");
+        assert_eq!(e.git().unwrap().panel, STASHES, "no submodules: their panel is passed over");
+        assert_eq!(wait(&mut e, "m u"), "no submodule");
+
+        // Added, its folder filled in from the URL and changed.
+        let add = |e: &mut Editor, url: &Path, dir: &str| {
+            keys(e, "m a");
+            e.palette.as_mut().unwrap().input = url.to_string_lossy().into_owned();
+            e.key("enter", None);
+            assert_eq!(e.palette.as_ref().unwrap().input, url.file_name().unwrap().to_string_lossy());
+            e.palette.as_mut().unwrap().input = dir.into();
+            wait(e, "enter")
+        };
+        assert_eq!(add(&mut e, &lib, "my lib"), "my lib added: commit it");
+        assert_eq!(state(&mut e), is("up to date"));
+        assert!(add(&mut e, &lib.join("nope"), "x").contains("does not exist"), "{}", e.message);
+        run(&["commit", "-q", "-m", "lib"]);
+
+        // A newer commit on its remote: `m l` goes there, `m u` back to the recorded one.
+        commit("two");
+        e.git().unwrap().focus(SUBMODULES);
+        wait(&mut e, "m l");
+        assert_eq!(state(&mut e), is("other commit"), "{}", e.message);
+        assert!(e.git().unwrap().diff.iter().any(|l| l.contains("> two")), "{:?}", e.git().unwrap().diff);
+        wait(&mut e, "m u");
+        assert_eq!(state(&mut e), is("up to date"), "{}", e.message);
+
+        // Work in it: seen, and neither update nor remove throws it away.
+        std::fs::write(t.join("my lib/new.txt"), "x").unwrap();
+        keys(&mut e, "r");
+        assert_eq!(state(&mut e), is("changed"));
+        keys(&mut e, "m k");
+        keys(&mut e, "m k");
+        assert!(e.message.contains("not committed") && t.join("my lib/new.txt").exists(), "{}", e.message);
+        std::fs::remove_file(t.join("my lib/new.txt")).unwrap();
+
+        // Enter opens its own git buffer.
+        keys(&mut e, "r enter");
+        assert_eq!(e.git().unwrap().root, std::fs::canonicalize(t.join("my lib")).unwrap());
+        e.show_buffer(0);
+
+        // Removed after asking; its history stays, so the same one comes back and another does not.
+        keys(&mut e, "m k");
+        assert!(t.join("my lib/l.txt").exists(), "asks first");
+        keys(&mut e, "m k");
+        assert_eq!(e.message, "my lib removed: commit it");
+        assert_eq!((state(&mut e), t.join("my lib").exists(), e.git().unwrap().panel), (vec![], false, FILES));
+        assert!(!run(&["config", "-l", "--local"]).contains("submodule"));
+        assert!(add(&mut e, &t, "my lib").contains(&format!("keeps the history of {}", lib.parent().unwrap().join(&name).display())), "{}", e.message);
+        assert_eq!(add(&mut e, &lib, "my lib"), "my lib added: commit it");
+        // Added and not committed yet: still removable.
+        keys(&mut e, "m k");
+        keys(&mut e, "m k");
+        assert_eq!((e.message.as_str(), t.join("my lib").exists()), ("my lib removed: commit it", false));
+
+        // A fresh clone has none of it until `m U`.
+        run(&["reset", "-q", "--hard"]);
+        let copy = t.with_extension("copy");
+        let _ = std::fs::remove_dir_all(&copy);
+        run(&["clone", "-q", &t.to_string_lossy(), &copy.to_string_lossy()]);
+        let mut e = editor(Git::new(copy.clone()));
+        e.git().unwrap().focus(SUBMODULES);
+        assert_eq!((state(&mut e), e.git().unwrap().diff.last().map(String::as_str)), (is("not downloaded"), Some("m u downloads it.")));
+        std::fs::write(copy.join("my lib/mine.txt"), "x").unwrap();
+        keys(&mut e, "m k");
+        assert!(e.message.contains("not committed"), "files in a folder never downloaded: {}", e.message);
+        std::fs::remove_file(copy.join("my lib/mine.txt")).unwrap();
+        wait(&mut e, "m U");
+        assert_eq!(state(&mut e), is("up to date"), "{}", e.message);
+        for d in [&lib, &t, &copy] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 }

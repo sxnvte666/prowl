@@ -2388,7 +2388,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     // Files, at most half of what is left, scrolled to keep the selected one in view.
     let left = inner.bottom() - r.bottom() - 3.0 * pad;
     let fit = (((left / 2.0 - head - pad / 2.0) / rh).floor() as usize).max(1);
-    use prowl_core::git::{BRANCHES, COMMITS, FILES, STASHES};
+    use prowl_core::git::{BRANCHES, COMMITS, FILES, STASHES, SUBMODULES};
     // A panel's row `i` (of the rows from `first`): its rect, filled when selected, clickable.
     let row = |pc: &egui::Painter, r: &Rect, links: &mut Vec<(Rect, usize, usize)>, panel: usize, i: usize, first: usize| {
         let cy = row_y(r, i - first);
@@ -2443,6 +2443,20 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     if g.stashes.is_empty() {
         pc.text(Pos2::new(r.left() + pad, row_y(&r, 0)), Align2::LEFT_CENTER, "no stashes", small.clone(), color(theme.git_muted));
     }
+    let mut r = r;
+    if !g.submodules.is_empty() {
+        let n = g.submodules.len().min(4);
+        r = panel(r.bottom() + pad, height(n), "Submodules", g.panel == SUBMODULES);
+        let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
+        let first = (g.sel[SUBMODULES] + 1).saturating_sub(4);
+        for (i, s) in g.submodules.iter().enumerate().skip(first).take(n) {
+            let cy = row(&pc, &r, &mut st.links, SUBMODULES, i, first);
+            let h = pc.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, &s.hash, mono.clone(), color(theme.git_hash));
+            let c = if s.other || s.changed { theme.git_unstaged } else { theme.git_muted };
+            let state = pc.text(Pos2::new(r.right() - pad, cy), Align2::RIGHT_CENTER, s.state(), small.clone(), color(c));
+            cut_at(&pc, h.right() + pad, state.left() - pad, cy, &s.path, &font, theme.git_text);
+        }
+    }
     let top = r.bottom() + pad;
     let r = panel(top, inner.bottom() - top, "Commits", g.panel == COMMITS);
     let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
@@ -2474,7 +2488,7 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
     let foot_h = (fs * 2.4).round();
     let foot = dr.bottom() - foot_h;
     p.rect_filled(Rect::from_min_size(Pos2::new(dr.left(), foot), Vec2::new(dr.width(), theme.border_width)), 0.0, color(theme.git_border));
-    let keys = [("s", "stage"), ("d", "hunk…"), ("c", "commit…"), ("b", "branch…"), ("z", "stash…"), ("R", "rebase…"), ("P", "push…"), ("F", "pull…"), ("o", "on remote")];
+    let keys = [("s", "stage"), ("d", "hunk…"), ("c", "commit…"), ("b", "branch…"), ("z", "stash…"), ("R", "rebase…"), ("P", "push…"), ("F", "pull…"), ("o", "on remote"), ("m", "submodule…")];
     key_hints(&p, dr.left() + 1.5 * pad, dr.right() - 1.5 * pad, foot + foot_h / 2.0, &keys, 1.5 * pad, theme, [theme.git_key_bg, theme.git_muted]);
     let view = Rect::from_min_max(Pos2::new(dr.left(), sep + pad / 2.0), Pos2::new(dr.right(), foot - pad / 2.0));
     let lh = (fs * 1.6).round();
