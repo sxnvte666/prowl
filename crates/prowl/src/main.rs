@@ -1249,15 +1249,16 @@ impl ApplicationHandler<Wake> for App {
                 let (w, h) = (st.config.width as f32, st.config.height as f32);
                 let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
                 self.panes.clear();
-                let resizing = st.editor.layout.step(dt, self.theme.popup_anim_ms);
-                st.editor.layout.rects(area, (self.theme.border_width * scale).round(), &mut self.panes);
+                let resizing = st.editor.step_panes(dt, self.theme.popup_anim_ms, area, (self.theme.border_width * scale).round(), &mut self.panes);
                 // The tab bar takes the top of each pane.
                 let th = (self.theme.tabbar_height * scale).round();
                 self.tab_panes.clear();
                 self.tab_names.clear();
                 self.tab_bufs.clear();
                 self.dividers.clear();
-                st.editor.layout.dividers(area, (self.theme.border_width * scale).round(), &mut self.dividers);
+                if st.editor.maximized.is_none() {
+                    st.editor.layout.dividers(area, (self.theme.border_width * scale).round(), &mut self.dividers);
+                }
                 if th > 0.0 {
                     for (vi, r) in &mut self.panes {
                         let v = &st.editor.views[*vi];

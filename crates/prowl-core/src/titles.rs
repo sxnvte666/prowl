@@ -442,6 +442,7 @@ const TITLES: &[(&str, &str)] = &[
     ("window.focus_prev", "Focus Previous Window"),
     ("window.focus_right", "Focus Window Right"),
     ("window.focus_up", "Focus Window Above"),
+    ("window.maximize", "Maximize Window (or Restore)"),
     ("window.resize_done", "Leave Resize Mode"),
     ("window.resize_down", "Resize: Move Divider Down"),
     ("window.resize_left", "Resize: Move Divider Left"),

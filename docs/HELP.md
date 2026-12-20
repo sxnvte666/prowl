@@ -206,6 +206,7 @@ Folding works without one:
 | `Ctrl+W v` / `Ctrl+W s` | split to the right / down |
 | `Ctrl+W h` `Ctrl+W j` `Ctrl+W k` `Ctrl+W l` | go to the pane left, below, above, right |
 | `Ctrl+W w` | go to the next pane |
+| `Ctrl+W m` | this pane alone, and back |
 | `Ctrl+W q` | close the pane |
 | `SPC Right` | resize, then the arrows; `Esc` when done |
 

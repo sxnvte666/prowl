@@ -78,6 +78,10 @@ pub struct Editor {
     pub font_zoom: i32,
     /// Resize mode (`SPC <arrow>`): arrows and h j k l move the focused window's dividers until Esc.
     pub resize_mode: bool,
+    /// `window.maximize`: the view that fills the window and how many there were then, until `max`
+    /// is back at 0.
+    pub maximized: Option<(usize, usize)>,
+    pub max: Smooth,
     /// The cursor line's blame at its end (`git.blame`, `SPC l b`).
     pub blame: bool,
     /// Up/Down on the `:` line: what was typed before the first Up, and the history entry shown.
@@ -174,7 +178,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 39] = [
+        let cmds: [(&'static str, Command); 40] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -200,6 +204,7 @@ impl Registry {
             ("window.split_right", |e| e.split(true)),
             ("window.split_down", |e| e.split(false)),
             ("window.close", Editor::close_window),
+            ("window.maximize", Editor::maximize),
             ("view.center", Editor::center),
             ("window.focus_next", |e| e.cycle_focus(1)),
             ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
@@ -269,6 +274,8 @@ impl Editor {
             reload_theme: false,
             font_zoom: 0,
             resize_mode: false,
+            maximized: None,
+            max: Smooth::default(),
             blame: false,
             ex_nav: None,
             theme_request: None,
@@ -909,6 +916,40 @@ impl Editor {
         self.focus = self.focus.min(self.views.len() - 1);
     }
 
+    /// `window.maximize`: the focused window alone, and back.
+    fn maximize(&mut self) {
+        if self.max.target == 1.0 {
+            self.max.target = 0.0;
+        } else if self.views.len() == 1 {
+            self.message = "only one window".into();
+        } else {
+            if self.maximized.is_some_and(|m| m.0 != self.focus) {
+                self.max.value = 0.0; // another one is still shrinking back
+            }
+            self.maximized = Some((self.focus, self.views.len()));
+            self.max.target = 1.0;
+        }
+    }
+
+    /// Where each view is in `area`, gliding; true while any moves. A maximized window goes back
+    /// when another gets the focus, is opened or closed, or they are resized.
+    pub fn step_panes(&mut self, dt: f32, duration_ms: f32, area: crate::layout::Rect, gap: f32, out: &mut Vec<(usize, crate::layout::Rect)>) -> bool {
+        let mut moving = self.layout.step(dt, duration_ms);
+        self.layout.rects(area, gap, out);
+        if let Some((v, n)) = self.maximized {
+            if self.focus != v || self.views.len() != n || self.resize_mode {
+                self.max.target = 0.0;
+            }
+            moving |= self.max.step(dt, duration_ms);
+            if self.max.value == 0.0 && self.max.target == 0.0 || self.views.len() < n {
+                (self.maximized, self.max) = (None, Smooth::default()); // a closed one renumbered them
+            } else {
+                crate::layout::maximize(out, v, area, self.max.value);
+            }
+        }
+        moving
+    }
+
     fn cycle_focus(&mut self, step: usize) {
         let mut order = Vec::new();
         self.layout.order(&mut order);
@@ -1088,6 +1129,33 @@ mod tests {
         assert_eq!(e.mode_name(), "NORMAL");
         run(&mut e, &r, "window.resize_up");
         assert!(!e.resize_mode, "no stacked split: stays out of resize mode");
+    }
+
+    #[test]
+    fn maximize_goes_back_by_key_and_when_the_windows_change() {
+        let (mut e, r) = ed("x");
+        let area = crate::layout::Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+        let shown = |e: &mut Editor| {
+            let mut out = Vec::new();
+            while { out.clear(); e.step_panes(1.0 / 60.0, 100.0, area, 0.0, &mut out) } {}
+            out
+        };
+        run(&mut e, &r, "window.maximize");
+        assert_eq!((shown(&mut e).len(), e.message.as_str()), (1, "only one window"));
+        run(&mut e, &r, "window.split_right");
+        let max = |e: &mut Editor| {
+            ["C-w", "m"].iter().for_each(|k| e.key(k, None));
+            assert_eq!(shown(e), [(e.focus, area)]);
+        };
+        max(&mut e);
+        ["C-w", "m"].iter().for_each(|k| e.key(k, None));
+        assert_eq!(shown(&mut e).len(), 2, "again: back");
+        for (cmd, n) in [("window.focus_left", 2), ("window.resize_right", 2), ("window.split_down", 3), ("window.close", 2)] {
+            e.key("escape", None);
+            max(&mut e);
+            run(&mut e, &r, cmd);
+            assert_eq!((shown(&mut e).len(), e.maximized), (n, None), "{cmd}");
+        }
     }
 
     #[test]

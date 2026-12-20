@@ -509,7 +509,7 @@ impl TextRenderer {
         // Textures of pictures whose buffers closed go.
         self.pictures.retain(|id, _| editor.buffers.iter().any(|b| b.picture.as_ref().is_some_and(|p| p.id == *id)));
         for &(vi, r) in panes {
-            let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, (r.w.min(size[0] - r.x)).max(0.0) as u32, (r.h.min(size[1] - r.y)).max(0.0) as u32];
+            let clip = [r.x.max(0.0) as u32, r.y.max(0.0) as u32, ((r.x + r.w).min(size[0]) - r.x.max(0.0)).max(0.0) as u32, ((r.y + r.h).min(size[1]) - r.y.max(0.0)).max(0.0) as u32];
             let bi = editor.views[vi].buf;
             if let Some(p) = editor.buffers[bi].picture.as_deref_mut() {
                 animating |= self.draw_picture(device, queue, p, r, clip, theme, dt);
@@ -904,7 +904,8 @@ impl TextRenderer {
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let bg = linear(theme.split_border); // shows in the gaps between panes
+            // Shows in the gaps between panes: their border, or the holes that open while one is maximized.
+            let bg = linear(if editor.maximized.is_some() { theme.bg } else { theme.split_border });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("text view"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -14,6 +14,26 @@ impl Rect {
     }
 }
 
+/// Grows view `v` of `panes` over `area`, `t` of the way; the others slide out of it at their own
+/// size, so nothing in them wraps anew or sees its terminal shrink. Those wholly out are dropped.
+pub fn maximize(panes: &mut Vec<(usize, Rect)>, v: usize, area: Rect, t: f32) {
+    let Some(&(_, w)) = panes.iter().find(|p| p.0 == v) else { return };
+    let (right, bottom) = (area.x + area.w - w.x - w.w, area.y + area.h - w.y - w.h);
+    let side = |at: f32, size: f32, from: f32, len: f32, before: f32, after: f32| {
+        if at >= from + len { (after * t).round() } else if at + size <= from { -(before * t).round() } else { 0.0 }
+    };
+    for (i, r) in panes.iter_mut() {
+        if *i == v {
+            let (l, u) = (((w.x - area.x) * t).round(), ((w.y - area.y) * t).round());
+            *r = Rect { x: w.x - l, y: w.y - u, w: w.w + l + (right * t).round(), h: w.h + u + (bottom * t).round() };
+        } else {
+            r.x += side(r.x, r.w, w.x, w.w, w.x - area.x, right);
+            r.y += side(r.y, r.h, w.y, w.h, w.y - area.y, bottom);
+        }
+    }
+    panes.retain(|(_, r)| r.x < area.x + area.w && r.x + r.w > area.x && r.y < area.y + area.h && r.y + r.h > area.y);
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Layout {
     View(usize),
@@ -186,6 +206,28 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maximized_pane_pushes_the_others_out_at_their_size() {
+        let area = Rect { x: 0.0, y: 0.0, w: 101.0, h: 51.0 };
+        let mut l = Layout::View(0);
+        l.split(0, 1, true);
+        l.split(1, 2, false);
+        let at = |v: usize, t: f32| {
+            let mut r = Vec::new();
+            l.rects(area, 1.0, &mut r);
+            maximize(&mut r, v, area, t);
+            r
+        };
+        for v in 0..3 {
+            assert_eq!(at(v, 1.0), [(v, area)], "alone, over everything");
+        }
+        let half = at(2, 0.5);
+        assert_eq!(half[0].1, Rect { x: -26.0, y: 0.0, w: 50.0, h: 51.0 });
+        assert_eq!(half[1].1, Rect { x: 51.0, y: -13.0, w: 50.0, h: 25.0 });
+        assert_eq!(half[2].1, Rect { x: 25.0, y: 13.0, w: 76.0, h: 38.0 });
+        assert_eq!(at(2, 0.0).len(), 3);
+    }
 
     #[test]
     fn split_rects_and_remove() {

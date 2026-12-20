@@ -154,6 +154,7 @@ impl Default for Keymaps {
             ("C-w s", "window.split_down"),
             ("C-w q", "window.close"),
             ("C-w c", "window.close"),
+            ("C-w m", "window.maximize"),
             ("C-w w", "window.focus_next"),
             ("C-w C-w", "window.focus_next"),
             ("C-w W", "window.focus_prev"),
