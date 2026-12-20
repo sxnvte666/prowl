@@ -39,6 +39,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - Grep and the file finder run `rg`; the file manager's trash runs `gio trash` (needs a trash on that mount; it never deletes for good); links in the Markdown preview open with `xdg-open`
 - Git test repository for manual-tests/checklists/git.md: `manual-tests/fixtures/git-repo.sh [part2|part3]` (rebuilds ~/dev/prowl-git-test, no remote)
 - Code buffers run `git` too (gutter marks, blame, hunks, states) when a buffer is shown or saved; "Git: Open on Remote" opens with `xdg-open`
+- Version bump: `scripts/bump.sh [patch|minor|major|X.Y.Z]` (minor when left out) raises every crate and Cargo.lock and commits "Version X.Y.Z"; needs a clean tree, never pushes
 - Latency bench (needs `cargo build --release`, window must stay visible, about 30 s): `target/release/prowl --bench [files...]`; `legacy/bench.sh [files...]` is the older one, with keys sent through Hyprland
 
 Keep this section up to date.
