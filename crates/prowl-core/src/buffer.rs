@@ -261,7 +261,7 @@ impl Buffer {
             ("\u{e779}", "build")
         } else if self.dashboard.is_some() {
             ("\u{f015}", "start")
-        } else if self.md.as_ref().is_some_and(|p| p.doc.is_some()) {
+        } else if self.md.as_ref().is_some_and(|p| p.doc.is_some() || p.help) {
             ("\u{f02d}", "markdown")
         } else if self.md.is_some() {
             ("\u{f48a}", "markdown")

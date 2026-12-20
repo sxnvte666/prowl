@@ -19,6 +19,7 @@ use crate::{
     palette::{Kind, Palette},
 };
 
+const HELP: &str = include_str!("../../../docs/HELP.md");
 const LIST: &str = "https://devdocs.io/docs.json";
 const PAGES: &str = "https://documents.devdocs.io";
 
@@ -289,17 +290,35 @@ impl Editor {
         };
         let pv = Some(Box::new(Preview::page(title, &html, page, anchor, scroll.unwrap_or(0.0), &mut self.languages)));
         let Some(bi) = open else {
-            let mut b = Buffer::new("", None);
-            b.md = pv;
-            self.buffers.push(b);
-            let bi = self.buffers.len() - 1;
-            self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
-            self.show_buffer(bi);
-            self.views[self.focus].tabs = vec![bi];
-            return;
+            return self.side_page(pv);
         };
         self.buffers[bi].md = pv;
         self.go_to_buffer(bi);
+    }
+
+    /// Opens a page in a new pane on the right.
+    fn side_page(&mut self, pv: Option<Box<Preview>>) {
+        let mut b = Buffer::new("", None);
+        b.md = pv;
+        self.buffers.push(b);
+        let bi = self.buffers.len() - 1;
+        self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
+        self.show_buffer(bi);
+        self.views[self.focus].tabs = vec![bi];
+    }
+
+    /// `help.open`: docs/HELP.md, beside the code; the page already open when there is one.
+    fn help_open(&mut self) {
+        match self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.help)) {
+            Some(bi) => {
+                self.buffers[bi].md.as_mut().expect("checked").closing = false;
+                self.go_to_buffer(bi);
+            }
+            None => {
+                let pv = Preview::help(HELP, &mut self.languages);
+                self.side_page(Some(Box::new(pv)));
+            }
+        }
     }
 
     /// Follows a link of the docs page in buffer `buf`.
@@ -328,6 +347,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
         ("docs.download", Editor::docs_download),
         ("docs.remove", Editor::docs_remove),
         ("docs.back", Editor::docs_back),
+        ("help.open", Editor::help_open),
     ];
     m.extend(cmds.iter().copied());
 }
@@ -342,6 +362,91 @@ mod tests {
             None
         }
         fn set(&mut self, _: String) {}
+    }
+
+    #[test]
+    fn help_opens_once_in_a_pane_and_q_closes_it() {
+        let mut e = Editor::new(vec![Buffer::new("x\n", None)], Box::new(NoClip));
+        let keys = |e: &mut Editor, ks: &[&str]| ks.iter().for_each(|k| e.key(k, None));
+        keys(&mut e, &["space", "f", "h"]);
+        assert_eq!((e.buf().name().as_str(), e.views.len()), ("Help", 2));
+        let bi = e.view().buf;
+        // Every entry of its contents leads to a heading.
+        for i in 0..e.buf().md.as_ref().unwrap().links.len() {
+            e.open_link(bi, i);
+            assert!(e.message.is_empty() && e.buffers[bi].md.as_mut().unwrap().goto.take().is_some(), "{}", e.message);
+        }
+        keys(&mut e, &["C-w", "w", "space", "f", "h"]);
+        assert_eq!((e.buf().name().as_str(), e.views.len()), ("Help", 2), "goes to the one open");
+        keys(&mut e, &["q"]);
+        assert_eq!((e.views.len(), e.buffers.len()), (1, 1));
+    }
+
+    /// Walks every key the help shows through the default keymap, so a key that moves fails here.
+    #[test]
+    fn help_shows_keys_that_exist() {
+        use crate::keymap::{Keymaps, Lookup};
+        let maps = Keymaps::default();
+        let normal: &[&str] = &["text.normal", "text.motion", "text"];
+        let visual: &[&str] = &["text.visual", "text.motion", "text"];
+        let key = |t: &str| {
+            let (mut mods, mut k) = (String::new(), t);
+            while let Some((m, rest)) = k.split_once('+').filter(|m| !m.1.is_empty()) {
+                mods += &format!("{}-", &m[..1]);
+                k = rest;
+            }
+            match k {
+                "SPC" => "space".into(),
+                "Esc" => "escape".into(),
+                _ if mods == "C-S-" => format!("C-{k}"),
+                _ if k.len() == 1 && !mods.is_empty() => mods + &k.to_lowercase(),
+                _ => mods + &k.to_lowercase(),
+            }
+        };
+        let (mut start, mut seen) = (None, 0);
+        for line in HELP.lines() {
+            let Some(cell) = line.strip_prefix("| ").and_then(|l| l.split(" | ").next()) else { continue };
+            match cell {
+                "Keys" => start = Some(normal),
+                "While typing" => start = Some(&["completion", "text.insert", "text"][..]),
+                "With a selection" => start = Some(visual),
+                _ if !cell.contains('`') => start = None,
+                _ => {}
+            }
+            let Some(start) = start else { continue };
+            for span in cell.split('`').skip(1).step_by(2) {
+                let named = |t: &str| t.len() > 1 && (t.contains('+') || ["SPC", "Esc", "Tab"].contains(&t) || t.starts_with('F'));
+                let parts: Vec<String> = if span.contains(' ') || named(span) { span.split(' ').map(|t| if t.len() == 1 { t.into() } else { key(t) }).collect() } else { span.chars().map(String::from).collect() };
+                let (mut chain, mut seq, mut skip) = (start, String::new(), 0);
+                for (i, k) in parts.iter().enumerate() {
+                    if skip > 0 || (seq.is_empty() && k.starts_with(|c: char| ('1'..='9').contains(&c))) {
+                        skip = usize::saturating_sub(skip, 1);
+                        continue;
+                    }
+                    if seq.is_empty() && k == "\"" {
+                        skip = 1; // the register's name
+                        continue;
+                    }
+                    seq = format!("{seq} {k}").trim().to_string();
+                    match maps.lookup(chain, &seq) {
+                        Lookup::Prefix => assert!(i + 1 < parts.len(), "`{span}` is not a whole key"),
+                        Lookup::None => panic!("`{span}`: nothing on {seq:?}"),
+                        Lookup::Command(c) => {
+                            chain = match c {
+                                _ if chain[0] == "text.operator" => start,
+                                "op.delete" | "op.change" | "op.yank" => &["text.operator", "text.motion"],
+                                "mode.visual" | "mode.visual_line" => visual,
+                                _ => chain,
+                            };
+                            skip = ["motion.find_next", "motion.till_next", "edit.replace_char", "macro.record", "macro.play"].contains(&c) as usize;
+                            seq.clear();
+                        }
+                    }
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 100, "read only {seen}");
     }
 
     #[test]

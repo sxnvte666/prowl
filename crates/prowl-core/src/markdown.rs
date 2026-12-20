@@ -157,11 +157,13 @@ pub struct Preview {
     pub closing: bool,
     /// A docs page (docs.rs), not a file's rendering.
     pub doc: Option<crate::docs::Page>,
+    /// Prowl's own help (`help.open`).
+    pub help: bool,
 }
 
 impl Preview {
     fn new(source: Option<usize>, title: String) -> Self {
-        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None }
+        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false }
     }
 
     /// A docs page from its HTML, at `anchor` or scrolled to `scroll`.
@@ -176,6 +178,13 @@ impl Preview {
         }
         let goto = p.ids.get(anchor).map(|b| (*b).min(p.blocks.len().saturating_sub(1)));
         Self { blocks: p.blocks, links: p.links, details: p.details, goto, doc: Some(doc), scroll: Smooth { value: scroll, target: scroll }, ..Self::new(None, title) }
+    }
+
+    /// Prowl's help, from its Markdown.
+    pub(crate) fn help(text: &str, languages: &mut crate::syntax::Languages) -> Self {
+        let mut p = Self { help: true, ..Self::new(None, "Help".into()) };
+        p.parse(text, Path::new(""), languages, &None);
+        p
     }
 
     /// The block holding source line `line`: the last one starting at or before it.

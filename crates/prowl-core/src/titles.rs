@@ -254,6 +254,7 @@ const TITLES: &[(&str, &str)] = &[
     ("git.unstage_hunk", "Git: Unstage Hunk"),
     ("help.about", "About Prowl"),
     ("help.keymap", "Show Keymap"),
+    ("help.open", "Help"),
     ("history.clear", "Clear History (commands, files, projects)"),
     ("image.actual_size", "Image: Actual Size"),
     ("image.fit", "Image: Fit to Pane"),

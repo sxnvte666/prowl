@@ -1260,7 +1260,7 @@ impl Editor {
             return if t.input { "TERMINAL" } else { "NORMAL" };
         }
         if let Some(p) = &self.buf().md {
-            return if p.doc.is_some() { "DOCS" } else { "PREVIEW" };
+            return if p.help { "HELP" } else if p.doc.is_some() { "DOCS" } else { "PREVIEW" };
         }
         if self.buf().build.is_some() {
             return "BUILD";
