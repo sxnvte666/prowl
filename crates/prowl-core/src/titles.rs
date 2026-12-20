@@ -168,6 +168,8 @@ const TITLES: &[(&str, &str)] = &[
     ("files.delete", "File Manager: Delete for Good"),
     ("files.down", "File Manager: Next Entry"),
     ("files.enter", "File Manager: Open"),
+    ("files.git_move", "File Manager: Git Move or Rename (git mv)"),
+    ("files.git_remove", "File Manager: Git Remove (git rm)"),
     ("files.mark", "File Manager: Mark"),
     ("files.new", "File Manager: New File or Folder"),
     ("files.open_cwd", "Open File Manager in Working Directory"),

@@ -401,6 +401,8 @@ impl Editor {
             self.buffers[i].path = Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
             self.buffers[i].lsp = None;
             self.attach_lsp(i);
+            self.buffers[i].vcs = None; // it knows the file by its old path
+            self.git_file_refresh(i);
         }
     }
 
@@ -413,20 +415,84 @@ impl Editor {
         }
     }
 
+    /// The entry to select once `paths` are gone: the next one that stays, else the one before.
+    fn files_after(&self, paths: &[PathBuf]) -> Option<String> {
+        let fm = self.files.as_ref()?;
+        fm.entries[fm.selected..].iter().chain(fm.entries[..fm.selected].iter().rev()).find(|e| !paths.contains(&fm.dir.join(&e.name))).map(|e| e.name.clone())
+    }
+
+    /// `R`: asks where `git mv` moves the marked entries (else the selected one): a name, or a path from here.
+    fn files_git_move_prompt(&mut self) {
+        let name = match &self.targets()[..] {
+            [] => return,
+            [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            _ => String::new(), // several: only a folder takes them
+        };
+        self.palette = Some(crate::palette::Palette::new(crate::palette::Kind::FileGitMove, Vec::new(), name));
+    }
+
+    pub(crate) fn files_git_move(&mut self, to: &str) {
+        let paths = self.targets();
+        let (Some(what), Some(dir)) = (said(&paths), self.files.as_ref().map(|fm| fm.dir.clone())) else { return };
+        if to.trim().is_empty() {
+            return;
+        }
+        let to = dir.join(crate::palette::expand(to.trim()));
+        if paths == [to.clone()] {
+            return;
+        }
+        let into = to.is_dir();
+        if let Err(e) = git_files(&dir, &["mv"], &[&paths[..], std::slice::from_ref(&to)].concat()) {
+            return self.message = e;
+        }
+        // Open files get a path without `..`, so they are known by it again.
+        let to = if to.components().any(|c| c == std::path::Component::ParentDir) { std::fs::canonicalize(&to).unwrap_or(to) } else { to };
+        for p in &paths {
+            let new = if into { to.join(p.file_name().unwrap_or_default()) } else { to.clone() };
+            self.moved(p, &new);
+        }
+        let stays = to.parent() == Some(&dir) && !into;
+        let select = if stays { to.file_name().map(|n| n.to_string_lossy().into_owned()) } else { self.files_after(&paths) };
+        if let Some(fm) = &mut self.files {
+            fm.marked.clear();
+        }
+        self.files_reload(select.as_deref(), format!("git mv: {what} to {}", crate::palette::display(&to)));
+    }
+
+    /// `X`: `git rm` of the marked entries (else the selected one), after asking once (`X` again). Git
+    /// refuses what it could not give back: untracked files and changes not committed.
+    fn files_git_remove(&mut self) {
+        let paths = self.targets();
+        let (Some(what), Some(dir)) = (said(&paths), self.files.as_ref().map(|fm| fm.dir.clone())) else { return };
+        if !self.confirm("files.git_remove", format!("git rm {what}? X again to confirm")) {
+            return;
+        }
+        if let Err(e) = git_files(&dir, &["rm", "-r", "-q"], &paths) {
+            // `the following file has local modifications:`, with the advice to force it after.
+            let changed = e.contains("the following file");
+            return self.message = if changed { format!("git rm: {what}: changes not committed yet, left alone") } else { e };
+        }
+        let next = self.files_after(&paths);
+        if let Some(fm) = &mut self.files {
+            fm.marked.clear();
+            // Git deletes folders left empty, the one shown too.
+            if let Some(up) = dir.ancestors().find(|d| d.is_dir()).filter(|d| *d != dir) {
+                let _ = fm.go(up.to_path_buf(), None); // an error shows in the reload below
+            }
+        }
+        self.files_reload(next.as_deref(), format!("git rm: {what}, commit it"));
+    }
+
     /// `d`: moves the marked entries (else the selected one) to the trash (`gio trash`), after
     /// asking once (`d` again). Never deletes for good: what gio cannot trash stays.
     fn files_trash(&mut self) {
         let paths = self.targets();
-        let Some(first) = paths.first() else { return };
-        let what = match paths.len() {
-            1 => first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            n => format!("{n} entries"),
-        };
+        let Some(what) = said(&paths) else { return };
         if !self.confirm("files.trash", format!("trash {what}? d again to confirm")) {
             return;
         }
         let out = std::process::Command::new("gio").arg("trash").arg("--").args(&paths).output();
-        let next = self.files.as_ref().and_then(|fm| fm.entries[fm.selected..].iter().chain(fm.entries[..fm.selected].iter().rev()).find(|e| !paths.contains(&fm.dir.join(&e.name)))).map(|e| e.name.clone());
+        let next = self.files_after(&paths);
         if let Some(fm) = &mut self.files {
             fm.marked.retain(|p| p.exists() && !paths.contains(p));
         }
@@ -442,15 +508,11 @@ impl Editor {
     /// they hold, after asking once (`D` again). No trash: it cannot be undone.
     fn files_delete(&mut self) {
         let paths = self.targets();
-        let Some(first) = paths.first() else { return };
-        let what = match paths.len() {
-            1 => first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            n => format!("{n} entries"),
-        };
+        let Some(what) = said(&paths) else { return };
         if !self.confirm("files.delete", format!("delete {what} for good (no trash)? D again to confirm")) {
             return;
         }
-        let next = self.files.as_ref().and_then(|fm| fm.entries[fm.selected..].iter().chain(fm.entries[..fm.selected].iter().rev()).find(|e| !paths.contains(&fm.dir.join(&e.name)))).map(|e| e.name.clone());
+        let next = self.files_after(&paths);
         let failed: Vec<String> = paths.iter().filter_map(|p| remove_all(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
         if let Some(fm) = &mut self.files {
             fm.marked.retain(|p| p.exists());
@@ -554,6 +616,8 @@ impl Editor {
             ("Search", "files.search"),
             ("Trash", "files.trash"),
             ("Delete for good", "files.delete"),
+            ("Git mv…", "files.git_move"),
+            ("Git rm", "files.git_remove"),
             ("Show hidden", "files.toggle_hidden"),
         ];
         let items = items.into_iter().map(|(l, c)| (l, c, self.keymaps.hint_for(&["files"], c).unwrap_or_default())).collect();
@@ -596,6 +660,21 @@ impl Editor {
             _ => {}
         }
     }
+}
+
+/// What an operation on `paths` is about, for its messages: the name, or how many. None: nothing.
+fn said(paths: &[PathBuf]) -> Option<String> {
+    Some(match paths {
+        [] => return None,
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        many => format!("{} entries", many.len()),
+    })
+}
+
+/// `git args… -- paths` in `dir`, each path taken as it is (`*` too).
+fn git_files(dir: &Path, args: &[&str], paths: &[PathBuf]) -> Result<String, String> {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+    crate::git::git(dir, &["--literal-pathspecs"].iter().chain(args).chain(&["--"]).copied().chain(paths.iter().map(|p| &**p)).collect::<Vec<_>>())
 }
 
 /// Copies or moves `from` into `dir`, renaming to `_1`, `_2`, ... when the name is taken.
@@ -646,7 +725,9 @@ fn remove_all(path: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
-    let cmds: [(&'static str, crate::editor::Command); 28] = [
+    let cmds: [(&'static str, crate::editor::Command); 30] = [
+        ("files.git_move", Editor::files_git_move_prompt),
+        ("files.git_remove", Editor::files_git_remove),
         ("files.delete", Editor::files_delete),
         ("files.search", Editor::files_search),
         ("files.search_done", |e| e.files.iter_mut().for_each(|fm| fm.typing = false)),
@@ -730,6 +811,87 @@ mod tests {
         keys(&mut e, &["D", "D"]);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "one copy deleted for good");
         assert_eq!(fm_icon_check(), ("\u{e61d}", "cpp"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn git_mv_and_rm_by_keys() {
+        let root = std::env::temp_dir().join(format!("prowl-fmgit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for f in ["a*.txt", "ab.txt", "c.txt", "sub/d.txt"] {
+            std::fs::write(root.join(f), f).unwrap();
+        }
+        let git = |a: &[&str]| crate::git::git(&root, a).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one"]);
+        std::fs::write(root.join("new.txt"), "").unwrap();
+        let mut e = Editor::new(vec![crate::buffer::Buffer::open(&root.join("c.txt")).unwrap()], Box::new(NoClip));
+        let keys = |e: &mut Editor, ks: &[&str]| ks.iter().for_each(|k| e.key(k, (k.chars().count() == 1).then_some(*k)));
+        let select = |e: &mut Editor, name: &str| {
+            let fm = e.files.as_mut().unwrap();
+            fm.selected = fm.entries.iter().position(|x| x.name == name).unwrap();
+        };
+        let mv = |e: &mut Editor, to: &str| {
+            keys(e, &["R"]);
+            e.palette.as_mut().unwrap().input = to.into();
+            keys(e, &["enter"]);
+        };
+        let on = |e: &Editor| e.files.as_ref().unwrap().selected_path().unwrap();
+
+        // Renamed in place, then into a folder; the open buffer follows, its git marks too.
+        keys(&mut e, &["space", "."]);
+        mv(&mut e, "e.txt");
+        assert_eq!((git(&["status", "--short"]).as_str(), on(&e)), ("R  c.txt -> e.txt\n?? new.txt\n", root.join("e.txt")), "{}", e.message);
+        mv(&mut e, "sub");
+        assert_eq!(e.buffers[0].path.as_deref(), Some(root.join("sub/e.txt").as_path()), "{}", e.message);
+        assert_eq!(e.buffers[0].vcs.as_ref().unwrap().rel, "sub/e.txt");
+        // What git does not know, and a name that is taken: its error, nothing moved.
+        select(&mut e, "new.txt");
+        mv(&mut e, "x.txt");
+        assert!(e.message.contains("not under version control") && root.join("new.txt").exists(), "{}", e.message);
+        select(&mut e, "ab.txt");
+        mv(&mut e, "new.txt");
+        assert!(e.message.contains("exists") && root.join("ab.txt").exists(), "{}", e.message);
+
+        // Removed after asking, that file alone (`*` is no pattern).
+        select(&mut e, "a*.txt");
+        keys(&mut e, &["X"]);
+        assert!(root.join("a*.txt").exists(), "asks first");
+        keys(&mut e, &["X"]);
+        assert!(!root.join("a*.txt").exists() && root.join("ab.txt").exists(), "{}", e.message);
+        assert!(git(&["status", "--short"]).contains("D  a*.txt") && on(&e) == root.join("ab.txt"));
+        // Not with changes git could not give back, nor a file it does not know.
+        std::fs::write(root.join("ab.txt"), "changed").unwrap();
+        keys(&mut e, &["X", "X"]);
+        assert!(root.join("ab.txt").exists() && e.message.contains("not committed"), "{}", e.message);
+        select(&mut e, "new.txt");
+        keys(&mut e, &["X", "X"]);
+        assert!(root.join("new.txt").exists() && e.message.contains("did not match"), "{}", e.message);
+
+        // Several marked go into a folder together.
+        git(&["checkout", "-q", "ab.txt"]);
+        std::fs::create_dir(root.join("to")).unwrap();
+        git(&["add", "new.txt"]);
+        keys(&mut e, &["."]);
+        for f in ["ab.txt", "new.txt"] {
+            select(&mut e, f);
+            keys(&mut e, &["space"]);
+        }
+        mv(&mut e, "to/");
+        assert!(root.join("to/ab.txt").exists() && root.join("to/new.txt").exists() && e.files.as_ref().unwrap().marked.is_empty(), "{}", e.message);
+
+        // Up and out of a folder by path; its last file removed, the manager still stands in it.
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "-m", "two"]);
+        select(&mut e, "sub");
+        keys(&mut e, &["l"]);
+        select(&mut e, "e.txt");
+        mv(&mut e, "../back.txt");
+        assert_eq!(e.buffers[0].path, std::fs::canonicalize(root.join("back.txt")).ok(), "{}", e.message);
+        keys(&mut e, &["X", "X"]);
+        assert!(!root.join("sub").exists() && e.message.starts_with("git rm: d.txt"), "{}", e.message);
+        assert_eq!(e.files.as_ref().unwrap().dir, root, "git took the empty folder: out of it");
         std::fs::remove_dir_all(root).unwrap();
     }
 

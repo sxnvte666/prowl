@@ -800,6 +800,8 @@ impl Default for Keymaps {
             ("/", "files.search"),
             ("a", "files.new"),
             ("r", "files.rename"),
+            ("R", "files.git_move"),
+            ("X", "files.git_remove"),
             ("d", "files.trash"),
             ("D", "files.delete"),
             ("y", "files.copy"),

@@ -1138,6 +1138,7 @@ impl Editor {
             }
             PaletteKind::Completion => {}
             PaletteKind::FileNew => self.files_create(&p.input),
+            PaletteKind::FileGitMove => self.files_git_move(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
             PaletteKind::Repo => self.git_repo_accept(p),
             PaletteKind::Project | PaletteKind::Projects | PaletteKind::NewProject | PaletteKind::ProjectName | PaletteKind::ProjectPath | PaletteKind::UseProject => self.project_accept(p),

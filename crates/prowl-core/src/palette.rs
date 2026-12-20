@@ -41,6 +41,8 @@ pub enum Kind {
     /// File manager prompts: a new entry's name, the selected entry's new name.
     FileNew,
     FileRename,
+    /// `files.git_move`: where to, from the folder shown.
+    FileGitMove,
     /// `git.status` away from a repository: the path of one, its folders listed as for Open, with
     /// `./` (the folder typed so far) first when that is in a repository.
     Repo,
@@ -306,6 +308,7 @@ impl Palette {
             Kind::Buffers => "buffers",
             Kind::FileNew => "new (end with / for a folder)",
             Kind::FileRename => "rename to",
+            Kind::FileGitMove => "git mv to",
             Kind::Repo => "git repository",
             Kind::Project => "open project",
             Kind::Projects => "projects",
