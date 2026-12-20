@@ -1203,7 +1203,7 @@ impl Editor {
                         self.settle();
                     }
                     None if self.registry.has(cmd) => self.call_command(cmd),
-                    None => self.message = format!("not a command: {cmd}"),
+                    None => self.message = crate::poke::reply(cmd).map_or_else(|| format!("not a command: {cmd}"), String::from),
                 }
             }
         }
@@ -2055,6 +2055,8 @@ mod tests {
         assert_eq!(e.theme_request.as_deref(), Some("light"));
         keys(&mut e, ":bogus<cr>");
         assert!(e.message.contains("not a command"));
+        keys(&mut e, ":vim<cr>");
+        assert!(e.message.contains("exit") && !e.quit);
         e.key("C-p", None);
         assert!(e.palette.is_some());
         keys(&mut e, "edlast<cr>");

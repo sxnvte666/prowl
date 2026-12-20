@@ -596,6 +596,7 @@ impl Default for Keymaps {
             ("g r a", "lsp.code_action"),
             ("K", "lsp.hover"),
             ("g r r", "lsp.references"),
+            ("g O", "lsp.symbols"),
             ("space e", "diagnostic.list"),
             ("space f f", "find.files"),
             ("space f g", "find.grep"),

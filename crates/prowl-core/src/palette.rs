@@ -30,6 +30,8 @@ pub enum Kind {
     Diagnostics,
     /// References, or the several results of a go to; named by what they are.
     Locations(&'static str),
+    /// `lsp.symbols`: what the file defines, in its order, indented by what it is in.
+    Symbols,
     /// Files under the working directory (`rg --files`), fuzzy-filtered.
     Files,
     /// `rg` over the working directory, run again as the input changes: not fuzzy-filtered.
@@ -165,6 +167,7 @@ pub struct Palette {
     pub job: Option<crate::find::Job>,
     /// Kind::Ex: where the word being completed starts in the input (what filters the items).
     pub skip: usize,
+    pub poke: crate::poke::Poke,
 }
 
 /// The entries of directory `dir` as typed (`""`: the working directory), folders ending in `/`, sorted.
@@ -220,6 +223,7 @@ impl Palette {
             hints: Vec::new(),
             job: None,
             skip: 0,
+            poke: Default::default(),
             pick: None,
             roots: Vec::new(),
             list: Default::default(),
@@ -260,7 +264,7 @@ impl Palette {
 
     /// Shown as the picker (header, rows with locations, preview, key hints), not the plain palette.
     pub fn is_picker(&self) -> bool {
-        matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers)
+        matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Symbols | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers)
     }
 
     /// Typed text goes to the input (else keys are commands only).
@@ -291,6 +295,7 @@ impl Palette {
             Kind::Completion => "",
             Kind::Diagnostics => "Problems",
             Kind::Locations(what) => what,
+            Kind::Symbols => "symbols",
             Kind::Files => "files",
             Kind::Grep => "grep",
             Kind::Recent => "recent",

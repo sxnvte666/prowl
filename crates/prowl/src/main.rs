@@ -925,6 +925,22 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
+                // `help.about`: its date, and who sleeps behind it.
+                if pressed
+                    && let Some(p) = st.editor.palette.as_mut().filter(|p| p.kind == prowl_core::palette::Kind::About)
+                {
+                    let date = st.status.palette_row(x, y).and_then(|i| p.matches.get(i)).is_some_and(|m| m.0 == 2);
+                    let poked = p.poke.awake() && st.status.on_poked(x, y);
+                    if poked {
+                        p.poke.pet();
+                    } else if date {
+                        p.poke.poke();
+                    }
+                    if poked || date {
+                        st.window.request_redraw();
+                        return;
+                    }
+                }
                 // A palette row opens it; the file manager selects or opens what was clicked.
                 if pressed && let Some(i) = st.status.palette_row(x, y) {
                     if let Some(p) = st.editor.palette.as_mut().filter(|p| i < p.matches.len()) {

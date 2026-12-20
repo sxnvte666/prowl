@@ -1,6 +1,8 @@
 //! UI chrome drawn with egui (decision 0001): the status line, the palette and the LSP popups. Prowl owns the event
 //! loop and the keys; egui is called once per frame and draws over the text view with theme colors.
 
+mod poke;
+
 use std::sync::Arc;
 
 use egui::{
@@ -86,6 +88,7 @@ struct Hits {
     cols: Option<[Rect; 3]>,
     /// The color picker's bars, left and right x.
     bar: Option<(f32, f32)>,
+    poked: Option<Rect>,
     /// Things a click runs a command on: key hints, filter chips, the Buffer/Project switch.
     buttons: Vec<(Rect, &'static str)>,
 }
@@ -111,6 +114,7 @@ struct Glide {
     height: Smooth,
     /// Place everything at once on the next frame.
     snap: bool,
+    pose: poke::Pose,
 }
 
 impl Glide {
@@ -276,6 +280,11 @@ impl StatusBar {
     /// The palette row (index into its matches) at the physical point (x, y).
     pub fn palette_row(&self, x: f32, y: f32) -> Option<usize> {
         self.pal_hits.row(self.point(x, y))
+    }
+
+    /// (x, y) is on who `help.about` woke up.
+    pub fn on_poked(&self, x: f32, y: f32) -> bool {
+        self.pal_hits.poked.is_some_and(|r| r.contains(self.point(x, y)))
     }
 
     /// Where x is along the color picker's bars: 0 to 1 on them, less or more beside them.
@@ -450,6 +459,7 @@ impl StatusBar {
                 let mut fp = p.clone();
                 fp.multiply_opacity(self.pal.fade.value);
                 let screen = screen.translate(Vec2::new(0.0, (1.0 - self.pal.fade.value) * theme.padding / 2.0));
+                self.pal.pose.pointer = Pos2::new(s.tabs.pointer[0], s.tabs.pointer[1]) / ui.ctx().pixels_per_point();
                 animating |= draw_palette(&fp, screen, theme, &font, pal, &mut self.pal, &mut self.pal_hits, dt);
                 if palette.is_none() {
                     self.pal_hits = Hits::default();
@@ -679,12 +689,18 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let rows = (theme.popup_rows.max(0.0) as usize).min(pal.matches.len());
     let rh = theme.row_height;
     let w = theme.popup_width.min(screen.width() - 2.0 * theme.padding);
-    let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding);
+    if g.fade.value == 0.0 {
+        g.pose.reset();
+    }
+    let up = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
+    let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding + g.pose.room(theme));
     let foot = if rows > 0 { theme.padding / 4.0 } else { 0.0 }; // keeps the last row off the rounded corners
-    let moving = g.to(rh * (1 + rows) as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme);
+    let moving = g.to(rh * (1 + rows) as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
     let frame = Rect::from_min_size(top, Vec2::new(w, g.height.value));
+    let poked = g.pose.draw(p, frame, theme, dt);
     p.rect_filled(frame, theme.radius, color(theme.popup_bg));
     p.rect_stroke(frame, theme.radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+    g.pose.draw_paws(p, frame, theme);
 
     let y = top.y + rh / 2.0;
     let prompt = p.text(Pos2::new(top.x + theme.padding, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_muted));
@@ -712,7 +728,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + rh), frame.max - Vec2::new(theme.border_width, foot));
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
-    *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), ..Hits::default() };
+    *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), poked, ..Hits::default() };
     // The color picker's bars run between the widest channel name and the widest value.
     let bar = pal.pick.as_ref().map(|_| {
         let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
@@ -756,6 +772,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         }
         // The command's own name, for keymaps and Lua.
         if let Some(id) = pal.ids.get(*item) {
+            let id = if *item == 2 { pal.poke.says().unwrap_or(id) } else { id };
             p.text(Pos2::new(top.x + w - theme.padding, row_top + rh / 2.0), Align2::RIGHT_CENTER, id, font.clone(), color(theme.popup_muted));
         }
     }

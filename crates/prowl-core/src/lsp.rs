@@ -161,6 +161,8 @@ enum Pending {
     /// Go to definition, implementation or type definition: what it was, for "no ..." messages.
     Jump(&'static str),
     References,
+    /// What buffer `buf` defines.
+    Symbols { buf: usize },
     /// Ctrl held over char `at` of buffer `buf`: is there a definition to click through to?
     Link { buf: usize, at: usize, seq: u64 },
     /// Hover at char `at` of buffer `buf`; `seq` drops answers that a newer hover replaced.
@@ -501,6 +503,7 @@ impl Client {
                         "completion": { "completionItem": { "snippetSupport": true } },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
                         "definition": {}, "typeDefinition": {}, "implementation": {},
+                        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true, "symbolKind": { "valueSet": (1..=26).collect::<Vec<_>>() } },
                         "rename": {},
                         "codeAction": { "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
                             "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports",
@@ -995,6 +998,16 @@ impl Editor {
                 let places = self.places(&locs, utf16);
                 self.show_locations("References", places);
             }
+            Pending::Symbols { buf } => {
+                if buf != self.view().buf {
+                    return; // went elsewhere meanwhile
+                }
+                let found = serde_json::from_value::<Option<lt::DocumentSymbolResponse>>(result).ok().flatten().map(symbols).unwrap_or_default();
+                let Some(path) = self.buffers[buf].path.as_deref().map(abs).filter(|_| !found.is_empty()) else { return self.message = "no symbols in this file".into() };
+                let locs: Vec<_> = found.iter().map(|s| (path.clone(), s.2)).collect();
+                let rows = found.into_iter().zip(self.places(&locs, utf16)).map(|((name, kind, _), (path, l, c))| (name, Loc { file: kind, ..Loc::new(path, l, c, 0) })).collect();
+                self.open_picker(PaletteKind::Symbols, rows);
+            }
             Pending::Link { buf, at, seq } => {
                 let Some(resp) = serde_json::from_value::<Option<lt::GotoDefinitionResponse>>(result).ok().flatten() else { return };
                 if seq != self.lsp.link_seq || buf >= self.buffers.len() {
@@ -1183,6 +1196,17 @@ impl Editor {
         }
     }
 
+    /// `gO`: what the file defines.
+    fn symbols(&mut self) {
+        let Some((ci, params)) = self.at_cursor() else { return };
+        let c = &mut self.lsp.clients[ci];
+        if !c.can("documentSymbolProvider") {
+            return self.message = format!("{} lists no symbols", c.server.program());
+        }
+        let buf = self.views[self.focus].buf;
+        c.request("textDocument/documentSymbol", json!({ "textDocument": params["textDocument"] }), Pending::Symbols { buf });
+    }
+
     /// Server locations as (file, line, char column): exact for open buffers, the server's
     /// column (UTF-16 for some) for other files.
     fn places(&self, locs: &[(PathBuf, lt::Range)], utf16: bool) -> Vec<(PathBuf, usize, usize)> {
@@ -1366,9 +1390,34 @@ impl Editor {
     }
 }
 
+/// A file's symbols in its order: the name indented by what it is in, the kind (`enum member`), where.
+fn symbols(resp: lt::DocumentSymbolResponse) -> Vec<(String, String, lt::Range)> {
+    fn add(mut list: Vec<lt::DocumentSymbol>, depth: usize, out: &mut Vec<(String, String, lt::Range)>) {
+        list.sort_by_key(|s| s.range.start);
+        for s in list {
+            out.push((format!("{}{}", "    ".repeat(depth), s.name), kind(s.kind), s.selection_range));
+            add(s.children.unwrap_or_default(), depth + 1, out);
+        }
+    }
+    fn kind(k: lt::SymbolKind) -> String {
+        let name = format!("{k:?}"); // `EnumMember`
+        name.char_indices().flat_map(|(i, c)| (i > 0 && c.is_uppercase()).then_some(' ').into_iter().chain(c.to_lowercase())).collect()
+    }
+    let mut out = Vec::new();
+    match resp {
+        lt::DocumentSymbolResponse::Nested(list) => add(list, 0, &mut out),
+        lt::DocumentSymbolResponse::Flat(mut list) => {
+            list.sort_by_key(|s| s.location.range.start);
+            out.extend(list.into_iter().map(|s| (s.name, kind(s.kind), s.location.range)));
+        }
+    }
+    out
+}
+
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
-    let cmds: [(&'static str, crate::editor::Command); 14] = [
+    let cmds: [(&'static str, crate::editor::Command); 15] = [
         ("lsp.references", Editor::references),
+        ("lsp.symbols", Editor::symbols),
         ("diagnostic.next", |e| e.diagnostic_jump(true)),
         ("diagnostic.prev", |e| e.diagnostic_jump(false)),
         ("lsp.definition", |e| e.goto("textDocument/definition", "definition")),
@@ -1515,6 +1564,18 @@ mod tests {
         std::fs::write(t.join("a/build/compile_commands.json"), "[]").unwrap();
         assert_eq!(c_fallback(&c), None);
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn symbols_in_file_order_under_what_they_are_in() {
+        let range = |l: u32| json!({ "start": { "line": l, "character": 0 }, "end": { "line": l, "character": 9 } });
+        let sym = |name: &str, kind: u32, l: u32, children: Value| json!({ "name": name, "kind": kind, "range": range(l), "selectionRange": range(l), "children": children });
+        let list = |v: Value| symbols(serde_json::from_value(v).unwrap()).into_iter().map(|s| (s.0, s.1, s.2.start.line)).collect::<Vec<_>>();
+        let nested = list(json!([sym("f", 12, 5, json!([])), sym("Color", 10, 0, json!([sym("Red", 22, 1, Value::Null)]))]));
+        assert_eq!(nested, [("Color".into(), "enum".into(), 0), ("    Red".into(), "enum member".into(), 1), ("f".into(), "function".into(), 5)]);
+        let flat = |name: &str, l: u32| json!({ "name": name, "kind": 12, "location": { "uri": "file:///a.c", "range": range(l) } });
+        assert_eq!(list(json!([flat("b", 3), flat("a", 1)])).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(list(json!([])).is_empty());
     }
 
     #[test]

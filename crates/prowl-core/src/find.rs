@@ -105,7 +105,7 @@ fn lines(e: &Editor, path: &Path, from: usize, n: usize) -> Vec<String> {
 
 impl Editor {
     /// Opens a picker over `rows`.
-    fn open_picker(&mut self, kind: Kind, rows: Vec<(String, Loc)>) {
+    pub(crate) fn open_picker(&mut self, kind: Kind, rows: Vec<(String, Loc)>) {
         self.palette = Some(Palette::picker(kind, rows));
     }
 
@@ -297,6 +297,7 @@ impl Editor {
             let h = match p.kind {
                 Kind::Diagnostics => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), (&["picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"], "filter"), (&["picker.quick_fix"], "quick fix"), (&["picker.scope"], "scope"), close]),
                 Kind::Locations(_) => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), close]),
+                Kind::Symbols => hints(self, &["palette"], &[move_, (&["palette.accept"], "jump"), close]),
                 _ => hints(self, &["palette"], &[move_, (&["palette.accept"], "open"), close]),
             };
             self.palette.as_mut().expect("checked").hints = h;

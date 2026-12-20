@@ -272,6 +272,7 @@ const TITLES: &[(&str, &str)] = &[
     ("lsp.implementation", "Go to Implementation"),
     ("lsp.references", "Find References"),
     ("lsp.rename", "Rename Symbol"),
+    ("lsp.symbols", "Symbols in File"),
     ("lsp.type_definition", "Go to Type Definition"),
     ("macro.play", "Play Macro"),
     ("macro.record", "Record Macro (or Stop)"),

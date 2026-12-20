@@ -29,6 +29,7 @@ pub mod motion;
 pub mod palette;
 pub mod picture;
 pub mod plugin;
+pub mod poke;
 pub mod project;
 pub mod search;
 pub mod snippet;
