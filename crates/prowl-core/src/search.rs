@@ -109,6 +109,9 @@ impl Editor {
             return self.cancel();
         }
         self.search.backward = !forward;
+        if let Some(p) = self.preview() {
+            p.find = None; // a new search starts at what is in view
+        }
         self.search_go(false, None);
         self.settle();
     }
@@ -122,6 +125,15 @@ impl Editor {
         };
         self.search.highlight = true;
         let forward = self.search.backward == reverse;
+        if let Some(p) = self.preview() {
+            let found = p.find_next(&re, forward);
+            let pat = self.search.last.as_deref().unwrap_or_default();
+            self.message = match found {
+                None => format!("Pattern not found: {pat}"),
+                Some((i, n, wrapped)) => format!("{}{pat}   {i} of {n}{}", if forward { '/' } else { '?' }, if wrapped { ", from the other end" } else { "" }),
+            };
+            return;
+        }
         // shortcut: copies the buffer for each search; search the rope's chunks if huge files make it slow.
         let text = self.buf().rope.to_string();
         let (mut found, mut wrapped) = (false, false);
@@ -141,6 +153,12 @@ impl Editor {
             (true, true, false) => "search hit TOP, continuing at BOTTOM".into(),
             (true, false, _) => format!("{}{pat}", if forward { '/' } else { '?' }),
         };
+    }
+
+    /// `:noh`: matches are no longer highlighted.
+    pub(crate) fn search_clear(&mut self) {
+        self.search.highlight = false;
+        self.buffers.iter_mut().filter_map(|b| b.md.as_mut()).for_each(|p| p.find = None);
     }
 
     /// `*` and `#`: the keyword under or after the cursor, as a whole word.
@@ -390,7 +408,7 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
         ("search.prev", |e| e.search_go(true, None)),
         ("search.word_next", |e| e.search_word(true)),
         ("search.word_prev", |e| e.search_word(false)),
-        ("search.clear", |e| e.search.highlight = false),
+        ("search.clear", Editor::search_clear),
         ("edit.substitute", |e| e.command_line("s/")),
         ("substitute.yes", |e| e.confirm_answer('y')),
         ("substitute.no", |e| e.confirm_answer('n')),

@@ -1194,7 +1194,7 @@ impl Editor {
             "e" => self.open_path(arg),
             "theme" if arg.is_empty() => self.open_palette(PaletteKind::Themes),
             "theme" => self.theme_request = Some(arg.into()),
-            "noh" | "nohlsearch" => self.search.highlight = false,
+            "noh" | "nohlsearch" => self.search_clear(),
             "about" => self.palette = Some(Palette::about()),
             _ => {
                 match self.registry.get(cmd) {

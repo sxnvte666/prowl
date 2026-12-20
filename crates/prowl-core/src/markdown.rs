@@ -127,6 +127,38 @@ pub struct Block {
     pub anchor: Option<String>,
 }
 
+/// What `/` looks for in a preview.
+pub struct Find {
+    re: regex::Regex,
+    /// The match the search is at: its block, and which of the block's matches.
+    pub at: (usize, usize),
+    /// The UI is to bring it into view.
+    pub seek: bool,
+}
+
+impl Find {
+    /// The matches in `text`, one of the pieces `pieces` gives.
+    pub fn hits(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        self.re.find_iter(text).map(|m| m.range()).filter(|r| !r.is_empty()).collect()
+    }
+}
+
+/// The text of a block as it is searched and drawn: a paragraph, a code block's lines, a table's cells.
+fn pieces(kind: &Kind) -> Vec<String> {
+    let join = |s: &[Span]| s.iter().map(|s| s.text.as_str()).collect::<String>();
+    match kind {
+        Kind::Heading(_, s) | Kind::Text(s) | Kind::Summary(_, _, s) => vec![join(s)],
+        Kind::Code(t, _) => t.split('\n').map(|l| untab(l).into_owned()).collect(),
+        Kind::Table(_, rows, _) => rows.iter().flatten().filter(|c| c.iter().all(|s| s.pic.is_none())).map(|c| join(c)).collect(),
+        Kind::Rule | Kind::Image(_) | Kind::AlertTitle(_) => Vec::new(),
+    }
+}
+
+/// Tabs as the 4 spaces the UI draws them as.
+pub fn untab(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('\t') { s.replace('\t', "    ").into() } else { s.into() }
+}
+
 pub struct Preview {
     /// The Markdown buffer shown; None once it closed (the last rendering stays).
     pub source: Option<usize>,
@@ -159,11 +191,14 @@ pub struct Preview {
     pub doc: Option<crate::docs::Page>,
     /// Prowl's own help (`help.open`).
     pub help: bool,
+    pub find: Option<Find>,
+    /// The first block in view, set by the UI: where a new search starts.
+    pub top: usize,
 }
 
 impl Preview {
     fn new(source: Option<usize>, title: String) -> Self {
-        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false }
+        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false, find: None, top: 0 }
     }
 
     /// A docs page from its HTML, at `anchor` or scrolled to `scroll`.
@@ -185,6 +220,30 @@ impl Preview {
         let mut p = Self { help: true, ..Self::new(None, "Help".into()) };
         p.parse(text, Path::new(""), languages, &None);
         p
+    }
+
+    /// Goes to the next match of `re` (or the one before), wrapping around; from the first block in
+    /// view when nothing was found yet. Returns the match's number, how many there are, and whether
+    /// it wrapped; None when there is none.
+    pub(crate) fn find_next(&mut self, re: &regex::Regex, forward: bool) -> Option<(usize, usize, bool)> {
+        let from = self.find.as_ref().filter(|f| f.re.as_str() == re.as_str()).map(|f| f.at);
+        let mut find = Find { re: re.clone(), at: (0, 0), seek: true };
+        let all: Vec<_> = self.blocks.iter().enumerate().flat_map(|(i, b)| (0..pieces(&b.kind).iter().map(|t| find.hits(t).len()).sum()).map(move |n| (i, n))).collect();
+        let next = match (from, forward) {
+            (Some(at), true) => all.iter().position(|m| *m > at),
+            (None, true) => all.iter().position(|m| m.0 >= self.top),
+            (at, false) => all.iter().rposition(|m| *m < at.unwrap_or((self.top, 0))),
+        };
+        let i = next.or(if forward { Some(0) } else { all.len().checked_sub(1) })?;
+        find.at = *all.get(i)?;
+        // Out of the closed `<details>` it may be in.
+        let mut d = self.blocks[find.at.0].details;
+        while let Some(j) = d {
+            self.details[j].flipped = !self.details[j].open;
+            d = self.details[j].parent;
+        }
+        self.find = Some(find);
+        Some((i + 1, all.len(), next.is_none()))
     }
 
     /// The block holding source line `line`: the last one starting at or before it.
@@ -942,7 +1001,7 @@ impl Editor {
         }
     }
 
-    fn preview(&mut self) -> Option<&mut Preview> {
+    pub(crate) fn preview(&mut self) -> Option<&mut Preview> {
         let bi = self.view().buf;
         self.buffers[bi].md.as_deref_mut()
     }
@@ -1055,6 +1114,23 @@ mod tests {
         );
         assert_eq!(links, ["https://x.y"]);
         assert_eq!(images, [PathBuf::from("/doc/img/p.png")]);
+    }
+
+    #[test]
+    fn find_goes_around_and_opens_details() {
+        let mut p = Preview::new(None, String::new());
+        p.parse("# a word\n\n| word | x |\n|-|-|\n| no | `word` word |\n\n<details><summary>s</summary>\n\nword\n\n</details>\n\n```\n\tx\n\tword\n```\n", Path::new(""), &mut Default::default(), &None);
+        let re = regex::Regex::new("word").unwrap();
+        p.top = 1;
+        let mut go = |forward| (p.find_next(&re, forward), p.find.as_ref().unwrap().at, p.details[0].flipped);
+        assert_eq!(go(true), (Some((2, 6, false)), (1, 0), false), "from the first block in view");
+        assert_eq!(go(true).1, (1, 1));
+        assert_eq!(go(true).1, (1, 2));
+        assert_eq!(go(true), (Some((5, 6, false)), (3, 0), true), "its details open");
+        assert_eq!(go(true).1, (4, 0));
+        assert_eq!(go(true), (Some((1, 6, true)), (0, 0), true));
+        assert_eq!(go(false).0, Some((6, 6, true)));
+        assert_eq!(p.find_next(&regex::Regex::new("zzz").unwrap(), true), None);
     }
 
     #[test]

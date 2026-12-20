@@ -2,7 +2,7 @@
 
 The keys worth knowing, by what you want to do. `SPC k m` lists every key there is, and is the one to trust if you changed keys in `init.lua`: this page shows the defaults. `Ctrl+P` finds any command by its name.
 
-Scroll with `j` and `k`, half a page with `Ctrl+D` and `Ctrl+U`. `q` closes this page. `SPC` is the space bar.
+Scroll with `j` and `k`, half a page with `Ctrl+D` and `Ctrl+U`. `/` searches here as in code, `n` and `N` go on. `q` closes this page. `SPC` is the space bar.
 
 - [How the keys work](#how-the-keys-work)
 - [Start and stop typing](#start-and-stop-typing)

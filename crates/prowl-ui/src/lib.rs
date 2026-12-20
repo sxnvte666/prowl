@@ -14,6 +14,7 @@ use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use prowl_core::{
     anim::Smooth,
     lsp::{Completion, Hover, HoverLine, Inline},
+    markdown::untab,
     fm::{FileManager, Menu, Preview},
     palette::{Kind, Palette},
     theme::{Rgb, Theme, rgb_bytes},
@@ -841,11 +842,6 @@ fn draw_menu(p: &egui::Painter, room: Rect, at: Pos2, theme: &Theme, font: &Font
     moving
 }
 
-/// Tabs as 4 spaces (egui draws no tab stops).
-fn untab(s: &str) -> std::borrow::Cow<'_, str> {
-    if s.contains('\t') { s.replace('\t', "    ").into() } else { s.into() }
-}
-
 /// A rounded key cap with `keys` in it, then `label`, from `x`; returns where it ended.
 fn hint(p: &egui::Painter, x: f32, y: f32, keys: &str, label: &str, theme: &Theme, font: &FontId) -> f32 {
     let g = p.layout_no_wrap(keys.to_string(), FontId::monospace(theme.ui_font_size), color(theme.popup_text));
@@ -1486,6 +1482,34 @@ fn fit_columns(mut widths: Vec<f32>, room: f32) -> Vec<f32> {
     widths
 }
 
+/// `job` with the matches of a preview's search behind its text, the one the search is at (block
+/// `block`, counted on in `nth`) in its own color; and the char that one starts at.
+fn mark_found(job: LayoutJob, find: Option<&prowl_core::markdown::Find>, block: usize, nth: &mut usize, theme: &Theme) -> (LayoutJob, Option<usize>) {
+    let hits = find.map(|f| f.hits(&job.text)).unwrap_or_default();
+    if hits.is_empty() {
+        return (job, None);
+    }
+    let first = std::mem::replace(nth, *nth + hits.len());
+    let current = find.filter(|f| f.at.0 == block).and_then(|f| f.at.1.checked_sub(first)).filter(|i| *i < hits.len());
+    let mut out = LayoutJob { wrap: job.wrap, halign: job.halign, ..Default::default() };
+    for s in &job.sections {
+        let (mut at, end) = (s.byte_range.start.0, s.byte_range.end.0);
+        while at < end {
+            // Up to where a match starts or ends.
+            let hit = hits.iter().position(|h| h.contains(&at));
+            let to = hit.map_or_else(|| hits.iter().map(|h| h.start).find(|h| *h > at).unwrap_or(end), |i| hits[i].end).min(end);
+            let mut f = s.format.clone();
+            if let Some(i) = hit {
+                f.background = color(if Some(i) == current { theme.search_current } else { theme.search_match });
+            }
+            out.append(&job.text[at..to], 0.0, f);
+            at = to;
+        }
+    }
+    let at = current.map(|i| job.text[..hits[i].start].chars().count());
+    (out, at)
+}
+
 /// A Markdown preview (GitHub's look): blocks in a column at most `markdown.max_width` wide,
 /// scrolled smoothly, following the source's cursor; fades and rises in when opened. True
 /// while anything moves.
@@ -1511,6 +1535,9 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
     let bar = (3.0 * theme.border_width).max(3.0);
     let ppp = p.ctx().pixels_per_point();
     let mut links = Vec::new();
+    // The search's match it is at, and how far down it is.
+    let mut seek = pv.find.as_ref().filter(|f| f.seek).map(|f| (f.at.0, None));
+    let mut in_view = None;
     let mut y = 0.0;
     st.tops.clear();
     let mut heights = std::mem::take(&mut pv.heights);
@@ -1540,10 +1567,17 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         let (ty, mut h) = (top + y, line_h);
         // Out of view and drawn before: only its height counts. Pictures still change theirs.
         let pictures = !pv.images.is_empty() && matches!(b.kind, Kind::Image(_) | Kind::Table(..));
-        if heights[i] >= 0.0 && !pictures && !visible(ty, heights[i]) {
+        if heights[i] >= 0.0 && seek.is_none_or(|s| s.0 != i) && !pictures && !visible(ty, heights[i]) {
             y += k * heights[i];
             continue;
         }
+        let mut nth = 0;
+        let mut mark = |job: LayoutJob| mark_found(job, pv.find.as_ref(), i, &mut nth, theme);
+        let mut found = |g: &egui::Galley, at: f32, c: Option<usize>| {
+            if let (Some(c), Some(s)) = (c, &mut seek) {
+                s.1 = Some(at - top + g.pos_from_cursor(egui::text::CCursor::new(c)).top());
+            }
+        };
         let mut p = p.clone();
         if k < 1.0 {
             p.set_clip_rect(p.clip_rect().intersect(Rect::everything_above(ty + k * heights[i].max(0.0))));
@@ -1555,7 +1589,9 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         match &b.kind {
             Kind::Heading(level, spans) => {
                 let size = theme.md_headings[(*level as usize).clamp(1, 6) - 1];
-                let g = p.layout_job(centered(spans_job(spans, size, STRONG, theme.md_heading, theme, w, &mut links), b.center));
+                let (job, hit) = mark(spans_job(spans, size, STRONG, theme.md_heading, theme, w, &mut links));
+                let g = p.layout_job(centered(job, b.center));
+                found(&g, ty, hit);
                 h = g.size().y;
                 if visible(ty, h) {
                     let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
@@ -1569,7 +1605,9 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
             }
             Kind::Text(spans) => {
-                let g = p.layout_job(centered(spans_job(spans, fs, 0, base, theme, w, &mut links), b.center));
+                let (job, hit) = mark(spans_job(spans, fs, 0, base, theme, w, &mut links));
+                let g = p.layout_job(centered(job, b.center));
+                found(&g, ty, hit);
                 h = g.size().y;
                 if visible(ty, h) {
                     let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
@@ -1585,10 +1623,11 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 let mut ly = ty + pad;
                 let mut rows = Vec::new();
                 for (li, l) in text.split('\n').enumerate() {
-                    let mut job = code_line(l, hl.as_ref().map(|h| (h, li)), &mono, theme.md_code, theme, inner);
+                    let (mut job, hit) = mark(code_line(l, hl.as_ref().map(|h| (h, li)), &mono, theme.md_code, theme, inner));
                     job.wrap = egui::text::TextWrapping { max_width: inner, break_anywhere: true, ..Default::default() };
                     job.sections.iter_mut().for_each(|s| s.format.line_height = Some(lh));
                     let g = p.layout_job(job);
+                    found(&g, ly, hit);
                     let gh = g.size().y.max(lh);
                     if visible(ly, gh) {
                         rows.push((ly, g));
@@ -1637,7 +1676,12 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                             let inner = (widths[c] - 2.0 * pad).max(1.0);
                             match pic(cell) {
                                 Some(pc) => Err((pc, pic_layout(&p, pc, inner, ppp, theme))),
-                                None => Ok(p.layout_job(cell_job(cell, r, inner, &mut cell_links[c]))),
+                                None => {
+                                    let (job, hit) = mark(cell_job(cell, r, inner, &mut cell_links[c]));
+                                    let g = p.layout_job(job);
+                                    found(&g, ry, hit);
+                                    Ok(g)
+                                }
                             }
                         })
                         .collect();
@@ -1709,7 +1753,9 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 let pts = [Vec2::new(-0.5, -0.8), Vec2::new(0.9, 0.0), Vec2::new(-0.5, 0.8)].map(|v| c + rot * v * tri);
                 p.add(egui::Shape::convex_polygon(pts.to_vec(), color(base), Stroke::NONE));
                 let tx = x + 3.0 * tri;
-                let g = p.layout_job(spans_job(spans, fs, 0, base, theme, (w - 3.0 * tri).max(fs), &mut links));
+                let (job, hit) = mark(spans_job(spans, fs, 0, base, theme, (w - 3.0 * tri).max(fs), &mut links));
+                let g = p.layout_job(job);
+                found(&g, ty, hit);
                 h = g.size().y.max(line_h);
                 st.links.push((Rect::from_min_size(Pos2::new(x, ty), Vec2::new(3.0 * tri + g.size().x, h)), pane.buf, *link));
                 p.galley(Pos2::new(tx, ty), g, Color32::PLACEHOLDER);
@@ -1749,10 +1795,14 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
             }
         }
+        if in_view.is_none() && ty + h > area.top() {
+            in_view = Some(i);
+        }
         heights[i] = h;
         y += k * h;
     }
     pv.heights = heights;
+    pv.top = in_view.unwrap_or(0);
     pv.height = y + 4.0 * pad;
     pv.page = area.height();
     pv.line = line_h;
@@ -1769,6 +1819,13 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
     };
     if let Some(t) = target {
         pv.scroll.target = t;
+    }
+    if let Some((b, Some(t))) = seek {
+        if t < pv.scroll.target || t > pv.scroll.target + pv.page - 4.0 * line_h {
+            pv.scroll.target = t - pv.page / 3.0;
+        }
+        let open = pv.shown(b) == 1.0; // its details may still be opening above it
+        pv.find.iter_mut().for_each(|f| f.seek = !open);
     }
     pv.scroll.target = pv.scroll.target.clamp(0.0, (pv.height - pv.page).max(0.0));
     if first {
