@@ -37,6 +37,9 @@ pub enum Op {
     Delete,
     Change,
     Yank,
+    Comment,
+    Indent,
+    Outdent,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,7 +69,7 @@ pub struct Vim {
     pub mode: Mode,
     /// Keys of an unfinished sequence ("g" waiting for "g").
     pub(crate) seq: String,
-    count: Option<usize>,
+    pub(crate) count: Option<usize>,
     op: Option<(Op, Option<usize>)>,
     reg_prefix: bool,
     pub(crate) register: Option<char>,
@@ -219,6 +222,9 @@ impl Editor {
         }
         if let Some(d) = &self.buf().debug {
             return if d.console { &["debug.console", "text"] } else { &["debug", "text"] };
+        }
+        if self.vim.op.is_some_and(|o| o.0 == Op::Comment) {
+            return &["text.comment", "text.operator", "text.motion"];
         }
         if self.vim.op.is_some() {
             return &["text.operator", "text.motion"];
@@ -642,6 +648,11 @@ impl Editor {
         if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
+            if matches!(op, Op::Indent | Op::Outdent) {
+                // Over a selection the count is how many steps, not how many lines.
+                let steps = self.vim.count.take().unwrap_or(1);
+                return self.shift_lines(r, op == Op::Outdent, steps);
+            }
             return self.apply_op(op, r, linewise);
         }
         match self.vim.op.take() {
@@ -676,6 +687,13 @@ impl Editor {
         }
         let rope = &self.buf().rope;
         let len = rope.len_chars();
+        if op == Op::Comment {
+            // Whole lines whatever the motion; one that ends where a line starts does not take that line.
+            return self.comment_lines(rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
+        }
+        if matches!(op, Op::Indent | Op::Outdent) {
+            return self.shift_lines(r, op == Op::Outdent, 1);
+        }
         let (first, cur_line) = (rope.char_to_line(r.start), rope.char_to_line(self.view().sel.head));
         let mut text: String = rope.slice(r.clone()).into();
         let ends_nl = text.ends_with('\n');
@@ -688,6 +706,7 @@ impl Editor {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         match op {
+            Op::Comment | Op::Indent | Op::Outdent => unreachable!("returned above"),
             Op::Yank => {
                 let rope = &self.buf().rope;
                 let to = if !linewise { r.start } else if first < cur_line { rope.line_to_char(first) + col.min(line_len(rope, first)) } else { self.view().sel.head };
@@ -957,6 +976,45 @@ impl Editor {
         self.buffers[bi].seal();
         // shortcut: a char whose other case has another length (ß -> SS) shifts the cursor; fine for code.
         self.edit_at(r, &text, cursor, None);
+    }
+
+    /// `>` and `<`: moves the lines of `r` `steps` steps right, or left as far as they go; the cursor
+    /// goes to the first one's text. Blank lines stay.
+    fn shift_lines(&mut self, r: Range<usize>, left: bool, steps: usize) {
+        let steps = steps.min(20); // a mistyped count is no reason to fill the memory
+        let rope = &self.buf().rope;
+        let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
+        let (from, to) = (rope.line_to_char(first), rope.line_to_char(last) + line_len(rope, last));
+        // A line without indentation takes the file's: a tab when its first indented line has one.
+        let tabs = rope.lines().find_map(|l| l.get_char(0).filter(|c| matches!(c, ' ' | '\t'))) == Some('\t');
+        let text = rope.slice(from..to).to_string();
+        let shift = |l: &str| -> String {
+            let end = l.len() - l.trim_start().len();
+            let (ws, rest) = l.split_at(end);
+            if rest.is_empty() {
+                return l.into();
+            }
+            if !left {
+                let unit = if ws.contains('\t') || (ws.is_empty() && tabs) { "\t" } else { "    " };
+                return format!("{ws}{}{rest}", unit.repeat(steps));
+            }
+            let mut ws = ws;
+            for _ in 0..steps {
+                ws = ws.strip_suffix('\t').unwrap_or_else(|| &ws[..ws.len() - ws.bytes().rev().take(4).take_while(|b| *b == b' ').count()]);
+            }
+            format!("{ws}{rest}")
+        };
+        let new: Vec<String> = text.split('\n').map(shift).collect();
+        let cursor = from + new[0].chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+        let new = new.join("\n");
+        if new == text {
+            self.set_sel(Sel::at(cursor));
+            return self.clamp_cursor();
+        }
+        let bi = self.view().buf;
+        self.buffers[bi].seal();
+        self.edit_at(from..to, &new, cursor, None);
+        self.clamp_cursor();
     }
 
     /// `J`: joins `count` lines (at least two) with single spaces.
@@ -1318,6 +1376,9 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("op.delete", |e| e.operator(Op::Delete)),
         ("op.change", |e| e.operator(Op::Change)),
         ("op.yank", |e| e.operator(Op::Yank)),
+        ("op.comment", |e| e.operator(Op::Comment)),
+        ("op.indent", |e| e.operator(Op::Indent)),
+        ("op.outdent", |e| e.operator(Op::Outdent)),
         ("edit.delete_char", |e| e.op_motion(Op::Delete, "motion.right")),
         ("edit.delete_char_back", |e| e.op_motion(Op::Delete, "motion.left")),
         ("edit.delete_to_line_end", |e| e.op_motion(Op::Delete, "motion.line_end")),
@@ -1477,6 +1538,7 @@ mod tests {
                 let key = match name.as_str() {
                     "esc" => "escape".to_string(),
                     "cr" => "enter".to_string(),
+                    "lt" => "<".to_string(),
                     "bs" => "backspace".to_string(),
                     n => n.to_string(),
                 };
@@ -1810,6 +1872,53 @@ mod tests {
         keys(&mut e, &format!(":enew<cr>:w {}<cr>", file.display()));
         assert!(e.message.contains("exists"), "no overwrite without !");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shifts_lines() {
+        let mut e = ed("a\n  b\n\n    c\nd\n");
+        keys(&mut e, ">>");
+        assert_eq!((text(&e).as_str(), cursor(&e)), ("    a\n  b\n\n    c\nd\n", (0, 4)));
+        keys(&mut e, "u>3>");
+        assert_eq!(text(&e), "    a\n      b\n\n    c\nd\n", "a blank line stays blank");
+        keys(&mut e, "<lt><lt>j.");
+        assert_eq!(text(&e), "a\n  b\n\n    c\nd\n", "back, and repeated");
+        keys(&mut e, "<lt><lt>3j");
+        assert_eq!(text(&e), "a\nb\n\n    c\nd\n", "as far as it goes");
+        keys(&mut e, "kVj2>");
+        assert_eq!((text(&e).as_str(), e.vim.mode), ("a\nb\n\n            c\n        d\n", Mode::Normal), "two steps");
+        keys(&mut e, "u2>>");
+        assert_eq!(text(&e), "a\nb\n\n        c\n    d\n");
+        keys(&mut e, "ugg>G");
+        assert_eq!(text(&e), "    a\n    b\n\n        c\n    d\n", "over a motion");
+        keys(&mut e, "u");
+        assert_eq!(text(&e), "a\nb\n\n    c\nd\n", "one undo");
+        keys(&mut e, "><lt>");
+        assert!(e.idle() && text(&e) == "a\nb\n\n    c\nd\n", "another operator cancels");
+        let mut e = ed("x:\n\ty\nz\n");
+        keys(&mut e, "G>>k>>");
+        assert_eq!(text(&e), "x:\n\t\ty\n\tz\n", "tabs where the file has tabs");
+        keys(&mut e, "<lt><lt>");
+        assert_eq!(text(&e), "x:\n\ty\n\tz\n");
+    }
+
+    #[test]
+    fn cursors_below_and_above_take_a_count() {
+        let at = |e: &Editor| {
+            let mut h: Vec<_> = e.buf().cursors.iter().map(|c| c.sel.head).chain([e.view().sel.head]).map(|i| line_col(&e.buf().rope, i)).collect();
+            h.sort_unstable();
+            h
+        };
+        let mut e = ed("abc\nabc\na\nabc\nabc\n");
+        keys(&mut e, "ll3gzj");
+        assert_eq!((at(&e), line_col(&e.buf().rope, e.view().sel.head)), (vec![(0, 2), (1, 2), (2, 0), (3, 2)], (3, 2)), "three more, past a short line");
+        keys(&mut e, "gzq10gzk");
+        assert_eq!(at(&e).len(), 4, "stops at the first line: {}", e.message);
+        e.buffers[0].path = Some("/nonexistent/a.rs".into());
+        keys(&mut e, "gcc");
+        assert_eq!(text(&e), "// abc\n// abc\n// a\n// abc\nabc\n", "a comment at each");
+        keys(&mut e, "u");
+        assert_eq!(text(&e), "abc\nabc\na\nabc\nabc\n", "one undo");
     }
 
     #[test]

@@ -407,7 +407,7 @@ mod tests {
             match k {
                 "SPC" => "space".into(),
                 "Esc" => "escape".into(),
-                _ if mods == "C-S-" => format!("C-{k}"),
+                _ if mods == "C-S-" && k.len() == 1 => format!("C-{k}"),
                 _ if k.len() == 1 && !mods.is_empty() => mods + &k.to_lowercase(),
                 _ => mods + &k.to_lowercase(),
             }
@@ -442,8 +442,9 @@ mod tests {
                         Lookup::None => panic!("`{span}`: nothing on {seq:?}"),
                         Lookup::Command(c) => {
                             chain = match c {
-                                _ if chain[0] == "text.operator" => start,
-                                "op.delete" | "op.change" | "op.yank" => &["text.operator", "text.motion"],
+                                _ if chain.contains(&"text.operator") => start,
+                                "op.comment" => &["text.comment", "text.operator", "text.motion"],
+                                "op.delete" | "op.change" | "op.yank" | "op.indent" | "op.outdent" => &["text.operator", "text.motion"],
                                 "mode.visual" | "mode.visual_line" => visual,
                                 _ => chain,
                             };

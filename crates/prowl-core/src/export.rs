@@ -75,6 +75,7 @@ impl Editor {
                 ("commit", l.commit.as_ref().map(text)),
                 ("server", l.server.as_ref().map(|s| if s.is_empty() { "false".into() } else { text(s) })),
                 ("root", l.root.as_ref().map(list)),
+                ("comment", l.comment.as_ref().map(text)),
                 ("id", l.id.as_ref().map(text)),
                 ("options", l.options.as_ref().map(lua)),
             ];

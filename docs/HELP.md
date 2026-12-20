@@ -95,6 +95,10 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `D` | delete the rest of the line |
 | `daf` | delete the whole function |
 | `J` | join the next line to this one |
+| `>>` / `<<` | move the line one step right / left; `3>>` three lines |
+| `>i{` | move what is in the braces |
+| `gcc` | comment the line out, or back in |
+| `gcaf` | the same for the whole function |
 | `~` | swap upper and lower case |
 
 ## Select
@@ -111,6 +115,8 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | With a selection | What it does |
 |---|---|
 | `d` / `c` / `y` | delete / change / copy it |
+| `>` / `<` | move it one step right / left; `2>` two steps |
+| `gc` | comment it out, or back in |
 | `o` | jump to its other end, to grow it there |
 | `~` | swap upper and lower case |
 | `Esc` | drop it |
@@ -160,7 +166,7 @@ Deleting also copies: what `d`, `c` and `x` remove, `p` puts back. `y` and `p` s
 |---|---|
 | `Ctrl+N` | a cursor here, and on to the next same word |
 | `gzm` | a cursor on every same word |
-| `gzj` / `gzk` | a cursor on the line below / above |
+| `gzj` / `gzk` | a cursor on the line below / above; `3gzj` on three |
 | `gzq` | back to one |
 
 ## Understand code
@@ -193,7 +199,7 @@ Folding works without one:
 | `SPC f o` | files opened before |
 | `SPC .` | file manager, at this file |
 | `SPC b l` | the open files |
-| `Ctrl+PageDown` / `Ctrl+PageUp` | next / previous tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab of this pane |
 | `SPC b d` | close the tab |
 | `Ctrl+S` | save |
 | `Ctrl+Q` | quit |

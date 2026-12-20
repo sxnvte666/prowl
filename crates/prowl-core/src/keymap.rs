@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 30] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 31] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -166,8 +166,8 @@ impl Default for Keymaps {
             ("C-w down", "window.focus_down"),
             ("C-w up", "window.focus_up"),
             ("C-w right", "window.focus_right"),
-            ("C-tab", "window.focus_next"),
-            ("C-S-tab", "window.focus_prev"),
+            ("C-tab", "buffer.next"),
+            ("C-S-tab", "buffer.prev"),
             ("C-p", "palette.open"),
             ("C-P", "palette.open"),
             ("C-o", "buffer.open"),
@@ -421,6 +421,8 @@ impl Default for Keymaps {
         ]);
         bind("terminal", &[
             ("escape", "terminal.normal"),
+            ("C-tab", "buffer.next"),
+            ("C-S-tab", "buffer.prev"),
             ("C-V", "terminal.paste"),
             ("C-C", "terminal.copy"),
             ("S-insert", "terminal.paste"),
@@ -571,6 +573,9 @@ impl Default for Keymaps {
             ("d", "op.delete"),
             ("c", "op.change"),
             ("y", "op.yank"),
+            ("g c", "op.comment"),
+            (">", "op.indent"),
+            ("<", "op.outdent"),
             ("x", "edit.delete_char"),
             ("delete", "edit.delete_char"),
             ("X", "edit.delete_char_back"),
@@ -701,7 +706,8 @@ impl Default for Keymaps {
             ("i a", "textobj.inner_parameter"),
         ];
         bind("text.operator", objects);
-        bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank")]);
+        bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank"), (">", "op.indent"), ("<", "op.outdent")]);
+        bind("text.comment", &[("c", "op.comment")]); // while `gc` waits: `gcc`
         bind("text.visual", objects);
         bind("text.visual", &[
             ("g j", "cursor.row_down"),
@@ -727,6 +733,9 @@ impl Default for Keymaps {
             ("c", "op.change"),
             ("s", "op.change"),
             ("y", "op.yank"),
+            ("g c", "op.comment"),
+            (">", "op.indent"),
+            ("<", "op.outdent"),
             ("p", "edit.paste_after"),
             ("P", "edit.paste_after"),
         ]);

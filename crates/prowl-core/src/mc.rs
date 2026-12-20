@@ -63,12 +63,20 @@ impl Editor {
         self.mc_push(more, first);
     }
 
-    /// Keeps a cursor here and moves a line down or up (`gzj`, `gzk`).
+    /// Keeps a cursor here and moves a line down or up (`gzj`, `gzk`), count times: `3gzj` adds three.
     fn mc_add_vertical(&mut self, down: bool) {
-        let here = Sel::at(self.view().sel.head);
-        self.go(|c| c.vertical(if down { 1 } else { -1 }));
+        let mut left = Vec::new();
+        for _ in 0..self.vim.count.take().unwrap_or(1) {
+            let here = self.view().sel.head;
+            self.go(|c| c.vertical(if down { 1 } else { -1 }));
+            self.clamp_cursor(); // onto a short line's last char, as after each key
+            if self.view().sel.head == here {
+                break; // the first or last line
+            }
+            left.push(Sel::at(here));
+        }
         let to = self.view().sel;
-        self.mc_push(vec![here], to);
+        self.mc_push(left, to);
     }
 
     /// Adds cursors, puts the view's cursor at `main` in Normal mode, drops doubles.

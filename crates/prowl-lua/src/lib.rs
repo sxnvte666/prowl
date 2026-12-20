@@ -159,7 +159,7 @@ fn recorded(lua: &Lua) -> Result<Config, String> {
             _ => text("server")?,
         };
         let ext = list("ext")?.map(|l| l.iter().map(|e| e.trim_start_matches('.').to_string()).collect());
-        config.languages.push(Spec { ext, files: list("files")?, grammar: text("grammar")?, commit: text("commit")?, server, id: text("id")?, root: list("root")?, options, name });
+        config.languages.push(Spec { ext, files: list("files")?, grammar: text("grammar")?, commit: text("commit")?, server, comment: text("comment")?, id: text("id")?, root: list("root")?, options, name });
     }
     Ok(config)
 }

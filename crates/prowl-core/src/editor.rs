@@ -1164,6 +1164,23 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_tab_goes_around_this_panes_tabs() {
+        let (mut e, r) = ed("a");
+        e.key("C-tab", None); // one tab: nothing to go to
+        run(&mut e, &r, "buffer.new");
+        run(&mut e, &r, "buffer.new");
+        let mut go = |k: &str| {
+            e.key(k, None);
+            e.view().buf
+        };
+        assert_eq!(["C-tab", "C-tab", "C-S-tab", "C-S-tab"].map(&mut go), [0, 1, 0, 2]);
+        go("i");
+        assert_eq!(go("C-tab"), 0, "while typing too");
+        e.start_dashboard();
+        e.key("C-tab", None);
+    }
+
+    #[test]
     fn scroll_span_reaches_both_ends() {
         let (mut e, _) = ed("a\nb\nc\nd");
         e.views[0].rows = 2;

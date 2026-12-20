@@ -19,6 +19,8 @@ pub struct Spec {
     pub commit: Option<String>,
     /// The server's command line; empty: none.
     pub server: Option<String>,
+    /// What `gc` puts before a line (`//`), or around it (`/* */`). None: by the file (comment.rs).
+    pub comment: Option<String>,
     /// LSP language id, when it is not the name.
     pub id: Option<String>,
     /// Project root markers; the first one found in some ancestor wins. None: `.git`.
@@ -28,7 +30,7 @@ pub struct Spec {
 }
 
 /// The fields `prowl.language.set` takes, and the kind of each (`list`: of strings).
-pub const FIELDS: [(&str, &str); 8] = [("ext", "list"), ("files", "list"), ("grammar", "string"), ("commit", "string"), ("server", "string"), ("root", "list"), ("id", "string"), ("options", "table")];
+pub const FIELDS: [(&str, &str); 9] = [("ext", "list"), ("files", "list"), ("grammar", "string"), ("commit", "string"), ("server", "string"), ("comment", "string"), ("root", "list"), ("id", "string"), ("options", "table")];
 
 impl Spec {
     /// This one with `new`'s fields in place of its own.
@@ -41,6 +43,7 @@ impl Spec {
             grammar: new.grammar.or_else(|| self.grammar.clone()),
             commit: new.commit.or_else(|| self.commit.clone()),
             server: new.server.or_else(|| self.server.clone()),
+            comment: new.comment.or_else(|| self.comment.clone()),
             id: new.id.or_else(|| self.id.clone()),
             root: new.root.or_else(|| self.root.clone()),
             options: new.options.or_else(|| self.options.clone()),
@@ -74,7 +77,7 @@ pub fn builtin() -> Vec<Arc<Spec>> {
     let spec = |name: &str, ext: &[&str], grammar: &str, commit: &str, server: &str, root: &[&str], options: Option<Value>| {
         let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
         let server = Some(server.to_string()).filter(|s| !s.is_empty());
-        Arc::new(Spec { name: name.into(), ext: Some(list(ext)), files: None, grammar: Some(grammar.into()), commit: Some(commit.into()), server, id: None, root: Some(list(root)), options })
+        Arc::new(Spec { name: name.into(), ext: Some(list(ext)), files: None, grammar: Some(grammar.into()), commit: Some(commit.into()), server, comment: None, id: None, root: Some(list(root)), options })
     };
     const CLANGD: &str = "clangd --background-index --clang-tidy --header-insertion=iwyu --completion-style=detailed";
     const C_ROOT: &[&str] = &["compile_commands.json", "compile_flags.txt", ".git"];
