@@ -1,5 +1,8 @@
 //! Editor core: buffers, views, layout, commands, keymaps, theme. No GPU or windowing here.
 
+/// `0.8.0 (2c7199c, built 2026-12-20 15:00)`
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PROWL_COMMIT"), ", built ", env!("PROWL_BUILT"), ")");
+
 pub mod ai;
 pub mod anim;
 pub mod api;

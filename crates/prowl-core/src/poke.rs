@@ -44,8 +44,15 @@ impl Poke {
     }
 }
 
-/// The answer to another editor's name on the `:` line.
-pub(crate) fn reply(cmd: &str) -> Option<&'static str> {
+/// Who answers `prowl --meow`; `n` picks what it says.
+pub fn meow(n: usize, color: bool) -> String {
+    let says = ["mrrp?", "purrr", "mlem", "it's 3 am. feed me.", "I sat on your keyboard. you're welcome.", "that semicolon was mine."];
+    let (fur, end) = if color { ("\x1b[38;2;242;166;90m", "\x1b[0m") } else { ("", "") };
+    format!("{fur}\n     /\\___/\\\n    (  o.o  )   {}\n  ───(\")─(\")───\n     ❯ ▌\n{end}", says[n % says.len()])
+}
+
+/// The answer to another editor's name on the `:` line, or as an option.
+pub fn reply(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "emacs" => "a fine operating system. this is the editor.",
         "vim" | "vi" => "how to exit? try exiting it now ;)",
@@ -59,6 +66,11 @@ pub(crate) fn reply(cmd: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meows_in_color_only_when_asked() {
+        assert!(meow(7, false).contains("purrr") && !meow(7, false).contains('\x1b') && meow(0, true).contains('\x1b'));
+    }
 
     #[test]
     fn seven_pokes_wake_it_and_it_pulls_faces() {

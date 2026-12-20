@@ -1,6 +1,6 @@
 #!/bin/sh
 # Latency benchmark (Hyprland only): starts prowl on a scratch buffer, injects keys through the
-# compositor, prints prowl's own timings. The window must stay visible. Usage: scripts/bench.sh [files...]
+# compositor, prints prowl's own timings. The window must stay visible. Usage: legacy/bench.sh [files...]
 # Env: KEYS (default 200), GAP (s, default 0.05), KEY (default j, typed into the buffer after an
 # `i` enters Insert mode; KEY=page alternates PageDown/PageUp in Normal mode), plus prowl's
 # PROWL_PRESENT and PROWL_FRAME_LATENCY.

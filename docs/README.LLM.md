@@ -15,6 +15,9 @@ cargo test
 ./target/release/prowl [files...]     # or: cargo run --release -p prowl -- [files...]
 ```
 
+Options: `--version` (`-V`: version, commit, build date), `--help` (`-h`), `--bench` (below), `--` (what follows are files, also
+when they start with a dash). An unknown one ends with exit code 2.
+
 Syntax highlighting needs the tree-sitter grammars (Rust, C, C++, Lua and Markdown, and the languages init.lua adds). Build or update
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the
 `tree-sitter` CLI, runs in the background and puts them in `~/.local/state/prowl/grammars/` (not
@@ -248,14 +251,19 @@ Debugger: `debug.bg`, `debug.panel`, `debug.border`, `debug.key_bg` (buttons, ke
 stopped line's band), `debug.breakpoint` and `debug.condition` (marks), `debug.name`, `debug.value`, `debug.type` (variables),
 `debug.error`, `debug.go` (Continue); `ui.breakpoint` is the gutter mark (default `●`).
 
-## Measuring latency (Hyprland)
+## Measuring latency
 
 ```
 cargo build --release
-scripts/bench.sh [files...]
+target/release/prowl --bench [files...]
 ```
 
-Env: `KEYS`, `GAP`, `KEY=page` (the bench types `i` first), `PROWL_PRESENT=fifo|mailbox|immediate`, `PROWL_FRAME_LATENCY`.
+Takes about 30 s and prints three runs: typing a key every 50 ms, typing from idle, paging. Each gives the time from a key to
+the screen, the CPU work per frame and the time between frames while something moves (median, 95th percentile, worst).
+Prowl sends itself the keys (the keyboard does nothing meanwhile), in a sample text that is the same in every version, or in
+the files given, which are never saved. The window must stay visible: hidden or covered it says so and ends with exit code 1.
+`legacy/bench.sh [files...]` is the older one, its keys sent through Hyprland; its env: `KEYS`, `GAP`, `KEY=page` (it types
+`i` first). Both take `PROWL_PRESENT=fifo|mailbox|immediate` and `PROWL_FRAME_LATENCY`.
 Prowl also prints its timings to stderr when it quits.
 
 ## Layout

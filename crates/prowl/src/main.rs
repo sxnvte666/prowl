@@ -1,4 +1,4 @@
-//! Prowl: `prowl [files...]`. Owns the winit event loop; the text view is drawn by prowl-render,
+//! Prowl: `prowl [options] [files...]` (cli.rs). Owns the winit event loop; the text view is drawn by prowl-render,
 //! the status line by egui (prowl-ui).
 //!
 //! Config dir: $XDG_CONFIG_HOME/prowl or ~/.config/prowl. init.lua there sets keys and the theme;
@@ -8,6 +8,9 @@
 //! Timing (stderr on exit): key-to-present latency, CPU frame time, frame interval while animating.
 //! Env: PROWL_PRESENT=fifo|mailbox|immediate, PROWL_FRAME_LATENCY=<n>, PROWL_BENCH_KEYS=<n> (exit after n keys),
 //! PROWL_KEYLOG=1 (print every key event and what the editor made of it, for keyboard bugs).
+
+mod bench;
+mod cli;
 
 use std::{
     future::Future,
@@ -356,6 +359,11 @@ struct App {
     frame_cpu: Samples,
     frame_interval: Samples,
     bench_keys: Option<usize>,
+    /// `--bench` was given, and is running.
+    benching: bool,
+    bench: Option<bench::Bench>,
+    /// Exit with an error.
+    failed: bool,
     keylog: bool,
 }
 
@@ -365,6 +373,74 @@ impl App {
         eprintln!("[{present}] key->present {}", self.key_to_present.summary());
         eprintln!("[{present}] frame cpu    {}", self.frame_cpu.summary());
         eprintln!("[{present}] frame intvl  {}", self.frame_interval.summary());
+    }
+
+    /// A key pressed: what winit made of it, `text` what it types.
+    fn press(&mut self, key: Option<String>, text: Option<&str>) {
+        let Some(st) = self.st.as_mut() else { return };
+        self.key_at.get_or_insert_with(Instant::now);
+        st.editor.key(key.as_deref().unwrap_or_default(), text);
+        if self.keylog {
+            eprintln!("  -> key={key:?} text={text:?} mode={} pending={:?}", st.editor.mode_name(), st.editor.vim.pending);
+        }
+        self.run_plugins(); // before the next key: a command may change where it goes
+        let st = self.st.as_mut().unwrap();
+        if st.editor.reload_theme {
+            st.editor.reload_theme = false;
+            self.reload_config();
+            self.reload_theme();
+        }
+        let st = self.st.as_mut().unwrap();
+        if let Some(name) = st.editor.theme_request.take() {
+            self.set_theme(name);
+        }
+        let st = self.st.as_mut().unwrap();
+        if std::mem::take(&mut st.editor.update_grammars) {
+            match (&self.grammar_job, st.editor.languages.grammars.clone()) {
+                (Some(_), _) => st.editor.message = "grammars are already being built".into(),
+                (None, None) => st.editor.message = "no state dir for grammars".into(),
+                (None, Some(dir)) => {
+                    let specs = st.editor.languages.specs.iter().filter(|s| s.grammar.is_some()).cloned().collect();
+                    self.grammar_job = Some(build_grammars(specs, dir, self.proxy.clone()));
+                }
+            }
+        }
+        let Some(st) = self.st.as_mut() else { return };
+        st.window.request_redraw();
+    }
+
+    /// `--bench`: the next key when it is due, the numbers after each run.
+    fn bench_step(&mut self, el: &ActiveEventLoop) {
+        let (Some(b), Some(st)) = (&mut self.bench, &mut self.st) else { return };
+        match b.step(Instant::now(), self.key_at) {
+            bench::Step::Wait => {}
+            bench::Step::Setup(k) => {
+                if k == "i" {
+                    // The first run: by now the window has its size and its monitor.
+                    let hz = st.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(String::new(), |m| format!(", {:.0} Hz: a frame every {:.1} ms", m as f32 / 1000.0, 1e6 / m as f32));
+                    println!("prowl {}\n{} at {}x{}, {:?}{hz}", prowl_core::VERSION, st.editor.buf().name(), st.config.width, st.config.height, st.config.present_mode);
+                }
+                if !k.is_empty() {
+                    st.editor.key(k, Some(k).filter(|k| k.len() == 1));
+                }
+                st.window.request_redraw();
+                self.frame_cpu = Samples::default();
+                self.frame_interval = Samples::default();
+            }
+            bench::Step::Key(k) => self.press(Some(k.into()), Some(k).filter(|k| k.len() == 1)),
+            bench::Step::Done(name) => {
+                println!("\n{name}");
+                for (what, s) in [("key to screen", &mut self.key_to_present), ("frame cpu", &mut self.frame_cpu), ("between frames", &mut self.frame_interval)] {
+                    println!("  {what:<15} {}", std::mem::take(s).summary());
+                }
+            }
+            bench::Step::Stuck => {
+                eprintln!("prowl: the window was hidden or covered, so nothing was drawn: keep it visible");
+                self.failed = true;
+                el.exit();
+            }
+            bench::Step::End => el.exit(),
+        }
     }
 
     fn reload_theme(&mut self) {
@@ -590,7 +666,10 @@ impl ApplicationHandler<Wake> for App {
         // Safe: the display outlives the clipboard, which is dropped with the editor before the window.
         let clipboard = unsafe { prowl_ui::Clipboard::new(window.display_handle().ok().map(|h| h.as_raw())) };
         let mut errors = Vec::new();
-        let buffers = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
+        let mut buffers: Vec<Buffer> = self.files.iter().filter_map(|p| Buffer::open(p).map_err(|e| errors.push(format!("{}: {e}", p.display()))).ok()).collect();
+        if self.benching && buffers.is_empty() {
+            buffers.push(Buffer::new(&bench::sample(), Some("bench.rs".into()))); // never saved
+        }
         let mut editor = Editor::new(buffers, Box::new(SystemClipboard(clipboard)));
         editor.languages.dir = config_dir();
         editor.languages.grammars = grammar_dir();
@@ -622,23 +701,28 @@ impl ApplicationHandler<Wake> for App {
             if editor.buffers[i].syntax.is_none() {
                 editor.attach_syntax(i);
             }
-            if editor.buffers[i].lsp.is_none() {
+            if editor.buffers[i].lsp.is_none() && !(self.benching && self.files.is_empty()) {
                 editor.attach_lsp(i);
             }
         }
         if !said.is_empty() {
             editor.message = said;
         }
-        if self.files.is_empty() && editor.search.opts.startup_dashboard {
+        if self.files.is_empty() && !self.benching && editor.search.opts.startup_dashboard {
             editor.start_dashboard(); // after init.lua: it shows the keys in effect
         }
-        editor.start_project();
+        if !self.benching {
+            editor.start_project(); // it may ask, and take the keys
+        }
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
         let status = StatusBar::new(&window, &device, config.format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
         watch(files, config_dir().into_iter().flat_map(|d| [d.join("themes"), d.join("plugins")]).collect(), self.proxy.clone());
         let mut st = State { editor, renderer, status, surface, device, queue, config, window, fonts: Default::default() };
         apply_fonts(&mut st, &self.theme);
+        if self.benching {
+            self.bench = Some(bench::Bench::new());
+        }
         self.st = Some(st);
     }
 
@@ -672,6 +756,7 @@ impl ApplicationHandler<Wake> for App {
     /// The timers: a resting pointer asks for a hover, a scroll bar starts to fade out.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.run_plugins();
+        self.bench_step(el);
         let due = |d: Option<Instant>| d.is_some_and(|d| Instant::now() >= d);
         if due(self.hover_due) {
             self.hover_due = None;
@@ -690,7 +775,7 @@ impl ApplicationHandler<Wake> for App {
                 st.window.request_redraw(); // it fades out
             }
         }
-        el.set_control_flow([self.hover_due, self.bar_due, self.plugins.due()].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        el.set_control_flow([self.hover_due, self.bar_due, self.plugins.due(), self.bench.as_ref().map(|b| b.due)].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -705,6 +790,12 @@ impl ApplicationHandler<Wake> for App {
             _ => {}
         }
         match event {
+            // The bench has the keys, and nothing in it is worth asking about.
+            WindowEvent::KeyboardInput { .. } if self.benching => {}
+            WindowEvent::CloseRequested if self.benching => {
+                self.failed = true;
+                el.exit();
+            }
             WindowEvent::CloseRequested => {
                 st.editor.run(Editor::request_quit);
                 st.window.request_redraw();
@@ -740,35 +831,7 @@ impl ApplicationHandler<Wake> for App {
                 if key.is_none() && text.is_none() {
                     return;
                 }
-                self.key_at.get_or_insert_with(Instant::now);
-                st.editor.key(key.as_deref().unwrap_or_default(), text);
-                if self.keylog {
-                    eprintln!("  -> key={key:?} text={text:?} mode={} pending={:?}", st.editor.mode_name(), st.editor.vim.pending);
-                }
-                self.run_plugins(); // before the next key: a command may change where it goes
-                let st = self.st.as_mut().unwrap();
-                if st.editor.reload_theme {
-                    st.editor.reload_theme = false;
-                    self.reload_config();
-                    self.reload_theme();
-                }
-                let st = self.st.as_mut().unwrap();
-                if let Some(name) = st.editor.theme_request.take() {
-                    self.set_theme(name);
-                }
-                let st = self.st.as_mut().unwrap();
-                if std::mem::take(&mut st.editor.update_grammars) {
-                    match (&self.grammar_job, st.editor.languages.grammars.clone()) {
-                        (Some(_), _) => st.editor.message = "grammars are already being built".into(),
-                        (None, None) => st.editor.message = "no state dir for grammars".into(),
-                        (None, Some(dir)) => {
-                            let specs = st.editor.languages.specs.iter().filter(|s| s.grammar.is_some()).cloned().collect();
-                            self.grammar_job = Some(build_grammars(specs, dir, self.proxy.clone()));
-                        }
-                    }
-                }
-                let Some(st) = self.st.as_mut() else { return };
-                st.window.request_redraw();
+                self.press(key, text);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let last = self.pointer;
@@ -1420,6 +1483,14 @@ impl ApplicationHandler<Wake> for App {
 }
 
 fn main() {
+    let cli = cli::parse(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+        eprintln!("prowl: {e}");
+        std::process::exit(2);
+    });
+    if let Some(text) = cli.print {
+        println!("{text}");
+        return;
+    }
     let event_loop = EventLoop::<Wake>::with_user_event().build().unwrap();
     let theme_path = user_theme_path();
     let init_path = config_dir().map(|d| d.join("init.lua"));
@@ -1434,7 +1505,8 @@ fn main() {
         Err(e) => (load_theme("dark", None).expect("built-in theme"), Some(format!("theme: {e}"))),
     };
     let mut app = App {
-        files: std::env::args_os().skip(1).map(PathBuf::from).collect(),
+        files: cli.files,
+        benching: cli.bench,
         theme,
         theme_name,
         theme_path,
@@ -1482,7 +1554,13 @@ fn main() {
         frame_cpu: Samples::default(),
         frame_interval: Samples::default(),
         bench_keys: env("PROWL_BENCH_KEYS"),
+        bench: None,
+        failed: false,
         keylog: std::env::var_os("PROWL_KEYLOG").is_some(),
     };
     event_loop.run_app(&mut app).unwrap();
+    if app.failed {
+        drop(app); // ends the language servers
+        std::process::exit(1);
+    }
 }
