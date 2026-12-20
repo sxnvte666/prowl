@@ -663,6 +663,30 @@ impl Editor {
         });
     }
 
+    /// Pushes; without a remote it asks for one first.
+    fn git_push(&mut self, args: &'static [&'static str]) {
+        let Some(g) = self.git() else { return };
+        if git(&g.root, &["remote"]).is_ok_and(|r| r.trim().is_empty()) {
+            self.palette = Some(Palette::new(crate::palette::Kind::Remote, Vec::new(), String::new()));
+            return;
+        }
+        self.git_net("push", args);
+    }
+
+    /// Enter in that prompt: adds the URL as `origin` when there is a repository to reach, and pushes
+    /// the branch there, setting it as upstream.
+    pub(crate) fn git_remote_add(&mut self, url: &str) {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        self.git_job("push", move |root| {
+            git(root, &["ls-remote", "--", &url])?; // a mistyped one is not kept
+            git(root, &["remote", "add", "--", "origin", &url])?;
+            git(root, &["push", "-u", "origin", "HEAD"]).map_err(|e| format!("origin added, but {e}"))
+        });
+    }
+
     /// Runs `job` with the repository's root on a thread, one at a time; `git_poll` shows its result.
     fn git_job(&mut self, what: &'static str, job: impl FnOnce(&Path) -> Result<String, String> + Send + 'static) {
         let wake = self.lsp.wake.clone();
@@ -904,8 +928,8 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
                 e.git_on(STASHES, &["stash", "drop", "-q"]);
             }
         }),
-        ("git.push", |e| e.git_net("push", &["push"])),
-        ("git.push_upstream", |e| e.git_net("push", &["push", "-u", "{remote}", "HEAD"])),
+        ("git.push", |e| e.git_push(&["push"])),
+        ("git.push_upstream", |e| e.git_push(&["push", "-u", "{remote}", "HEAD"])),
         ("git.pull", |e| e.git_net("pull", &["pull"])),
         ("git.fetch", |e| e.git_net("fetch", &["fetch", "--all", "--prune"])),
         ("git.open", |e| {
@@ -1258,6 +1282,33 @@ mod tests {
             e.git_poll();
         }
         e.message.clone()
+    }
+
+    #[test]
+    fn a_push_without_a_remote_asks_for_one() {
+        let (t, run) = repo("push");
+        run(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let there = t.with_extension("bare");
+        let _ = std::fs::remove_dir_all(&there);
+        run(&["init", "-q", "--bare", &there.to_string_lossy()]);
+        let mut e = editor(Git::new(t.clone()));
+        let answer = |e: &mut Editor, url: &str| {
+            keys(e, "P p");
+            assert_eq!(e.palette.as_ref().map(|p| p.kind), Some(crate::palette::Kind::Remote));
+            e.palette.as_mut().unwrap().input = url.into();
+            wait(e, "enter")
+        };
+        answer(&mut e, "");
+        assert!(answer(&mut e, "/nonexistent/x.git").contains("does not"), "{}", e.message);
+        assert_eq!(run(&["remote"]), "", "a wrong one is not kept");
+        answer(&mut e, &there.to_string_lossy());
+        assert_eq!(e.git().unwrap().upstream.clone(), "up to date with origin/main", "{}", e.message);
+        run(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        wait(&mut e, "P p");
+        assert!(e.palette.is_none() && e.git().unwrap().upstream.starts_with("up to date"), "no question with a remote: {}", e.message);
+        for d in [&t, &there] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]

@@ -57,6 +57,8 @@ pub enum Kind {
     ClearHistory(bool),
     /// The git buffer's new branch name: no list.
     Branch,
+    /// A push without a remote: the URL of one to add, no list.
+    Remote,
     /// `git.submodule_add`'s prompts, by what they ask: no list.
     Submodule(&'static str),
     /// The debugger's prompts (debug.rs), by what they ask: no list.
@@ -311,6 +313,7 @@ impl Palette {
             Kind::ProjectName => "project name",
             Kind::ProjectPath => "project path",
             Kind::Branch => "new branch",
+            Kind::Remote => "no remote yet, add one (URL)",
             Kind::Agent => "agent",
             Kind::BuildDir => "build directory",
             Kind::BuildName => "configuration name (empty: build)",
