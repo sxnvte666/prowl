@@ -293,7 +293,7 @@ impl Editor {
             return self.side_page(pv);
         };
         self.buffers[bi].md = pv;
-        self.go_to_buffer(bi);
+        self.beside(bi);
     }
 
     /// Opens a page in a new pane on the right.
@@ -301,7 +301,14 @@ impl Editor {
         let mut b = Buffer::new("", None);
         b.md = pv;
         self.buffers.push(b);
-        let bi = self.buffers.len() - 1;
+        self.beside(self.buffers.len() - 1);
+    }
+
+    /// Goes to page `bi`, in a new pane on the right when no pane has it (any more).
+    fn beside(&mut self, bi: usize) {
+        if self.views.iter().any(|v| v.tabs.contains(&bi)) {
+            return self.go_to_buffer(bi);
+        }
         self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
         self.show_buffer(bi);
         self.views[self.focus].tabs = vec![bi];
@@ -312,7 +319,7 @@ impl Editor {
         match self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.help)) {
             Some(bi) => {
                 self.buffers[bi].md.as_mut().expect("checked").closing = false;
-                self.go_to_buffer(bi);
+                self.beside(bi);
             }
             None => {
                 let pv = Preview::help(HELP, &mut self.languages);
@@ -378,6 +385,8 @@ mod tests {
         }
         keys(&mut e, &["C-w", "w", "space", "f", "h"]);
         assert_eq!((e.buf().name().as_str(), e.views.len()), ("Help", 2), "goes to the one open");
+        keys(&mut e, &["C-w", "q", "space", "f", "h"]);
+        assert_eq!((e.buf().name().as_str(), e.views.len(), e.buffers.len()), ("Help", 2, 2), "beside again after its pane was closed");
         keys(&mut e, &["q"]);
         assert_eq!((e.views.len(), e.buffers.len()), (1, 1));
     }

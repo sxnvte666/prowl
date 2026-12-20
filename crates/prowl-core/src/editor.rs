@@ -822,6 +822,11 @@ impl Editor {
         }
     }
 
+    /// A pane shows `buf`, and no maximized one hides it.
+    pub(crate) fn in_view(&self, buf: usize) -> bool {
+        (0..self.views.len()).any(|v| self.views[v].buf == buf && self.maximized.is_none_or(|m| m.0 == v || self.max.target == 0.0))
+    }
+
     /// The next (or previous) tab of this pane.
     fn cycle_buffer(&mut self, forward: bool) {
         let v = &self.views[self.focus];

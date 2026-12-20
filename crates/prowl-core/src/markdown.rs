@@ -916,8 +916,15 @@ impl Editor {
     /// `markdown.preview`: opens a preview of this Markdown buffer to its right, or closes the
     /// one open (from the preview or its source).
     fn toggle_preview(&mut self) {
-        let bi = self.view().buf;
-        let open = if self.buffers[bi].md.is_some() { Some(bi) } else { self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.source == Some(bi))) };
+        let mut bi = self.view().buf;
+        let mut open = if self.buffers[bi].md.is_some() { Some(bi) } else { self.buffers.iter().position(|b| b.md.as_ref().is_some_and(|p| p.source == Some(bi))) };
+        if let Some(p) = open.filter(|p| !self.in_view(*p)) {
+            // Its pane was closed, or another one is maximized: nothing to fade out, a new one opens.
+            self.max.target = 0.0;
+            self.close_preview(p);
+            bi = self.view().buf;
+            open = None;
+        }
         if let Some(p) = open {
             let pv = self.buffers[p].md.as_deref_mut().expect("checked");
             if pv.fade.value == 0.0 {
@@ -1114,6 +1121,62 @@ mod tests {
         );
         assert_eq!(links, ["https://x.y"]);
         assert_eq!(images, [PathBuf::from("/doc/img/p.png")]);
+    }
+
+    struct NoClip;
+    impl crate::editor::Clipboard for NoClip {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: String) {}
+    }
+
+    /// Draws as the UI does: the panes in view fade, then what faded out closes.
+    fn frames(e: &mut Editor) {
+        let area = crate::layout::Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+        for _ in 0..200 {
+            let mut panes = Vec::new();
+            e.step_panes(1.0 / 60.0, 100.0, area, 0.0, &mut panes);
+            for (v, _) in panes {
+                let b = e.views[v].buf;
+                if let Some(p) = &mut e.buffers[b].md {
+                    p.fade.target = if p.closing { 0.0 } else { 1.0 };
+                    p.fade.step(1.0 / 60.0, 100.0);
+                }
+            }
+            e.refresh_previews();
+        }
+    }
+
+    #[test]
+    fn a_closed_preview_opens_again_however_it_was_closed() {
+        for close in ["space m p", "C-w l q", "C-w l C-w q", "C-w l space b d", "click x", "C-w l :", "C-w m"] {
+            let mut e = Editor::new(vec![Buffer::new("# a\n", Some("/nonexistent/a.md".into()))], Box::new(NoClip));
+            let keys = |e: &mut Editor, ks: &str| ks.split(' ').for_each(|k| e.key(k, None));
+            let shown = |e: &Editor| e.views.iter().filter(|v| e.buffers[v.buf].md.is_some()).count();
+            keys(&mut e, "space m p");
+            frames(&mut e);
+            assert_eq!(shown(&e), 1);
+            match close {
+                "click x" => e.close_tab(1, 1),
+                "C-w l :" => {
+                    keys(&mut e, "C-w l :");
+                    e.key("q", Some("q"));
+                    keys(&mut e, "enter");
+                }
+                _ => keys(&mut e, close),
+            }
+            frames(&mut e);
+            if close != "C-w m" {
+                assert_eq!(shown(&e), 0, "closed by {close}");
+            }
+            keys(&mut e, "space m p");
+            frames(&mut e);
+            let want = if close.ends_with("b d") { 3 } else { 2 }; // it closes the tab, and leaves the pane to the file
+            let mut panes = Vec::new();
+            e.step_panes(0.0, 100.0, crate::layout::Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, 0.0, &mut panes);
+            assert_eq!((shown(&e), panes.len(), e.buffers.iter().filter(|b| b.md.is_some()).count()), (1, want, 1), "after {close}: {}", e.message);
+        }
     }
 
     #[test]
