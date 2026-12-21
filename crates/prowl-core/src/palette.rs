@@ -75,7 +75,7 @@ pub enum Kind {
     Keymap,
     /// `help.about`: version, commit, build date; keys like Keymap's.
     About,
-    /// `compile.override`: the compile command, filled in for editing.
+    /// `compile.run`: the compile command, filled in for editing.
     Compile,
     /// A script's list (`prowl.palette.open`): Enter gives it the row.
     List,

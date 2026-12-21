@@ -62,7 +62,7 @@ const TITLES: &[(&str, &str)] = &[
     ("color.increase_more", "Color: Increase More"),
     ("color.pick", "Pick Color"),
     ("command.line", "Command Line (:)"),
-    ("compile.override", "Override Compile Command"),
+    ("compile.again", "Recompile"),
     ("compile.run", "Compile"),
     ("completion.accept", "Completion: Accept"),
     ("completion.close", "Completion: Close"),

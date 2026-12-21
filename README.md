@@ -128,7 +128,7 @@ Every key, option and Lua function is in [`docs/README.LLM.md`](docs/README.LLM.
 ```lua
 prowl.theme.set("light")
 prowl.keymap.set("text.normal", "space w", "buffer.save")
-prowl.cc.set("cpp", "clang++", "-Wall -O0 -g")   -- SPC c c compiles the file and runs it
+prowl.cc.set("cpp", "clang++", "-Wall -O0 -g")   -- SPC c c compiles the file and runs it (edit the line first if you like)
 
 -- A language Prowl has never heard of
 prowl.language.set("python", {

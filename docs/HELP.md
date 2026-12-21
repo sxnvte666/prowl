@@ -221,7 +221,8 @@ Folding works without one:
 | Keys | What it does |
 |---|---|
 | `SPC t` | terminal; `Esc` gives the keys back to Prowl |
-| `SPC c c` | compile and run this file |
+| `SPC c c` | compile and run this file; asks for the command first |
+| `SPC c r` | the same again, without asking |
 | `SPC c b` | build the project (Meson, CMake) |
 | `SPC l g` | git |
 | `SPC l b` | who last changed this line |

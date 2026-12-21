@@ -640,7 +640,7 @@ impl Default for Keymaps {
             ("space m d", "markdown.toggle_details"),
             ("space c b", "build.open"),
             ("space c c", "compile.run"),
-            ("space c o", "compile.override"),
+            ("space c r", "compile.again"),
             ("space i c", "color.pick"),
             ("space d d", "debug.start"),
             ("space d g", "debug.start_gdb"),
