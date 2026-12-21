@@ -113,6 +113,8 @@ struct Glide {
     sel: Smooth,
     scroll: Smooth,
     height: Smooth,
+    /// The palette's input row, taller when a long line wraps.
+    head: Smooth,
     /// Place everything at once on the next frame.
     snap: bool,
     pose: poke::Pose,
@@ -180,6 +182,22 @@ pub struct Popups<'a> {
 /// Where a palette's caret goes: after the input's text up to it, which starts at `left`.
 fn caret_x(p: &egui::Painter, left: f32, pal: &Palette, font: &FontId) -> f32 {
     left + p.layout_no_wrap(pal.input[..pal.caret()].to_string(), font.clone(), Color32::PLACEHOLDER).size().x
+}
+
+/// A prompt's input (its suggestion dimmed behind it) wrapped to `width`, and its caret's place in it.
+/// shortcut: a line of more rows than the window is cut off at its end; scroll it when one gets that long.
+fn prompt_line(p: &egui::Painter, pal: &Palette, font: &FontId, theme: &Theme, width: f32) -> (std::sync::Arc<egui::Galley>, Pos2) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width.max(theme.ui_font_size);
+    job.append(&pal.input, 0.0, TextFormat::simple(font.clone(), color(theme.popup_text)));
+    if let Some(rest) = pal.suggestion() {
+        job.append(rest, 0.0, TextFormat::simple(font.clone(), color(theme.popup_muted)));
+    }
+    let galley = p.layout_job(job);
+    // Where a line wraps, the caret is before what comes next, not after what was.
+    let caret = egui::text::CCursor { index: pal.input[..pal.caret()].chars().count().into(), prefer_next_row: true };
+    let at = galley.pos_from_cursor(caret).center();
+    (galley, at)
 }
 
 /// Segments of a color picker bar's gradient.
@@ -696,7 +714,16 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let up = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
     let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding + g.pose.room(theme));
     let foot = if rows > 0 { theme.padding / 4.0 } else { 0.0 }; // keeps the last row off the rounded corners
-    let moving = g.to(rh * (1 + rows) as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
+    let prompt = p.layout_no_wrap(pal.prompt().into(), font.clone(), color(theme.popup_muted));
+    let input_x = top.x + theme.padding + prompt.size().x + theme.padding / 2.0;
+    let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, top.x + w - theme.padding - input_x));
+    let line_h = prompt.size().y;
+    g.head.target = rh + input.as_ref().map_or(0.0, |(t, _)| (t.size().y - line_h).max(0.0));
+    if g.fade.value == 0.0 || g.snap {
+        g.head.value = g.head.target;
+    }
+    let up = g.head.step(dt, theme.popup_anim_ms) | up;
+    let moving = g.to(g.head.target + rh * rows as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
     let frame = Rect::from_min_size(top, Vec2::new(w, g.height.value));
     let poked = g.pose.draw(p, frame, theme, dt);
     p.rect_filled(frame, theme.radius, color(theme.popup_bg));
@@ -704,11 +731,11 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     g.pose.draw_paws(p, frame, theme);
 
     let y = top.y + rh / 2.0;
-    let prompt = p.text(Pos2::new(top.x + theme.padding, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_muted));
+    p.galley(Pos2::new(top.x + theme.padding, y - line_h / 2.0), prompt, Color32::PLACEHOLDER);
     if let Some(c) = &pal.pick {
         // The color picker: a swatch and the color as it will be written, in place of the input.
         let sw = theme.ui_font_size * 1.2;
-        let r = Rect::from_min_size(Pos2::new(prompt.right() + theme.padding / 2.0, y - sw / 2.0), Vec2::splat(sw));
+        let r = Rect::from_min_size(Pos2::new(input_x, y - sw / 2.0), Vec2::splat(sw));
         p.rect_filled(r, theme.radius / 2.0, picked(c.rgba()));
         p.rect_stroke(r, theme.radius / 2.0, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
         let value = p.text(Pos2::new(r.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, c.text(), font.clone(), color(theme.popup_text));
@@ -717,16 +744,16 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         if at > value.right() + theme.padding {
             p.galley(Pos2::new(at, y - hint.size().y / 2.0), hint, color(theme.popup_muted));
         }
-    } else {
-        let input = p.text(Pos2::new(prompt.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-        let caret = caret_x(p, input.left(), pal, font);
-        if let Some(rest) = pal.suggestion() {
-            p.text(Pos2::new(caret, y), Align2::LEFT_CENTER, rest, font.clone(), color(theme.popup_muted));
-        }
-        p.rect_filled(Rect::from_min_size(Pos2::new(caret, y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
+    } else if let Some((text, caret)) = input {
+        // Cut to the rows the card has grown to so far.
+        let p = p.with_clip_rect(Rect::from_min_size(top, Vec2::new(w, g.head.value)).intersect(p.clip_rect()));
+        let at = Pos2::new(input_x, y - line_h / 2.0);
+        p.galley(at, text, Color32::PLACEHOLDER);
+        let caret = at + caret.to_vec2();
+        p.rect_filled(Rect::from_min_size(Pos2::new(caret.x, caret.y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
     }
 
-    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + rh), frame.max - Vec2::new(theme.border_width, foot));
+    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + g.head.value), frame.max - Vec2::new(theme.border_width, foot));
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
     *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), poked, ..Hits::default() };
@@ -2819,6 +2846,39 @@ mod tests {
         assert_eq!(fit_columns(vec![900.0, 60.0, 900.0], 460.0), [200.0, 60.0, 200.0]);
         assert_eq!(fit_columns(vec![100.0, 200.0], 400.0), [100.0, 200.0], "it fits: left alone");
         assert_eq!(fit_columns(vec![300.0, 300.0], 200.0), [100.0, 100.0]);
+    }
+
+    #[test]
+    fn a_long_prompt_wraps_and_its_window_grows() {
+        let mut t = Default::default();
+        prowl_lua::load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+        let theme = Theme::from_tokens(&t).unwrap();
+        let (ctx, font) = (egui::Context::default(), FontId::proportional(theme.ui_font_size));
+        let (mut g, mut hits) = (Glide::default(), Hits::default());
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let mut draw = |input: &str, frames: usize| {
+            let pal = Palette::new(Kind::Compile, Vec::new(), input.into());
+            for _ in 0..frames {
+                ctx.run_ui(Default::default(), |ui| {
+                    g.fade.target = 1.0;
+                    draw_palette(ui.painter(), screen, &theme, &font, &pal, &mut g, &mut hits, 0.02);
+                    g.fade.value = 1.0;
+                    let (text, caret) = prompt_line(ui.painter(), &pal, &font, &theme, 300.0);
+                    assert!(text.size().x <= 300.0 && caret.x <= 300.0, "{:?} {caret:?}", text.size());
+                    assert!(caret.y > text.size().y - theme.row_height, "the caret is on the last row");
+                })
+                .textures_delta
+                .clear();
+            }
+            hits.card.unwrap().height()
+        };
+        let one = draw("cc a.c", 100);
+        assert_eq!(one, theme.row_height);
+        let growing = draw(&"-Wall -Wextra ".repeat(20), 1);
+        let grown = draw(&"-Wall -Wextra ".repeat(20), 100);
+        assert!(one < growing && growing < grown, "{one} {growing} {grown}");
+        assert!(draw(&"x".repeat(400), 100) > one, "a word without spaces breaks too");
+        assert_eq!(draw("cc a.c", 100), one);
     }
 
     #[test]
