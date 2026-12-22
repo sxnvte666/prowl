@@ -182,6 +182,7 @@ fn folder(dir: &Path) -> String {
 pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
     let cmds: &[(&'static str, Command)] = &[
         ("project.open", Editor::list_projects),
+        ("project.count", Editor::count_code),
         ("project.list", Editor::list_projects),
         ("project.new", |e| e.ask(Kind::NewProject, "initialize a git repository? y/n".into(), "")),
     ];

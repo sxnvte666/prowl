@@ -119,6 +119,8 @@ pub struct Editor {
     pub compile: crate::compile::Compile,
     pub docs: crate::docs::Docs,
     pub man: crate::man::Man,
+    /// Where `project.count` sends its page, while it counts.
+    pub(crate) cloc: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// The open project's folder (project.rs), which is the working directory then.
     pub project: Option<std::path::PathBuf>,
     /// Where the recent files list is kept, set by the app (None: not kept).
@@ -302,6 +304,7 @@ impl Editor {
             compile: Default::default(),
             docs: Default::default(),
             man: Default::default(),
+            cloc: None,
             project: None,
             recent_file: None,
             api: Vec::new(),

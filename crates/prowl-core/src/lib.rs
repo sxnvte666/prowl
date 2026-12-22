@@ -8,6 +8,7 @@ pub mod anim;
 pub mod api;
 pub mod buffer;
 pub mod build;
+pub mod cloc;
 pub mod cmdline;
 pub mod color;
 pub mod comment;

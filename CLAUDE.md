@@ -36,6 +36,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 - The debugger (`F5`, `SPC d`) runs `lldb-dap` or `gdb -i dap` (GDB 14+)
 - `SPC a c` runs `claude` or `codex` (picked in the palette) in a terminal pane
 - Offline docs ("Download Docs" in the palette) are fetched from devdocs.io with `curl`
+- "Count Lines of Code" (`SPC p c`) runs `cloc`
 - Grep and the file finder run `rg`; the file manager's trash runs `gio trash` (needs a trash on that mount; it never deletes for good); its `R` and `X` run `git mv` and `git rm`; links in the Markdown preview open with `xdg-open`
 - Git test repository for manual-tests/checklists/git.md: `manual-tests/fixtures/git-repo.sh [part2|part3]` (rebuilds ~/dev/prowl-git-test, no remote)
 - Code buffers run `git` too (gutter marks, blame, hunks, states) when a buffer is shown or saved; "Git: Open on Remote" opens with `xdg-open`

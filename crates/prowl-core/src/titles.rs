@@ -376,6 +376,7 @@ const TITLES: &[(&str, &str)] = &[
     ("picker.scope", "Problems: Buffer or Project"),
     ("picker.show_all", "Problems: Show All"),
     ("plugin.list", "Plugins"),
+    ("project.count", "Count Lines of Code (cloc)"),
     ("project.list", "Recent Projects"),
     ("project.new", "Create Project"),
     ("project.open", "Open Project"),

@@ -263,7 +263,12 @@ impl Preview {
 
     /// Prowl's help, from its Markdown.
     pub(crate) fn help(text: &str, languages: &mut crate::syntax::Languages) -> Self {
-        let mut p = Self { help: true, ..Self::new(None, "Help".into()) };
+        Self { help: true, ..Self::text("Help".into(), text, languages) }
+    }
+
+    /// A page Prowl writes itself, from its Markdown.
+    pub(crate) fn text(title: String, text: &str, languages: &mut crate::syntax::Languages) -> Self {
+        let mut p = Self::new(None, title);
         p.parse(text, Path::new(""), languages, &None);
         p
     }

@@ -633,6 +633,7 @@ impl Default for Keymaps {
             ("space p o", "project.open"),
             ("space p l", "project.list"),
             ("space p n", "project.new"),
+            ("space p c", "project.count"),
             ("space b d", "buffer.close"),
             ("space k m", "help.keymap"),
             ("space .", "files.open_here"),

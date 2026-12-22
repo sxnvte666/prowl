@@ -204,6 +204,7 @@ Folding works without one:
 | `Ctrl+S` | save |
 | `Ctrl+Q` | quit |
 | `SPC p o` | open a project |
+| `SPC p c` | count its lines of code, by language |
 
 ## Panes
 
