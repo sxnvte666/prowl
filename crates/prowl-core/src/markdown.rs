@@ -242,8 +242,8 @@ impl Preview {
         Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false, find: None, top: 0, starts: Vec::new(), view: 0..0, reveal: false }
     }
 
-    /// A docs page from its HTML, at `anchor` or scrolled to `scroll`.
-    pub(crate) fn page(title: String, html: &str, doc: crate::docs::Page, anchor: &str, scroll: f32, languages: &mut crate::syntax::Languages) -> Self {
+    /// A docs or man page from its HTML, at `anchor` or scrolled to `scroll`.
+    pub(crate) fn page(title: String, html: &str, doc: Option<crate::docs::Page>, anchor: &str, scroll: f32, languages: &mut crate::syntax::Languages) -> Self {
         let mut p = Parsing { doc: true, ..Default::default() };
         p.html(html, 0, Path::new(""), &mut |_| Image::default());
         p.flush();
@@ -252,8 +252,13 @@ impl Preview {
                 *hl = highlight(languages, &lang, code);
             }
         }
+        for (id, b) in &p.ids {
+            if let Some(b) = p.blocks.get_mut(*b) {
+                b.anchor.get_or_insert_with(|| id.clone());
+            }
+        }
         let goto = p.ids.get(anchor).map(|b| (*b).min(p.blocks.len().saturating_sub(1)));
-        Self { blocks: p.blocks, links: p.links, details: p.details, goto, doc: Some(doc), scroll: Smooth { value: scroll, target: scroll }, ..Self::new(None, title) }
+        Self { blocks: p.blocks, links: p.links, details: p.details, goto, doc, scroll: Smooth { value: scroll, target: scroll }, ..Self::new(None, title) }
     }
 
     /// Prowl's help, from its Markdown.
@@ -1082,7 +1087,10 @@ impl Editor {
 
     /// Buffer `bi` shows `p`; what was selected there no longer is.
     pub(crate) fn set_preview(&mut self, bi: usize, p: Box<Preview>) {
-        self.buffers[bi] = Buffer::preview(p);
+        let b = &mut self.buffers[bi];
+        let (man, label) = (b.man.take(), b.label.take());
+        *b = Buffer::preview(p);
+        (b.man, b.label) = (man, label);
         let len = self.buffers[bi].rope.len_chars();
         for v in self.views.iter_mut().filter(|v| v.buf == bi) {
             v.sel = Sel::at(v.sel.head.min(len));
@@ -1170,6 +1178,9 @@ impl Editor {
         }
         if p.doc.is_some() {
             return self.docs_follow(buf, &url);
+        }
+        if let Some(page) = url.strip_prefix(crate::man::LINK) {
+            return self.man_ex(page);
         }
         let (file, anchor) = url.split_once('#').unwrap_or((&url, ""));
         if file.is_empty() {
@@ -1422,7 +1433,7 @@ mod tests {
         let html = "<h1 id=\"t\">printf</h1> <table><tr><th>\n<b>Header</b> <a href=\"../x\">x</a></th></tr> <tr><td>\n<pre data-language=\"c\">int f(\n  a );\n</pre>\n</td><td><table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table></td></tr></table>\
             <ol><li><p>one</p><ul><li>in</li></ul></li><li id=\"two\">two</li></ol><dl><dt><code>k</code></dt><dd>def</dd></dl><svg><text>no</text></svg>\
             <details><summary><h3>More</h3></summary><pre data-language=\"c\"><span>a</span> &lt; b;\n\n  c</pre></details><summary id=\"s\">’quoted’</summary><img src=\"x.png\" alt=\"pic\">";
-        let page = |anchor| Preview::page("t".into(), html, Default::default(), anchor, 0.0, &mut Default::default());
+        let page = |anchor| Preview::page("t".into(), html, None, anchor, 0.0, &mut Default::default());
         let p = page("two");
         let show: Vec<String> = p
             .blocks

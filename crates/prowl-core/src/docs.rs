@@ -288,7 +288,7 @@ impl Editor {
             Ok(h) => h,
             Err(e) => return self.message = format!("{title}: {e}"),
         };
-        let pv = Box::new(Preview::page(title, &html, page, anchor, scroll.unwrap_or(0.0), &mut self.languages));
+        let pv = Box::new(Preview::page(title, &html, Some(page), anchor, scroll.unwrap_or(0.0), &mut self.languages));
         let Some(bi) = open else {
             return self.side_page(pv);
         };

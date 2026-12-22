@@ -1,7 +1,7 @@
 //! Man pages (decision 0019): every page of the man path in a palette, `name(section)` with what
-//! the section holds; the one picked rendered by `man` on a thread and shown as plain text in a
-//! pane on the right, an ordinary text buffer (layer `man`), so Vim's keys search and copy in it.
-//! shortcut: plain text, no bold or links drawn; render into the docs pane once it can select text.
+//! the section holds; the one picked rendered by `mandoc` on a thread and shown in the preview's
+//! pane on the right (layer `man`), its references as links. Without `mandoc`: `man`'s plain text
+//! in a text buffer.
 
 use std::{
     collections::HashMap,
@@ -12,18 +12,31 @@ use std::{
 use crate::{
     buffer::{Buffer, Sel},
     editor::Editor,
+    markdown::Preview,
     palette::{Kind, Palette},
 };
 
-/// The page a man buffer shows, and those Backspace goes back to with the cursor there.
+/// What the links to other pages start with, before `printf(3)`.
+pub(crate) const LINK: &str = "man:";
+
+/// Where a page was left: the cursor (a char), and a rendered one's scroll.
+type At = (usize, f32);
+
+/// The page a man buffer shows, and those Backspace goes back to.
 pub struct Page {
     pub name: String,
-    back: Vec<(String, usize)>,
+    back: Vec<(String, At)>,
 }
 
-/// What a rendering thread sends: the page (`printf(3)`), where the cursor goes, the pages to go
-/// back to, and its text.
-type News = (String, usize, Vec<(String, usize)>, Result<String, String>);
+/// A page as rendered: `mandoc`'s HTML, or `man`'s text.
+enum Rendered {
+    Html(String),
+    Text(String),
+}
+
+/// What a rendering thread sends: the page (`printf(3)`), where it opens, the pages to go back to,
+/// and the page itself.
+type News = (String, At, Vec<(String, At)>, Result<Rendered, String>);
 
 pub struct Man {
     /// Every page (name, section), listed when the palette opens.
@@ -84,6 +97,62 @@ fn pages(path: &str) -> Vec<(String, String)> {
 fn man_path() -> String {
     let out = Command::new("manpath").arg("-q").stderr(Stdio::null()).output();
     out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|| "/usr/local/share/man:/usr/share/man".into())
+}
+
+/// `mandoc`'s HTML of a page, for the preview; None when it cannot (not installed, a page it does
+/// not read): `render` can.
+fn html(name: &str, sec: &str) -> Option<String> {
+    let quiet = |c: &mut Command| c.stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok();
+    let out = Command::new("man").args(["-w", sec, name]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let file = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
+    let unzip = match file.rsplit('.').next()? {
+        "gz" | "Z" => "gzip",
+        "bz2" => "bzip2",
+        "xz" | "lzma" => "xz",
+        "zst" => "zstd",
+        _ => "",
+    };
+    let mut source = None;
+    let input: Stdio = if unzip.is_empty() {
+        std::fs::File::open(&file).ok()?.into()
+    } else {
+        source.insert(quiet(Command::new(unzip).args(["-dc", &file]).stdin(Stdio::null()))?).stdout.take()?.into()
+    };
+    let out = quiet(Command::new("mandoc").args(["-T", "html", "-O", "fragment"]).stdin(input)).and_then(|m| m.wait_with_output().ok());
+    source.into_iter().for_each(|mut s| drop(s.wait()));
+    tidy(&String::from_utf8_lossy(&out?.stdout), sec)
+}
+
+/// `mandoc`'s HTML as the preview shows it: references like `printf(3)` as links, headings and
+/// options no links to themselves, line breaks in code not doubled, code in the language the
+/// section is about, no page header, the footer as a line. None when the page is not whole.
+fn tidy(html: &str, sec: &str) -> Option<String> {
+    let re = |s: &str| regex::Regex::new(s).expect("valid");
+    let body = &html[html.find("<div class=\"manual-text\">")?..];
+    let (body, foot) = body.split_once("<table class=\"foot\">").unwrap_or((body, ""));
+    // The second: it includes another page, which mandoc only names (`bash_builtins(1)`).
+    if !body.contains("<h1") || body.contains("<p class=\"Pp\">See the file man") {
+        return None;
+    }
+    let lang = match sec {
+        "3pm" => "perl",
+        s if s.starts_with(['2', '3']) => "c",
+        _ => "",
+    };
+    let body = re(r"(?s)<pre[^>]*>(.*?)</pre>").replace_all(body, |c: &regex::Captures| format!("<pre data-language=\"{lang}\">{}</pre>", c[1].replace("<br/>\n", "")));
+    // A command's synopsis is a table only to indent it.
+    let cells = re(r"</?t(able|r|d)[^>]*>");
+    let body = re(r#"(?s)<table class="Nm">.*?</table>"#).replace_all(&body, |c: &regex::Captures| format!("<p>{}</p>", cells.replace_all(&c[0], " ")));
+    // A reference, its name bold or not; else a tag, so that nothing in one is taken for a reference.
+    let body = re(r"(?:<[bi]>)?([\w.:+-]+)(?:</[bi]>)?\((\d\w*)\)|<[^>]*>").replace_all(&body, |c: &regex::Captures| match (c.get(1), &c[0]) {
+        (Some(name), all) => format!("<a href=\"{LINK}{}({})\">{all}</a>", name.as_str(), &c[2]),
+        (None, tag) if tag.starts_with("<a class=\"permalink\"") => String::new(),
+        (None, tag) => tag.into(),
+    });
+    let foot = re("<[^>]*>").replace_all(foot, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    // Sections as a document's second level: there are many, and the tab has the title.
+    let body = re(r"(</?h)([12])").replace_all(&body, |c: &regex::Captures| format!("{}{}", &c[1], if &c[2] == "1" { 2 } else { 3 }));
+    Some(format!("{body}<hr><p>{foot}</p>"))
 }
 
 /// `man`'s text of a page, plain: no overstruck bold or underline, no color codes.
@@ -166,10 +235,10 @@ impl Editor {
         match found[..] {
             [(n, s)] => {
                 let (n, s) = (n.clone(), s.clone());
-                self.man_show(&n, &s, None, 0);
+                self.man_show(&n, &s, None, (0, 0.0));
             }
             // `man` itself may still know it: a section it lists under another number, a link.
-            [] if sec.is_some() => self.man_show(name, sec.unwrap_or_default(), None, 0),
+            [] if sec.is_some() => self.man_show(name, sec.unwrap_or_default(), None, (0, 0.0)),
             [] => {
                 self.man_open(name);
                 self.message = format!("no man page named {name}");
@@ -199,35 +268,39 @@ impl Editor {
     /// Enter in the palette, on row `i`.
     pub(crate) fn man_accept(&mut self, i: usize) {
         if let Some((n, s)) = self.man.pages.get(i).cloned() {
-            self.man_show(&n, &s, None, 0);
+            self.man_show(&n, &s, None, (0, 0.0));
         }
     }
 
-    /// Renders a page on a thread; `man_poll` shows it with the cursor at `at` (a char), and
+    /// Renders a page on a thread; `man_poll` shows it where `at` says, and
     /// `back` as the pages to go back to (None: those of the page shown, and it).
-    fn man_show(&mut self, name: &str, sec: &str, back: Option<Vec<(String, usize)>>, at: usize) {
+    fn man_show(&mut self, name: &str, sec: &str, back: Option<Vec<(String, At)>>, at: At) {
         // The page open (in any pane) goes on the pages to go back to.
         let back = back.unwrap_or_else(|| {
             let Some(bi) = self.buffers.iter().position(|b| b.man.is_some()) else { return Vec::new() };
             let head = self.views.iter().find(|v| v.buf == bi).map_or(0, |v| v.sel.head);
+            let scroll = self.buffers[bi].md.as_ref().map_or(0.0, |p| p.scroll.target);
             let p = self.buffers[bi].man.as_ref().expect("found");
-            p.back.iter().cloned().chain([(p.name.clone(), head)]).collect()
+            p.back.iter().cloned().chain([(p.name.clone(), (head, scroll))]).collect()
         });
         let width = self.man_width();
         let (name, sec, tx, wake) = (name.to_string(), sec.to_string(), self.man.tx.clone(), self.lsp.wake.clone());
         std::thread::spawn(move || {
-            let text = render(&name, &sec, width);
-            let _ = tx.send((format!("{name}({sec})"), at, back, text));
+            let page = html(&name, &sec).map(Rendered::Html).map_or_else(|| render(&name, &sec, width).map(Rendered::Text), Ok);
+            let _ = tx.send((format!("{name}({sec})"), at, back, page));
             if let Some(w) = wake {
                 w();
             }
         });
     }
 
-    /// Columns to render at: the man pane's, else half the focused one's (the pane it splits off).
+    /// Columns to render at: the man pane's or its neighbor's, else half the focused one's (the pane it splits off).
     /// shortcut: a pane resized later wraps the page's lines; render again on resize if that bothers.
     fn man_width(&self) -> usize {
-        let shown = self.buffers.iter().find(|b| b.man.is_some() && b.wrap.get() > 0).map(|b| b.wrap.get());
+        let wrap = |b: &Buffer| Some(b.wrap.get()).filter(|w| *w > 0);
+        // A rendered page has no columns: those of the text beside it, about as wide.
+        let rendered = self.buffers.iter().any(|b| b.man.is_some() && b.md.is_some());
+        let shown = self.buffers.iter().filter(|b| b.man.is_some()).find_map(wrap).or_else(|| self.views.iter().filter(|_| rendered).find_map(|v| wrap(&self.buffers[v.buf])));
         let cols = shown.unwrap_or_else(|| (self.buf().wrap.get() / 2).saturating_sub(4));
         if cols == 0 { 80 } else { cols.clamp(40, 120) - 1 }
     }
@@ -235,16 +308,16 @@ impl Editor {
     /// Shows what the rendering threads sent. True when there was something.
     pub fn man_poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((name, at, back, text)) = self.man.rx.try_recv() {
+        while let Ok((name, at, back, page)) = self.man.rx.try_recv() {
             changed = true;
-            let text = match text {
-                Ok(t) => t,
+            let mut b = match page {
+                Ok(Rendered::Html(h)) => Buffer::preview(Box::new(Preview::page(name.clone(), &h, None, "", at.1, &mut self.languages))),
+                Ok(Rendered::Text(t)) => Buffer::new(&t, None),
                 Err(e) => {
                     self.message = e;
                     continue;
                 }
             };
-            let mut b = Buffer::new(&text, None);
             b.label = Some("man".into());
             b.man = Some(Box::new(Page { name, back }));
             let bi = match self.buffers.iter().position(|b| b.man.is_some()) {
@@ -259,7 +332,7 @@ impl Editor {
             };
             self.beside(bi);
             self.vim.mode = crate::modal::Mode::Normal;
-            let at = at.min(self.buf().rope.len_chars());
+            let at = at.0.min(self.buf().rope.len_chars());
             self.set_sel(Sel::at(at));
             self.clamp_cursor();
             self.message.clear();
@@ -267,14 +340,18 @@ impl Editor {
         changed
     }
 
-    /// `man.follow`: the page of the `name(section)` under the cursor.
+    /// `man.follow`: the page of the `name(section)` under the cursor; in a rendered page that is
+    /// where the search is, or the selection's end.
     fn man_follow(&mut self) {
-        let rope = &self.buf().rope;
         let head = self.view().sel.head;
+        if self.buf().md.as_ref().is_some_and(|p| !p.view.contains(&head)) {
+            return self.message = "search for a page reference first, or click it".into();
+        }
+        let rope = &self.buf().rope;
         let line = rope.char_to_line(head);
         let text = rope.line(line).to_string();
         match reference_at(&text, head - rope.line_to_char(line)) {
-            Some((n, s)) => self.man_show(&n, &s, None, 0),
+            Some((n, s)) => self.man_show(&n, &s, None, (0, 0.0)),
             None => self.message = "no page reference here, like printf(3)".into(),
         }
     }
@@ -291,7 +368,9 @@ impl Editor {
     /// `man.close`: the man page and its pane.
     fn man_close(&mut self) {
         let bi = self.view().buf;
-        if self.buffers[bi].man.is_some() {
+        if self.buffers[bi].md.is_some() {
+            self.run_name("markdown.preview"); // fades out
+        } else if self.buffers[bi].man.is_some() {
             self.close_panes(bi);
             self.remove_buffer(bi);
         }
@@ -365,9 +444,25 @@ mod tests {
     }
 
     #[test]
-    fn opens_follows_goes_back_and_copies() {
-        if Command::new("man").args(["-w", "3", "printf"]).output().is_ok_and(|o| !o.status.success()) || Command::new("man").arg("-w").output().is_err() {
-            return eprintln!("no man or no printf(3): skipped");
+    fn mandocs_html_gets_links_and_plain_code() {
+        let head = "<table class=\"head\"><tr><td>x(3)</td></tr></table>\n<div class=\"manual-text\">";
+        let h = "<h1 id=\"a(3)\"><a class=\"permalink\" href=\"#a(3)\">NAME</a></h1><p>see <b>feature_test_macros</b>(7), printf(3) or f(x)</p><pre>a\n<br/>\n  b</pre><table class=\"Nm\"><tr><td>cmd</td><td>-a</td></tr></table>";
+        let foot = "</div>\n<table class=\"foot\"><tr><td>2026</td>\n<td>Linux</td></tr></table>";
+        let out = tidy(&format!("{head}{h}{foot}"), "3").unwrap();
+        assert!(!out.contains("head") && out.contains("<h2 id=\"a(3)\">NAME</a></h2>"), "{out}");
+        assert!(out.contains("see <a href=\"man:feature_test_macros(7)\"><b>feature_test_macros</b>(7)</a>, <a href=\"man:printf(3)\">printf(3)</a> or f(x)"), "{out}");
+        assert!(out.contains("<pre data-language=\"c\">a\n  b</pre>") && out.ends_with("<hr><p>2026 Linux</p>"), "{out}");
+        let p = Preview::page("x".into(), &out, None, "", 0.0, &mut Default::default());
+        assert_eq!(p.links, ["man:feature_test_macros(7)", "man:printf(3)"]);
+        assert_eq!(tidy("", "3"), None);
+        assert_eq!(tidy(&format!("{head}{h}<p class=\"Pp\">See the file man1/bash.1.</p>{foot}"), "1"), None);
+        assert_eq!(tidy(&format!("{head}{foot}"), "3"), None, "nothing in it: man's text instead");
+    }
+
+    #[test]
+    fn opens_rendered_follows_and_goes_back() {
+        if html("printf", "3").is_none() {
+            return eprintln!("no mandoc or no printf(3): skipped");
         }
         let mut e = Editor::new(vec![Buffer::new("printf\n", None)], Box::new(NoClip));
         e.man_ex("printf");
@@ -377,22 +472,57 @@ mod tests {
         assert!(rows.contains(&"printf(3) Library Functions".to_string()), "{rows:?}");
         e.man_ex("3 printf");
         assert_eq!(shown(&mut e), "printf(3)");
-        assert_eq!((e.views.len(), e.focus), (2, 1), "in a pane on the right, focused");
-        assert!(e.buf().rope.to_string().contains("formatted output"));
-        assert!(!e.buf().dirty(), "nothing to save");
-        let text = e.buf().rope.to_string();
-        let at = text.find("feature_test_macros(7)").expect("printf(3) names it");
-        e.set_sel(Sel::at(text[..at].chars().count() + 3));
-        e.key("enter", None);
+        assert_eq!((e.views.len(), e.focus, e.mode_name()), (2, 1, "MAN"), "in a pane on the right, focused");
+        let len = e.buf().rope.len_chars();
+        let drawn = |e: &mut Editor, scroll: f32| {
+            let p = e.preview().unwrap();
+            (p.view, p.scroll.target) = (0..len, scroll);
+        };
+        // A click on a link, and back to where it was scrolled.
+        drawn(&mut e, 70.0);
+        let link = e.preview().unwrap().links.iter().position(|l| l == "man:feature_test_macros(7)").expect("printf(3) names it");
+        let bi = e.view().buf;
+        e.open_link(bi, link);
         assert_eq!(shown(&mut e), "feature_test_macros(7)");
         assert_eq!(e.views.len(), 2, "the same pane");
         e.key("backspace", None);
         assert_eq!(shown(&mut e), "printf(3)");
-        assert_eq!(e.view().sel.head, text[..at].chars().count() + 3, "back where it was");
-        e.key("y", None);
-        e.key("y", None);
-        assert!(e.vim.registers.get(&'"').is_some_and(|r| r.text.contains("feature_test_macros(7)")), "yy copies the line");
+        assert_eq!(e.preview().unwrap().scroll.target, 70.0);
+        // Enter on the search's match, and a copy.
+        drawn(&mut e, 0.0);
+        e.key("/", None);
+        e.key("", Some("feature_test"));
+        e.key("enter", None);
+        for k in ["v", "e", "y"] {
+            e.key(k, None);
+        }
+        assert_eq!(e.vim.registers[&'"'].text, "feature_test_macros");
+        e.key("enter", None);
+        assert_eq!(shown(&mut e), "feature_test_macros(7)");
+        e.run_name("op.delete");
+        e.key("escape", None);
+        e.key("backspace", None);
+        assert_eq!(shown(&mut e), "printf(3)");
         e.key("q", None);
         assert_eq!((e.views.len(), e.buffers.iter().any(|b| b.man.is_some())), (1, false), "q closes page and pane");
+    }
+
+    #[test]
+    fn without_mandoc_a_page_is_text() {
+        let mut e = Editor::new(vec![Buffer::new("x\n", None)], Box::new(NoClip));
+        let page = |e: &mut Editor, name: &str, at, back, text: &str| {
+            e.man.tx.send((name.into(), at, back, Ok(Rendered::Text(text.into())))).unwrap();
+            shown(e)
+        };
+        assert_eq!(page(&mut e, "a(3)", (0, 0.0), vec![], "A\n  see b(7)\n"), "a(3)");
+        assert_eq!((e.views.len(), e.focus, e.mode_name(), e.buf().dirty()), (2, 1, "NORMAL", false));
+        for k in ["j", "y", "y"] {
+            e.key(k, None);
+        }
+        assert_eq!(e.vim.registers[&'"'].text, "  see b(7)\n");
+        page(&mut e, "b(7)", (0, 0.0), vec![("a(3)".into(), (4, 0.0))], "B\n");
+        assert_eq!((e.views.len(), e.buffers.len()), (2, 2), "the same pane");
+        e.key("q", None);
+        assert_eq!((e.views.len(), e.buffers.len()), (1, 1));
     }
 }

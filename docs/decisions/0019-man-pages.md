@@ -15,4 +15,9 @@
   `man` renders on a thread (`bash(1)` takes 0.3 s). Enter on a `name(section)` opens that page in
   the same pane, Backspace goes back to where the cursor was, `q` closes page and pane. It is a
   scratch buffer: typing in it is possible and never saved.
-- **Later** (owner): render pages in the docs pane (bold, links) once that pane can select text.
+- **Rendered** (owner, 2026-12-22, once previews could select text, decision 0020): `man -w` finds the file,
+  `gzip`, `bzip2`, `xz` or `zstd` unpacks it, `mandoc -T html -O fragment` renders it (`bash(1)`: 75 ms, on the
+  thread) and `man.rs` tidies the HTML for the preview's pane: `name(section)` becomes a link (mandoc makes none), the
+  links of headings to themselves go, code in sections 2 and 3 is colored as C (a code block's own bold is lost). The
+  text buffer above stays for when `mandoc` is missing or a page includes another one (`.so`), which it only names: 11
+  of the owner's 14,400. Of 747 pages tried none failed.

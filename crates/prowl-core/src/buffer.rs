@@ -130,7 +130,7 @@ pub struct Buffer {
     pub debug: Option<Box<crate::debug::Pane>>,
     /// The start page (dashboard.rs); its text stays empty and it is never saved.
     pub dashboard: Option<Box<crate::dashboard::Dashboard>>,
-    /// A man page (man.rs): a text buffer otherwise, layer `man`.
+    /// A man page (man.rs), layer `man`: a preview, or a text buffer without `mandoc`.
     pub man: Option<Box<crate::man::Page>>,
     /// The name a script gave it, and its key layer; until it is saved to a file it is scratch.
     pub label: Option<String>,
@@ -246,6 +246,11 @@ impl Buffer {
         self.edit(0..n, &text, Sel::default(), Sel::default(), None);
         self.saved = self.current;
         Some(true)
+    }
+
+    /// Its text is not the one it was opened or saved with.
+    pub(crate) fn changed(&self) -> bool {
+        self.current != self.saved
     }
 
     pub fn dirty(&self) -> bool {

@@ -322,7 +322,7 @@ impl Editor {
         cmd(self);
         // A preview's text is only to select: a command from the palette that changed it is undone.
         let bi = self.view().buf;
-        if self.buffers[bi].dirty()
+        if self.buffers[bi].changed()
             && let Some(p) = self.buffers[bi].md.take()
         {
             self.set_preview(bi, p);
