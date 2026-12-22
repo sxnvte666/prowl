@@ -330,7 +330,7 @@ impl Palette {
             Kind::Color => "color",
             Kind::List => &self.list.1,
             Kind::Plugins => "plugins · Enter switches",
-            Kind::Compile => "compile command · ↑ ↓ earlier ones",
+            Kind::Compile => "compile command",
             Kind::Docs => "docs",
             Kind::DocsDownload => "download docs",
             Kind::DocsRemove => "remove docs",
