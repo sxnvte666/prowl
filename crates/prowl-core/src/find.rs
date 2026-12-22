@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -25,24 +25,45 @@ const MAX_RESULTS: usize = 10_000;
 const CONTEXT: usize = 5;
 const RECENT_MAX: usize = 200;
 
-/// A running `rg`: a thread reads its lines and sends rows in batches, waking the UI.
+/// A running search, `rg` or a pipeline (`fd | fzf`): a thread reads its lines and sends rows in
+/// batches, waking the UI.
 pub struct Job {
-    child: Child,
+    _children: Children,
     rx: mpsc::Receiver<Vec<(String, Loc)>>,
 }
 
-impl Drop for Job {
+#[derive(Debug, Default)]
+pub(crate) struct Children(Vec<Child>);
+
+impl Drop for Children {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        for c in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Children {
+    /// Runs `cmds`, each reading what the one before writes, and gives the last one's output.
+    pub(crate) fn pipe(cmds: Vec<Command>) -> std::io::Result<(Self, ChildStdout)> {
+        let mut children = Children(Vec::new());
+        let mut out = None;
+        for mut c in cmds {
+            c.stdin(out.take().map_or(Stdio::null(), Stdio::from)).stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut child = c.spawn().map_err(|e| std::io::Error::other(format!("{}: {e}", c.get_program().display())))?;
+            out = child.stdout.take();
+            children.0.push(child);
+        }
+        Ok((children, out.expect("a command, piped")))
     }
 }
 
 type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
 
-fn spawn(args: &[&str], parse: fn(&str) -> Option<(String, Loc)>, wake: Wake) -> std::io::Result<Job> {
-    let mut child = Command::new("rg").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let out = child.stdout.take().expect("piped");
+/// Runs `cmds`, each reading what the one before writes; `parse` makes a row of a line of the last one's.
+fn spawn(cmds: Vec<Command>, parse: impl Fn(&str) -> Option<(String, Loc)> + Send + 'static, wake: Wake) -> std::io::Result<Job> {
+    let (children, out) = Children::pipe(cmds)?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut batch = Vec::new();
@@ -72,21 +93,31 @@ fn spawn(args: &[&str], parse: fn(&str) -> Option<(String, Loc)>, wake: Wake) ->
         }
         send(&mut batch);
     });
-    Ok(Job { child, rx })
+    Ok(Job { _children: children, rx })
 }
 
-/// A line of `rg --files`.
-fn parse_file(line: &str) -> Option<(String, Loc)> {
-    (!line.is_empty()).then(|| (line.to_string(), Loc::file(PathBuf::from(line))))
+/// `program args…` in `dir` (empty: the working directory).
+fn command(program: &str, args: &[&str], dir: &Path) -> Command {
+    let mut c = Command::new(program);
+    c.args(args);
+    if !dir.as_os_str().is_empty() {
+        c.current_dir(dir);
+    }
+    c
+}
+
+/// A line of `rg --files` or `fd` run in `dir`.
+fn parse_file(line: &str, dir: &Path) -> Option<(String, Loc)> {
+    (!line.is_empty()).then(|| (line.to_string(), Loc::file(dir.join(line))))
 }
 
 /// A line of `rg --vimgrep`: `path:line:col:text`, col a 1-based byte column.
-fn parse_grep(line: &str) -> Option<(String, Loc)> {
+fn parse_grep(line: &str, dir: &Path) -> Option<(String, Loc)> {
     // shortcut: a path containing `:` is split wrong; switch to `rg --json` if that ever matters.
     let mut it = line.splitn(4, ':');
     let (path, l, c, text) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?.parse::<usize>().ok()?, it.next()?);
     let col = text.get(..c.saturating_sub(1)).map_or(0, |s| s.chars().count());
-    Some((text.trim().to_string(), Loc::new(PathBuf::from(path), l.saturating_sub(1), col, 0)))
+    Some((text.trim().to_string(), Loc::new(dir.join(path), l.saturating_sub(1), col, 0)))
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -98,6 +129,12 @@ fn lines(e: &Editor, path: &Path, from: usize, n: usize) -> Vec<String> {
     if let Some(b) = e.buffers.iter().find(|b| b.path.as_deref().is_some_and(|p| same(p, path))) {
         let end = (from + n).min(b.rope.len_lines());
         return (from.min(end)..end).map(|l| b.rope.line(l).to_string().trim_end_matches(['\n', '\r']).to_string()).collect();
+    }
+    if path.is_dir() {
+        return crate::palette::list_dir(&path.to_string_lossy()).into_iter().take(n).collect();
+    }
+    if !path.is_file() {
+        return Vec::new(); // reading a named pipe would wait forever
     }
     let Ok(f) = std::fs::File::open(path) else { return Vec::new() };
     BufReader::new(f).split(b'\n').map_while(Result::ok).skip(from).take(n).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string()).collect()
@@ -152,7 +189,7 @@ impl Editor {
     /// `SPC f f`: files under the working directory, hidden ones too, as `.gitignore` allows.
     fn open_files(&mut self) {
         self.open_picker(Kind::Files, Vec::new());
-        let job = spawn(&["--files", "--hidden", "-g", "!.git"], parse_file, self.lsp.wake.clone());
+        let job = spawn(vec![command("rg", &["--files", "--hidden", "-g", "!.git"], Path::new(""))], |l| parse_file(l, Path::new("")), self.lsp.wake.clone());
         self.start_job(job);
     }
 
@@ -161,19 +198,60 @@ impl Editor {
         self.open_picker(Kind::Grep, Vec::new());
     }
 
-    /// The picker's input changed: Grep searches again.
+    /// The file manager's searches, in the folder it shows (else the working directory): names by
+    /// `fd`'s regex, or fuzzily by `fzf`, which unlike the picker's own matcher sees every file
+    /// and not only the first `MAX_RESULTS`; or text by `rg`.
+    pub(crate) fn files_search_in(&mut self, kind: Kind) {
+        let (dir, hidden) = self.files.as_ref().map_or_else(|| (std::env::current_dir().unwrap_or_default(), false), |fm| (fm.dir.clone(), fm.hidden));
+        self.open_picker(kind, Vec::new());
+        if let Some(p) = &mut self.palette {
+            (p.dir, p.hidden) = (dir, hidden);
+        }
+        self.picker_input_changed();
+    }
+
+    /// `Z`: the folders `zoxide` knows, the most visited first. It is only asked, never told.
+    pub(crate) fn files_visited(&mut self) {
+        let here = self.files.as_ref().map_or_else(String::new, |fm| fm.dir.to_string_lossy().into_owned());
+        self.open_picker(Kind::FilesVisited, Vec::new());
+        let parse = |l: &str| (!l.is_empty()).then(|| (crate::palette::tilde(Path::new(l)), Loc::file(PathBuf::from(l))));
+        let job = spawn(vec![command("zoxide", &["query", "--list", "--exclude", &here], Path::new(""))], parse, self.lsp.wake.clone());
+        self.start_job(job);
+    }
+
+    /// The picker's input changed: Grep and the file manager's searches run again.
     pub(crate) fn picker_input_changed(&mut self) {
         self.ex_nav = None;
         self.ex_candidates();
         self.search_typed();
-        let Some(p) = self.palette.as_mut().filter(|p| p.kind == Kind::Grep) else { return };
+        let Some(p) = self.palette.as_mut().filter(|p| matches!(p.kind, Kind::Grep | Kind::FilesFind | Kind::FilesJump)) else { return };
         p.job = None;
-        p.clear();
-        if p.input.is_empty() {
-            return;
+        let (pattern, dir) = (p.input.clone(), p.dir.clone());
+        if p.kind == Kind::Grep {
+            p.clear();
+            if pattern.is_empty() {
+                return;
+            }
+            let rg = command("rg", &["--vimgrep", "--smart-case", "--hidden", "-g", "!.git", "-M", "500", "--", &pattern], &dir);
+            let job = spawn(vec![rg], move |l| parse_grep(l, &dir), self.lsp.wake.clone());
+            return self.start_job(job);
         }
-        let pattern = p.input.clone();
-        let job = spawn(&["--vimgrep", "--smart-case", "--hidden", "-g", "!.git", "-M", "500", "--", &pattern], parse_grep, self.lsp.wake.clone());
+        // The rows there are stay, filtered here, until the new ones come: no flicker.
+        p.stale = true;
+        p.refresh();
+        let mut fd = command("fd", &["--color", "never"], &dir);
+        if p.hidden {
+            fd.args(["--hidden", "--exclude", ".git"]);
+        }
+        let cmds = match p.kind {
+            Kind::FilesFind => {
+                fd.args(["--", &pattern]);
+                vec![fd]
+            }
+            _ if pattern.is_empty() => vec![fd],
+            _ => vec![fd, command("fzf", &[&format!("--filter={pattern}")], &dir)],
+        };
+        let job = spawn(cmds, move |l| parse_file(l, &dir), self.lsp.wake.clone());
         self.start_job(job);
     }
 
@@ -186,21 +264,26 @@ impl Editor {
             }
             Err(e) => {
                 self.palette = None;
-                self.message = format!("rg: {e}");
+                self.message = e.to_string();
             }
         }
     }
 
-    /// Takes the open picker's new `rg` results. True when there were any.
+    /// Takes the open picker's new results. True when there were any.
     pub fn picker_poll(&mut self) -> bool {
         let Some(p) = &mut self.palette else { return false };
         let Some(job) = &p.job else { return false };
-        let rows: Vec<_> = job.rx.try_iter().flatten().collect();
-        let any = !rows.is_empty();
-        if any {
-            p.extend(rows);
+        let batches: Vec<_> = job.rx.try_iter().collect();
+        let any = batches.iter().any(|b| !b.is_empty());
+        // The last batch comes even when empty: then nothing was found.
+        let fresh = !batches.is_empty() && std::mem::take(&mut p.stale);
+        if fresh {
+            p.clear();
         }
-        any
+        if any {
+            p.extend(batches.into_iter().flatten().collect());
+        }
+        any || fresh
     }
 
     /// `SPC f o`: files opened before, most recent first.
@@ -256,6 +339,9 @@ impl Editor {
             return self.go_to_buffer(i);
         }
         let loc = &p.locs[i];
+        if matches!(p.kind, Kind::FilesFind | Kind::FilesJump | Kind::FilesVisited) {
+            return self.files_reveal(&loc.path.clone());
+        }
         self.jump_to(&loc.path, loc.line, loc.col);
     }
 
@@ -308,10 +394,12 @@ impl Editor {
             self.palette.as_mut().expect("checked").hints = h;
         }
         if self.files.as_ref().is_some_and(|fm| fm.hints.is_empty()) {
-            let h = hints(self, &["files"], &[
+            let layer = self.files.as_ref().expect("checked").layer();
+            let h = hints(self, &[layer], &[
                 (&["files.down", "files.up"], "move"),
                 (&["files.mark"], "mark"),
-                (&["files.search"], "search"),
+                (&["files.find"], "find"),
+                (&["files.search"], if layer == "files" { "filter" } else { "search" }),
                 (&["files.parent"], "parent"),
                 (&["files.enter"], "open"),
                 (&["files.new"], "new"),
@@ -320,6 +408,7 @@ impl Editor {
                 (&["files.copy", "files.cut"], "copy / cut"),
                 (&["files.paste"], "paste"),
                 (&["files.toggle_hidden"], "hidden"),
+                (&["help.keymap"], "keys"),
                 (&["files.close"], "close"),
             ]);
             self.files.as_mut().expect("checked").hints = h;
@@ -463,12 +552,79 @@ mod tests {
     }
 
     #[test]
+    fn file_manager_searches_with_fd_fzf_and_rg() {
+        let root = std::env::temp_dir().join(format!("prowl-fmfd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        for f in ["main.rs", "src/deep/needle.rs", "src/other.txt", ".hidden.rs"] {
+            std::fs::write(root.join(f), format!("text of {f}\n")).unwrap();
+        }
+        assert!(Command::new("mkfifo").arg(root.join("pipe")).status().unwrap().success());
+        let mut e = Editor::new(vec![Buffer::open(&root.join("main.rs")).unwrap()], Box::new(NoClip));
+        // Presses `ks`, waits for the search they started, and gives the rows, sorted.
+        let press = |e: &mut Editor, ks: &[&str]| {
+            for k in ks {
+                e.key(k, (k.chars().count() == 1).then_some(*k));
+            }
+            let t = Instant::now();
+            while e.palette.as_ref().is_some_and(|p| p.stale) || (e.palette.as_ref().is_some_and(|p| p.kind == Kind::Grep && p.matches.is_empty() && !p.input.is_empty())) {
+                assert!(t.elapsed() < Duration::from_secs(10), "no answer");
+                e.picker_poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The rest of what came in more than one batch.
+            std::thread::sleep(Duration::from_millis(50));
+            e.picker_poll();
+            e.prepare_overlays(); // the preview of a named pipe must not wait for it
+            let p = e.palette.as_ref();
+            let mut rows: Vec<String> = p.map(|p| p.matches.iter().map(|m| p.item(m.0).to_string()).collect()).unwrap_or_default();
+            rows.sort();
+            rows
+        };
+        assert_eq!(press(&mut e, &["space", ".", "s"]), ["main.rs", "pipe", "src/", "src/deep/", "src/deep/needle.rs", "src/other.txt"]);
+        assert_eq!(press(&mut e, &["p", "i"]), ["pipe"]);
+        assert_eq!(press(&mut e, &["backspace", "backspace", "r", "s", "$"]), ["main.rs", "src/deep/needle.rs"], "a regex");
+        assert!(press(&mut e, &["x"]).is_empty());
+        let on = |e: &Editor| e.files.as_ref().unwrap().selected_path();
+        press(&mut e, &["escape", "z"]);
+        assert_eq!(press(&mut e, &["s", "d", "n", "d", "l"]), ["src/deep/needle.rs"], "fuzzy");
+        press(&mut e, &["enter"]);
+        assert_eq!((on(&e), e.palette.is_none()), (Some(root.join("src/deep/needle.rs")), true));
+        press(&mut e, &["h", "h", ".", "s"]);
+        assert_eq!(press(&mut e, &["h", "i", "d"]), [".hidden.rs"], "dotfiles when they are shown");
+        press(&mut e, &["escape", "S"]);
+        assert_eq!(press(&mut e, &["o", "t", "h", "e", "r"]), ["text of src/other.txt"]);
+        press(&mut e, &["enter"]);
+        assert_eq!((e.buf().name(), e.files.is_none()), ("other.txt".into(), true));
+        // `g space`: a path, folders completed.
+        press(&mut e, &["space", ".", "g", "space"]);
+        let p = e.palette.as_mut().unwrap();
+        assert!(p.input.ends_with("/src/"), "{}", p.input);
+        p.input = format!("{}/", root.display());
+        p.refresh();
+        assert_eq!(press(&mut e, &["d"]), Vec::<String>::new());
+        let p = e.palette.as_mut().unwrap();
+        p.input = format!("{}/sr", root.display());
+        p.refresh();
+        press(&mut e, &["enter"]);
+        assert_eq!(e.files.as_ref().unwrap().dir, root.join("src"));
+        e.files_reveal(&root.join(".hidden.rs"));
+        assert_eq!(on(&e), Some(root.join(".hidden.rs")));
+        e.files_reveal(&root.join("gone"));
+        assert!(e.message.contains("gone"), "{}", e.message);
+        e.files_reveal(&root.join("pipe"));
+        assert_eq!(on(&e), Some(root.join("pipe")), "selecting a named pipe does not hang");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn parses_rg_lines() {
-        let (text, loc) = parse_grep("src/a.rs:12:9:    let ñ = foo();").unwrap();
+        let (text, loc) = parse_grep("src/a.rs:12:9:    let ñ = foo();", Path::new("")).unwrap();
         assert_eq!((text.as_str(), loc.line, loc.col, loc.pos.as_str()), ("let ñ = foo();", 11, 8, "12:9"));
-        let (_, loc) = parse_grep("a.rs:1:7:ñañ x").unwrap();
+        let (_, loc) = parse_grep("a.rs:1:7:ñañ x", Path::new("/d")).unwrap();
+        assert_eq!(loc.path, Path::new("/d/a.rs"));
         assert_eq!(loc.col, 4, "byte column 7 is the 5th char");
-        assert!(parse_grep("garbage").is_none());
-        assert_eq!(parse_file("src/main.rs").unwrap().0, "src/main.rs");
+        assert!(parse_grep("garbage", Path::new("")).is_none());
+        assert_eq!(parse_file("src/main.rs", Path::new("")).unwrap().0, "src/main.rs");
     }
 }

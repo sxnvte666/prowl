@@ -13,10 +13,11 @@ pub enum Takes {
 }
 
 /// Every option: what is here is checked, exported and completed.
-pub const OPTIONS: [(&str, Takes); 9] = [
+pub const OPTIONS: [(&str, Takes); 10] = [
     ("build.env", Takes::Text("CXX=clang++")),
     ("cmdline.completion", Takes::Flag),
     ("debug.adapter", Takes::OneOf(&["lldb", "gdb"])),
+    ("files.legacy", Takes::Flag),
     ("regex.flavor", Takes::OneOf(&["vim", "rust"])),
     ("regex.ignorecase", Takes::Flag),
     ("regex.smartcase", Takes::Flag),
@@ -40,6 +41,8 @@ pub struct Opts {
     pub text_colors: bool,
     /// `startup.dashboard`: the start page when Prowl starts without files (else an empty buffer).
     pub startup_dashboard: bool,
+    /// `files.legacy`: the file manager with its keys and look from before yazi's (layer `files.legacy`).
+    pub files_legacy: bool,
     /// `build.env`: variables for the build buffer's configure, as `sh` takes them (`CXX=clang++`).
     pub build_env: String,
     /// `debug.adapter`: the adapter F5 starts (index in debug.rs's ADAPTERS).
@@ -48,7 +51,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, build_env: String::new(), debug_adapter: 0 }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, files_legacy: false, build_env: String::new(), debug_adapter: 0 }
     }
 }
 
@@ -60,6 +63,7 @@ impl Opts {
             "build.env" => &self.build_env,
             "cmdline.completion" => flag(self.cmdline_completion),
             "debug.adapter" => ["lldb", "gdb"][self.debug_adapter],
+            "files.legacy" => flag(self.files_legacy),
             "regex.flavor" => if self.rust { "rust" } else { "vim" },
             "regex.ignorecase" => flag(self.ignorecase),
             "regex.smartcase" => flag(self.smartcase),
@@ -95,6 +99,7 @@ impl Opts {
             }
             "cmdline.completion" => self.cmdline_completion = on,
             "debug.adapter" => self.debug_adapter = (value == "gdb") as usize,
+            "files.legacy" => self.files_legacy = on,
             "regex.flavor" => self.rust = value == "rust",
             "regex.ignorecase" => self.ignorecase = on,
             "regex.smartcase" => self.smartcase = on,

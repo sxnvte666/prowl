@@ -43,6 +43,14 @@ pub enum Kind {
     FileRename,
     /// `files.git_move`: where to, from the folder shown.
     FileGitMove,
+    /// What editing names (names.rs) will do, a row each: y or n.
+    FileNames,
+    /// The file manager's searches (find.rs): names by `fd`'s regex, or fuzzily by `fzf`; the
+    /// folders `zoxide` knows; a path typed, its folders listed as for Repo.
+    FilesFind,
+    FilesJump,
+    FilesVisited,
+    FilesGo,
     /// `git.status` away from a repository: the path of one, its folders listed as for Open, with
     /// `./` (the folder typed so far) first when that is in a repository.
     Repo,
@@ -173,6 +181,11 @@ pub struct Palette {
     pub hints: Vec<crate::keymap::Hint>,
     /// The `rg` run filling Files or Grep; dropping the palette stops it.
     pub job: Option<crate::find::Job>,
+    /// Where Grep, FilesFind and FilesJump search (empty: the working directory), dotfiles too or
+    /// not, and whether the rows are still the last search's.
+    pub dir: PathBuf,
+    pub hidden: bool,
+    pub stale: bool,
     /// Kind::Ex: where the word being completed starts in the input (what filters the items).
     pub skip: usize,
     pub poke: crate::poke::Poke,
@@ -209,7 +222,7 @@ fn rest<'a>(row: &'a str, typed: &str) -> Option<&'a str> {
 
 impl Palette {
     pub fn new(kind: Kind, items: Vec<String>, input: String) -> Self {
-        let config = if matches!(kind, Kind::Open | Kind::Repo | Kind::Project) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
+        let config = if matches!(kind, Kind::Open | Kind::Repo | Kind::Project | Kind::FilesGo | Kind::FilesVisited) { Config::DEFAULT.match_paths() } else { Config::DEFAULT };
         let mut p = Self {
             kind,
             input,
@@ -230,6 +243,9 @@ impl Palette {
             preview_hl: None,
             hints: Vec::new(),
             job: None,
+            dir: PathBuf::new(),
+            hidden: false,
+            stale: false,
             skip: 0,
             poke: Default::default(),
             pick: None,
@@ -272,7 +288,7 @@ impl Palette {
 
     /// Shown as the picker (header, rows with locations, preview, key hints), not the plain palette.
     pub fn is_picker(&self) -> bool {
-        matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Symbols | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers)
+        matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Symbols | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers | Kind::FilesFind | Kind::FilesJump | Kind::FilesVisited)
     }
 
     /// Typed text goes to the input (else keys are commands only).
@@ -280,7 +296,7 @@ impl Palette {
         match self.kind {
             Kind::Diagnostics | Kind::Locations(_) => false,
             Kind::Keymap | Kind::About => self.searching,
-            Kind::Color | Kind::NewProject | Kind::UseProject | Kind::ClearHistory(_) => false,
+            Kind::Color | Kind::NewProject | Kind::UseProject | Kind::FileNames | Kind::ClearHistory(_) => false,
             _ => true,
         }
     }
@@ -306,6 +322,10 @@ impl Palette {
             Kind::Symbols => "symbols",
             Kind::Files => "files",
             Kind::Grep => "grep",
+            Kind::FilesFind => "find",
+            Kind::FilesJump => "jump to",
+            Kind::FilesVisited => "visited",
+            Kind::FilesGo => "go to",
             Kind::Recent => "recent",
             Kind::Buffers => "buffers",
             Kind::FileNew => "new (end with / for a folder)",
@@ -314,7 +334,7 @@ impl Palette {
             Kind::Repo => "git repository",
             Kind::Project => "open project",
             Kind::Projects => "projects",
-            Kind::NewProject | Kind::UseProject | Kind::ClearHistory(_) => &self.list.1,
+            Kind::NewProject | Kind::UseProject | Kind::FileNames | Kind::ClearHistory(_) => &self.list.1,
             Kind::ProjectName => "project name",
             Kind::ProjectPath => "project path",
             Kind::Branch => "new branch",
@@ -520,13 +540,16 @@ impl Palette {
     /// Re-filters after the input changed.
     pub fn refresh(&mut self) {
         let mut needle = self.input.as_str();
-        if matches!(self.kind, Kind::Open | Kind::Repo | Kind::Project | Kind::ProjectPath) {
+        if matches!(self.kind, Kind::Open | Kind::Repo | Kind::Project | Kind::ProjectPath | Kind::FilesGo) {
             let dir = self.dir_part().to_string();
             needle = &self.input[dir.len()..];
             if self.listed.as_deref() != Some(&dir) {
                 self.items = list_dir(&dir);
                 if self.kind != Kind::Open {
                     self.items.retain(|i| i.ends_with('/') && i != ".git/");
+                }
+                if self.kind == Kind::FilesGo {
+                    self.items.insert(0, "./".into());
                 }
                 if matches!(self.kind, Kind::Repo | Kind::Project) {
                     let here = std::fs::canonicalize(if dir.is_empty() { PathBuf::from(".") } else { expand(&dir) });
@@ -549,13 +572,24 @@ impl Palette {
         }
         let sev = self.severity;
         let keep = |i: usize| sev == 0 || self.locs.get(i).is_some_and(|l| l.sev == sev);
-        // Grep's input is rg's pattern, not a filter.
-        if needle.is_empty() || self.kind == Kind::Grep {
+        // Grep's input is rg's pattern, not a filter; so is fd's once its rows are there.
+        if needle.is_empty() || self.kind == Kind::Grep || (self.kind == Kind::FilesFind && !self.stale) {
             self.matches.extend((0..self.items.len()).filter(|&i| keep(i)).map(|i| (i, Vec::new())));
             return;
         }
         let pattern = Pattern::parse(needle, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
+        if self.kind == Kind::FilesJump && !self.stale {
+            // fzf chose and ordered them: only what to light is found here.
+            for (i, item) in self.items.iter().enumerate() {
+                let mut idx = Vec::new();
+                pattern.indices(Utf32Str::new(item, &mut buf), &mut self.matcher, &mut idx);
+                idx.sort_unstable();
+                idx.dedup();
+                self.matches.push((i, idx));
+            }
+            return;
+        }
         let mut scored = Vec::new();
         for (i, item) in self.items.iter().enumerate().filter(|(i, _)| keep(*i)) {
             let mut idx = Vec::new();

@@ -840,19 +840,9 @@ impl Editor {
 
     /// The key menu shown while a git buffer waits for the rest of a sequence (magit's
     /// transient): its title and (key, what it does) for each way on.
-    pub fn git_menu(&self) -> Option<(&'static str, Vec<(String, String)>)> {
+    pub fn git_menu(&self) -> Option<crate::keymap::KeyMenu> {
         self.buf().git.as_ref()?;
-        let seq = self.vim.seq.as_str();
-        let title = MENUS.iter().find(|m| m.0 == seq)?.1;
-        let mut items: Vec<(String, String)> = self
-            .keymaps
-            .0
-            .get("git")?
-            .iter()
-            .filter_map(|(k, c)| Some((k.strip_prefix(seq)?.strip_prefix(' ')?.to_string(), crate::titles::title(c).trim_start_matches("Git: ").to_string())))
-            .collect();
-        items.sort_by_key(|(k, _)| (k.to_lowercase(), k.clone()));
-        Some((title, items))
+        self.keymaps.menu("git", &self.vim.seq, &MENUS, "Git: ")
     }
 }
 

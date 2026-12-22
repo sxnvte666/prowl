@@ -418,12 +418,13 @@ mod tests {
                 "Keys" => start = Some(normal),
                 "While typing" => start = Some(&["completion", "text.insert", "text"][..]),
                 "With a selection" => start = Some(visual),
+                "In the file manager" => start = Some(&["files"][..]),
                 _ if !cell.contains('`') => start = None,
                 _ => {}
             }
             let Some(start) = start else { continue };
             for span in cell.split('`').skip(1).step_by(2) {
-                let named = |t: &str| t.len() > 1 && (t.contains('+') || ["SPC", "Esc", "Tab"].contains(&t) || t.starts_with('F'));
+                let named = |t: &str| t.len() > 1 && (t.contains('+') || ["SPC", "Esc", "Tab", "Enter", "Space"].contains(&t) || t.starts_with('F'));
                 let parts: Vec<String> = if span.contains(' ') || named(span) { span.split(' ').map(|t| if t.len() == 1 { t.into() } else { key(t) }).collect() } else { span.chars().map(String::from).collect() };
                 let (mut chain, mut seq, mut skip) = (start, String::new(), 0);
                 for (i, k) in parts.iter().enumerate() {

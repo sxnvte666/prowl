@@ -203,7 +203,7 @@ make install                    # or put it in ~/.local, with a menu entry
 
 On the first start, press `Ctrl+P` and run **Update Tree-sitter Grammars**, or your code will be very monochrome. That needs `git`, a C compiler and the `tree-sitter` CLI.
 
-Nice to have: `rg` (file finder and grep), `gio` (the file manager's trash), a Nerd Font (the icons), and a language server for whatever you write. Prowl does not install servers for you; it only complains once when one is missing.
+Nice to have: `rg` (file finder and grep), `gio`, `fd`, `fzf` and `7z` (the file manager's trash, searches and archives), a Nerd Font (the icons), and a language server for whatever you write. Prowl does not install servers for you; it only complains once when one is missing.
 
 
 ## 🤝 Contributing

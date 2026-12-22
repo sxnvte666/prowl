@@ -65,6 +65,7 @@ pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("gutter.diff.delete", "error"),
     ("git.blame", "text_muted"),
     ("git.modified", "warn"),
+    ("git.conflict", "error"),
     ("git.untracked", "info"),
     ("git.ignored", "text_muted"),
     ("diagnostic.error", "error"),
@@ -248,7 +249,10 @@ pub struct Theme {
     /// The cursor line's blame, after its text.
     pub git_blame: Rgb,
     /// Tab names and file manager entries by git state: modified, staged, untracked, ignored.
-    pub git_state: [Rgb; 4],
+    pub git_modified: Rgb,
+    pub git_untracked: Rgb,
+    pub git_ignored: Rgb,
+    pub git_conflict: Rgb,
     pub line_numbers: LineNumbers,
     pub diagnostic_bg: [Rgb; 4],
     /// Terminal buffers: the 16 ANSI colors (programs pick from them), default text and background, cursor.
@@ -485,7 +489,10 @@ impl Theme {
             gutter_number_current: color(t, "gutter.number_current")?,
             gutter_diff: [color(t, "gutter.diff.add")?, color(t, "gutter.diff.change")?, color(t, "gutter.diff.delete")?],
             git_blame: color(t, "git.blame")?,
-            git_state: [color(t, "git.modified")?, color(t, "git.staged")?, color(t, "git.untracked")?, color(t, "git.ignored")?],
+            git_modified: color(t, "git.modified")?,
+            git_untracked: color(t, "git.untracked")?,
+            git_ignored: color(t, "git.ignored")?,
+            git_conflict: color(t, "git.conflict")?,
             line_numbers: match t.get("ui.line_numbers") {
                 Some(Token::Str(s)) if s == "off" => LineNumbers::Off,
                 Some(Token::Str(s)) if s == "absolute" => LineNumbers::Absolute,

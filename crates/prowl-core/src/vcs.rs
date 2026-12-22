@@ -25,14 +25,40 @@ pub enum State {
     Clean,
     Ignored,
     Untracked,
+    Added,
     Staged,
     Modified,
+    Deleted,
+    Conflict,
 }
 
 impl State {
     /// Its color for tab names and the file manager; None when clean.
     pub fn color(self, t: &crate::theme::Theme) -> Option<crate::theme::Rgb> {
-        (self != State::Clean).then(|| t.git_state[State::Modified as usize - self as usize])
+        Some(match self {
+            State::Clean => return None,
+            State::Ignored => t.git_ignored,
+            State::Untracked => t.git_untracked,
+            State::Added => t.git_added,
+            State::Staged => t.git_staged,
+            State::Modified => t.git_modified,
+            State::Deleted => t.git_removed,
+            State::Conflict => t.git_conflict,
+        })
+    }
+
+    /// The letter the file manager shows after a name.
+    pub fn sign(self) -> &'static str {
+        match self {
+            State::Clean => "",
+            State::Ignored => "!",
+            State::Untracked => "?",
+            State::Added => "A",
+            State::Staged => "S",
+            State::Modified => "M",
+            State::Deleted => "D",
+            State::Conflict => "U",
+        }
     }
 }
 
@@ -123,8 +149,11 @@ pub fn parse_status(out: &str) -> Vec<(String, State)> {
         let state = match (x, y) {
             (b'!', b'!') => State::Ignored,
             (b'?', b'?') => State::Untracked,
-            (_, b' ') => State::Staged,
-            _ => State::Modified,
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => State::Conflict,
+            (_, b'M' | b'T') => State::Modified,
+            (_, b'D') | (b'D', _) => State::Deleted,
+            (_, b'A') | (b'A' | b'C', _) => State::Added,
+            _ => State::Staged,
         };
         out_list.push((e[3..].to_string(), state));
         if matches!(x, b'R' | b'C') {
@@ -149,13 +178,14 @@ pub fn state_of(list: &[(String, State)], rel: &str, dir: bool) -> State {
     s
 }
 
-/// For the file manager: directory `dir`'s path in its repository (`src/`, empty at the root)
-/// and the repository's status; None outside one.
-// shortcut: runs on each directory change, on the UI thread, like the listing itself (fm.rs).
-pub fn dir_states(dir: &Path) -> Option<(String, Vec<(String, State)>)> {
-    let prefix = git(dir, &["rev-parse", "--show-prefix"], None).ok()?.trim_end().to_string();
-    let list = git(dir, &["status", "--porcelain", "-z", "--ignored"], None).ok()?;
-    Some((prefix, parse_status(&list)))
+/// A repository's folder and the status of its files.
+pub type Repo = (PathBuf, Vec<(String, State)>);
+
+/// The repository `dir` is in; None outside one. Slow in big ones: run it on a thread.
+pub fn repo_states(dir: &Path) -> Option<Repo> {
+    let root = git(dir, &["rev-parse", "--show-toplevel"], None).ok()?.trim_end_matches('\n').into();
+    let list = git(dir, &["--no-optional-locks", "status", "--porcelain", "-z", "--ignored"], None).ok()?;
+    Some((root, parse_status(&list)))
 }
 
 /// `git blame --porcelain` output: each line's `author, when · summary` (`now` in Unix seconds).

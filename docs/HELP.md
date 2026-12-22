@@ -191,6 +191,16 @@ Folding works without one:
 | `za` | fold or unfold here |
 | `zM` / `zR` | fold / unfold everything |
 
+## File manager
+
+| In the file manager | What it does |
+|---|---|
+| `?` | all its keys |
+| `Space` then `r` | mark files, then rename them all as text |
+| `g h` / `g t` | go home / to the trash (after `g`, a menu shows the other places) |
+| `, m` / `m s` | sort by date / show sizes |
+| `Enter` twice | on an archive: extract it here |
+
 ## Files and tabs
 
 | Keys | What it does |

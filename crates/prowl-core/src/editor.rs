@@ -118,6 +118,8 @@ pub struct Editor {
     pub files_closing: Option<crate::fm::FileManager>,
     /// The file manager's `y`/`x`: what `p` copies (false) or moves (true).
     pub file_clip: Option<(Vec<std::path::PathBuf>, bool)>,
+    pub file_look: crate::fm::Look,
+    pub file_tasks: crate::fileops::Tasks,
     /// An open context menu, which takes the keys, and a closed one fading out.
     pub menu: Option<crate::fm::Menu>,
     pub menu_closing: Option<crate::fm::Menu>,
@@ -305,6 +307,8 @@ impl Editor {
             files: None,
             files_closing: None,
             file_clip: None,
+            file_look: Default::default(),
+            file_tasks: Default::default(),
             menu: None,
             menu_closing: None,
             search: Search::default(),
@@ -631,6 +635,9 @@ impl Editor {
     }
 
     pub(crate) fn save(&mut self) {
+        if self.buf().names.is_some() {
+            return self.names_finish();
+        }
         self.format_before_save();
         let bi = self.views[self.focus].buf;
         let b = &mut self.buffers[bi];
@@ -1010,8 +1017,13 @@ impl Editor {
     }
 
     pub fn request_quit(&mut self) {
-        let dirty = self.dirty_names();
-        if dirty.is_empty() || self.confirm("editor.quit", format!("unsaved: {}. Quit again to discard", dirty.join(", "))) {
+        let (dirty, task) = (self.dirty_names(), self.file_tasks.text());
+        let ask = match (dirty.is_empty(), task.is_empty()) {
+            (true, true) => None,
+            (true, false) => Some(format!("still {task}. Quit again to cut it short")),
+            (false, _) => Some(format!("unsaved: {}. Quit again to discard", dirty.join(", ")) + if task.is_empty() { "" } else { " and cut the file operation short" }),
+        };
+        if ask.is_none_or(|q| self.confirm("editor.quit", q)) {
             self.quit = true;
         }
     }

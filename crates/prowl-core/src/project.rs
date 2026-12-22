@@ -175,7 +175,7 @@ impl Editor {
 }
 
 /// `dir` as a prompt's start: `~/dev/`.
-fn folder(dir: &Path) -> String {
+pub(crate) fn folder(dir: &Path) -> String {
     format!("{}/", tilde(&abs(dir)).trim_end_matches('/'))
 }
 

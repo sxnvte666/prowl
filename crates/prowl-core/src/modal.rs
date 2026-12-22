@@ -235,9 +235,12 @@ impl Editor {
             return &["text.operator", "text.motion"];
         }
         // A commit message buffer's keys (C-c C-c, C-c C-k) come first in every mode.
+        // So do those of names being edited.
         let msg = self.buf().commit.is_some();
+        let names = self.buf().names.is_some();
         match self.vim.mode {
             Mode::Normal if msg => &["git.message", "text.normal", "text.motion", "text"],
+            Mode::Normal if names => &["files.names", "text.normal", "text.motion", "text"],
             Mode::Normal => &["text.normal", "text.motion", "text"],
             // Tab accepts the item, or goes on when the whole word is typed.
             Mode::Insert | Mode::Replace if self.buf().snippet.is_some() => match self.lsp.completion {
@@ -247,8 +250,10 @@ impl Editor {
             },
             Mode::Insert | Mode::Replace if self.lsp.completion.is_some() => &["completion", "text.insert", "text"],
             Mode::Insert | Mode::Replace if msg => &["git.message", "text.insert", "text"],
+            Mode::Insert | Mode::Replace if names => &["files.names", "text.insert", "text"],
             Mode::Insert | Mode::Replace => &["text.insert", "text"],
             Mode::Visual | Mode::VisualLine if msg => &["git.message", "text.visual", "text.motion", "text"],
+            Mode::Visual | Mode::VisualLine if names => &["files.names", "text.visual", "text.motion", "text"],
             Mode::Visual | Mode::VisualLine => &["text.visual", "text.motion", "text"],
         }
     }
@@ -286,8 +291,16 @@ impl Editor {
             return;
         }
         if self.files.is_some() && self.palette.is_none() {
-            let typing = self.files.as_ref().is_some_and(|fm| fm.typing);
-            match self.find_command(if typing { &["files.search"] } else { &["files"] }, key) {
+            let Some(fm) = &mut self.files else { return };
+            let typing = fm.typing;
+            let layer = if typing { "files.search" } else { fm.layer() };
+            let seq = format!("{}{key}", std::mem::take(&mut fm.seq));
+            self.vim.pending.clear();
+            match self.find_command(&[layer], &seq) {
+                Found::Prefix => {
+                    self.vim.pending = seq.replace("space", "␣");
+                    self.files.as_mut().expect("checked").seq = seq + " ";
+                }
                 Found::Run(cmd, _) => self.run(cmd),
                 Found::Script(name) => self.call_command(&name),
                 Found::Unknown(name) => self.message = format!("unknown command {name}"),
@@ -304,7 +317,7 @@ impl Editor {
                 Some(PaletteKind::Keymap | PaletteKind::About) if typed => &["keymap.search", "palette"],
                 Some(PaletteKind::Keymap | PaletteKind::About) => &["keymap", "palette"],
                 Some(PaletteKind::Ex | PaletteKind::ProjectPath | PaletteKind::Compile) => &["cmdline", "palette"],
-                Some(PaletteKind::NewProject | PaletteKind::UseProject) => &["question", "palette"],
+                Some(PaletteKind::NewProject | PaletteKind::UseProject | PaletteKind::FileNames) => &["question", "palette"],
                 Some(PaletteKind::ClearHistory(_)) => &["question"], // Enter, pressed to run the command, is no yes
                 Some(PaletteKind::Color) => &["color", "palette"],
                 _ if typed => &["palette"],
@@ -1148,6 +1161,11 @@ impl Editor {
                 }
             }
             PaletteKind::Completion => {}
+            PaletteKind::FilesGo => {
+                let (typed, _) = p.picked_folder();
+                self.files_reveal(&palette::expand(&typed));
+            }
+            PaletteKind::FileNames => self.names_accept(),
             PaletteKind::FileNew => self.files_create(&p.input),
             PaletteKind::FileGitMove => self.files_git_move(&p.input),
             PaletteKind::FileRename => self.files_rename(&p.input),
@@ -1196,7 +1214,8 @@ impl Editor {
             p.refresh();
             self.picker_input_changed();
         } else if let Some(fm) = &mut self.files {
-            fm.filter.truncate(palette::last_word(&fm.filter));
+            let typed = fm.typed();
+            typed.truncate(palette::last_word(typed));
             self.files_search_edit(Some("")); // lists again
         }
     }
@@ -1485,8 +1504,11 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("command.line", |e| e.command_line("")),
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
         ("help.keymap", |e| {
-            // The keys in effect here: the chain of the buffer and mode it was opened from.
-            let chain: Vec<&str> = e.buf().label.as_deref().into_iter().chain(e.chain().iter().copied()).collect();
+            // The keys in effect here: the file manager's, or the chain of the buffer and mode it was opened from.
+            let chain: Vec<&str> = match &e.files {
+                Some(fm) => vec![fm.layer()],
+                None => e.buf().label.as_deref().into_iter().chain(e.chain().iter().copied()).collect(),
+            };
             let rows = e.keymaps.bindings(&chain);
             e.palette = Some(Palette::keymap(rows));
         }),

@@ -141,6 +141,8 @@ pub struct Buffer {
     pub(crate) wraps: std::cell::RefCell<crate::wrap::Cache>,
     /// A commit message buffer's commit (git.rs): an ordinary text buffer otherwise.
     pub commit: Option<crate::git::Message>,
+    /// Names being edited for the file manager (names.rs): an ordinary text buffer otherwise.
+    pub names: Option<crate::names::Names>,
     /// The file's modification time when it was read or saved (`check_disk`).
     pub disk: Option<std::time::SystemTime>,
     nodes: Vec<Node>,
@@ -155,7 +157,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, names: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// A preview's buffer: the page's text, to select and copy (`Preview::plain`).
@@ -290,6 +292,9 @@ impl Buffer {
         }
         if self.dashboard.is_some() {
             return "Start".into();
+        }
+        if let Some(n) = &self.names {
+            return if n.old.is_empty() { "new files" } else { "rename files" }.into();
         }
         if let Some(p) = &self.md {
             return p.title.clone();

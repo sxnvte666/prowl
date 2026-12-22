@@ -751,7 +751,7 @@ impl ApplicationHandler<Wake> for App {
             }
             Wake::Lsp => {
                 let Some(st) = &mut self.st else { return };
-                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() | st.editor.debug_poll() | st.editor.docs_poll() | st.editor.man_poll() | st.editor.cloc_poll() {
+                if st.editor.lsp_poll() | st.editor.picker_poll() | st.editor.terminal_poll() | st.editor.refresh_builds() | st.editor.git_poll() | st.editor.debug_poll() | st.editor.docs_poll() | st.editor.man_poll() | st.editor.cloc_poll() | st.editor.files_poll() {
                     st.window.request_redraw();
                 }
             }
@@ -1019,7 +1019,9 @@ impl ApplicationHandler<Wake> for App {
                 if pressed && let Some(i) = st.status.palette_row(x, y) {
                     if let Some(p) = st.editor.palette.as_mut().filter(|p| i < p.matches.len()) {
                         p.selected = i;
-                        if let Some(cmd) = st.editor.registry.get("palette.accept") {
+                        // A click on a row of a list to confirm is no yes.
+                        if p.kind != prowl_core::palette::Kind::FileNames
+                            && let Some(cmd) = st.editor.registry.get("palette.accept") {
                             st.editor.run(cmd);
                         }
                     }
@@ -1195,12 +1197,13 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
-                // The wheel over a palette or the file manager moves its selection.
+                // The wheel over a palette or the file manager moves its selection, over a preview scrolls it.
                 if st.status.over_overlay(self.pointer.0, self.pointer.1) {
                     let down = dy < 0.0;
                     let cmd = match (st.editor.palette.is_some(), down) {
                         (true, true) => "palette.next",
                         (true, false) => "palette.prev",
+                        _ if matches!(st.status.files_hit(self.pointer.0, self.pointer.1), Some((2, _))) => if down { "files.preview_down" } else { "files.preview_up" },
                         (false, true) => "files.down",
                         (false, false) => "files.up",
                     };
@@ -1462,7 +1465,8 @@ impl ApplicationHandler<Wake> for App {
                 let [errors, warnings] = st.editor.diagnostic_counts();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
                 let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, hints: &hints, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
-                let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
+                let files_menu = st.editor.files_keys();
+                let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), files_menu: files_menu.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
                 let git_menu = st.editor.git_menu();
                 let focused = st.editor.view().buf;
@@ -1495,6 +1499,9 @@ impl ApplicationHandler<Wake> for App {
                 drop(previews);
                 if st.editor.palette.is_some() || !st.status.palette_visible() {
                     st.editor.closing = None; // faded out, or another palette took its place
+                }
+                if let (Some(fm), Some(rows)) = (&mut st.editor.files, st.status.files_rows()) {
+                    fm.rows = rows;
                 }
                 if st.editor.files.is_some() || !st.status.files_visible() {
                     st.editor.files_closing = None;

@@ -9,11 +9,11 @@ use std::collections::HashMap;
 /// Text buffer layers (`text` is shared by all its modes; `completion` comes first in Insert mode
 /// while the completion menu is open, `snippet` while placeholders are filled in), then the palette buffer type (`picker` first for pickers
 /// that take no typing, like diagnostics), yes or no questions, the `:s///c` confirm prompt, the file manager (with
-/// `files.search` while its search is typed) and context menus. `terminal` holds the keys Prowl
+/// `files.search` while its search is typed; `files.legacy` instead of `files` with that option; `files.names` in a buffer of names, before the text layers) and context menus. `terminal` holds the keys Prowl
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 33] = ["resize", "color", "cmdline", "image", "markdown", "markdown.visual", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 35] = ["resize", "color", "cmdline", "image", "markdown", "markdown.visual", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.legacy", "files.search", "files.names", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -102,10 +102,27 @@ impl Keymaps {
         out
     }
 
+    /// The key menu for the prefix `seq` in `layer`: `menus`' title for it, and what each key after
+    /// it does (titles without `group`, which the menu makes clear). None for other prefixes.
+    pub fn menu(&self, layer: &str, seq: &str, menus: &[(&str, &'static str)], group: &str) -> Option<KeyMenu> {
+        let title = menus.iter().find(|m| m.0 == seq)?.1;
+        let mut items: Vec<(String, String)> = self
+            .0
+            .get(layer)?
+            .iter()
+            .filter_map(|(k, c)| Some((display(k.strip_prefix(seq)?.strip_prefix(' ')?), crate::titles::title(c).trim_start_matches(group).to_string())))
+            .collect();
+        items.sort_by_key(|(k, _)| (k.to_lowercase(), k.clone()));
+        Some((title, items))
+    }
+
     pub fn commands(&self) -> impl Iterator<Item = &str> {
         self.0.values().flat_map(|m| m.values().map(String::as_str))
     }
 }
+
+/// A key menu: its title and (key, what it does) for each item.
+pub type KeyMenu = (&'static str, Vec<(String, String)>);
 
 /// A key sequence as hints show it: `C-w v` reads `Ctrl+W v`, `space f f` reads `Space f f`.
 pub fn display(keys: &str) -> String {
@@ -803,39 +820,109 @@ impl Default for Keymaps {
             ("tab", "picker.scope"),
             ("a", "picker.quick_fix"),
         ]);
+        for layer in ["files", "files.legacy"] {
+            bind(layer, &[
+                ("j", "files.down"),
+                ("down", "files.down"),
+                ("k", "files.up"),
+                ("up", "files.up"),
+                ("h", "files.parent"),
+                ("left", "files.parent"),
+                ("backspace", "files.parent"),
+                ("l", "files.enter"),
+                ("right", "files.enter"),
+                ("enter", "files.enter"),
+                ("pagedown", "files.page_down"),
+                ("pageup", "files.page_up"),
+                ("G", "files.bottom"),
+                (".", "files.toggle_hidden"),
+                ("space", "files.mark"),
+                ("a", "files.new"),
+                ("r", "files.rename"),
+                ("R", "files.git_move"),
+                ("X", "files.git_remove"),
+                ("d", "files.trash"),
+                ("D", "files.delete"),
+                ("y", "files.copy"),
+                ("x", "files.cut"),
+                ("p", "files.paste"),
+                ("escape", "files.close"),
+                ("q", "files.close"),
+                ("?", "help.keymap"),
+                ("C-p", "palette.open"),
+                ("C-q", "editor.quit"),
+            ]);
+        }
+        // yazi's default keys; `X` stays git's, `Y` alone forgets what was copied.
         bind("files", &[
-            ("j", "files.down"),
-            ("down", "files.down"),
-            ("k", "files.up"),
-            ("up", "files.up"),
-            ("h", "files.parent"),
-            ("left", "files.parent"),
-            ("backspace", "files.parent"),
-            ("l", "files.enter"),
-            ("right", "files.enter"),
-            ("enter", "files.enter"),
+            ("o", "files.enter"),
+            ("g g", "files.top"),
+            ("home", "files.top"),
+            ("end", "files.bottom"),
+            ("C-d", "files.half_page_down"),
+            ("C-u", "files.half_page_up"),
+            ("C-f", "files.page_down"),
+            ("C-b", "files.page_up"),
+            ("/", "files.find"),
+            ("n", "files.find_next"),
+            ("N", "files.find_prev"),
+            ("f", "files.search"),
+            ("Y", "files.copy_cancel"),
+            ("P", "files.paste_over"),
+            ("A", "files.bulk_create"),
+            ("C-c", "files.stop"),
+            ("s", "files.search_names"),
+            ("S", "files.search_text"),
+            ("z", "files.jump"),
+            ("Z", "files.jump_visited"),
+            ("g space", "files.go_to"),
+            ("g h", "files.go_home"),
+            ("g c", "files.go_config"),
+            ("g d", "files.go_downloads"),
+            ("g t", "files.go_trash"),
+            ("g f", "files.follow_link"),
+            ("H", "files.history_back"),
+            ("L", "files.history_forward"),
+            ("J", "files.preview_down"),
+            ("K", "files.preview_up"),
+            ("C-a", "files.mark_all"),
+            ("C-r", "files.mark_invert"),
+            ("v", "files.mark_range"),
+            ("V", "files.unmark_range"),
+            ("c c", "files.copy_path"),
+            ("c d", "files.copy_folder"),
+            ("c f", "files.copy_name"),
+            ("c n", "files.copy_stem"),
+            ("-", "files.link"),
+            ("_", "files.link_relative"),
+            ("C--", "files.link_hard"),
+            (", l", "files.sort_name"),
+            (", L", "files.sort_name_reverse"),
+            (", n", "files.sort_natural"),
+            (", N", "files.sort_natural_reverse"),
+            (", e", "files.sort_extension"),
+            (", E", "files.sort_extension_reverse"),
+            (", s", "files.sort_size"),
+            (", S", "files.sort_size_reverse"),
+            (", m", "files.sort_modified"),
+            (", M", "files.sort_modified_reverse"),
+            (", b", "files.sort_created"),
+            (", B", "files.sort_created_reverse"),
+            ("m s", "files.show_size"),
+            ("m p", "files.show_permissions"),
+            ("m m", "files.show_modified"),
+            ("m b", "files.show_created"),
+            ("m n", "files.show_none"),
+        ]);
+        bind("files.legacy", &[
             ("C-d", "files.page_down"),
-            ("pagedown", "files.page_down"),
             ("C-u", "files.page_up"),
-            ("pageup", "files.page_up"),
             ("g", "files.top"),
-            ("G", "files.bottom"),
-            (".", "files.toggle_hidden"),
-            ("space", "files.mark"),
             ("/", "files.search"),
-            ("a", "files.new"),
-            ("r", "files.rename"),
-            ("R", "files.git_move"),
-            ("X", "files.git_remove"),
-            ("d", "files.trash"),
-            ("D", "files.delete"),
-            ("y", "files.copy"),
-            ("x", "files.cut"),
-            ("p", "files.paste"),
-            ("escape", "files.close"),
-            ("q", "files.close"),
-            ("C-p", "palette.open"),
-            ("C-q", "editor.quit"),
+        ]);
+        bind("files.names", &[
+            ("C-c C-c", "files.names_finish"),
+            ("C-c C-k", "files.names_cancel"),
         ]);
         bind("files.search", &[
             ("C-V", "edit.paste"),
@@ -885,7 +972,7 @@ mod tests {
         assert!(matches!(k.lookup(&normal, "space f"), Lookup::Command("buffer.open")));
         assert_eq!(k.hint_for(&["picker", "palette"], "palette.next").as_deref(), Some("j"));
         assert_eq!(k.hint_for(&["palette"], "palette.next").as_deref(), Some("↓"));
-        assert_eq!(k.hint_for(&["files"], "files.page_down").as_deref(), Some("Ctrl+D"));
+        assert_eq!(k.hint_for(&["files"], "files.half_page_down").as_deref(), Some("Ctrl+D"));
         assert_eq!(k.hint_for(&["files"], "nope"), None);
         k.set("text.normal", "x", None).unwrap();
         assert!(matches!(k.lookup(&normal, "x"), Lookup::None));
