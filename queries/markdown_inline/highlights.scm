@@ -1,4 +1,4 @@
-; Markdown's inline text (tree-sitter-markdown-inline); after nvim-treesitter's, with `markup.*` names.
+; Markdown's inline text (tree-sitter-markdown-inline); after nvim-treesitter's (Apache-2.0), with `markup.*` names.
 (code_span) @markup.raw
 
 [

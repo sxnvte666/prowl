@@ -1,4 +1,4 @@
-; Markdown blocks (tree-sitter-grammars/tree-sitter-markdown); after nvim-treesitter's, with
+; Markdown blocks (tree-sitter-grammars/tree-sitter-markdown); after nvim-treesitter's (Apache-2.0), with
 ; `markup.*` names. The text inside blocks is the markdown_inline layer's.
 (atx_heading (inline) @markup.heading)
 (setext_heading (paragraph) @markup.heading)

@@ -218,6 +218,7 @@ The small print, because some of it is not mine:
 
 - [`plugins/doctor.lua`](plugins/doctor.lua) is a port of Emacs's doctor and stays GPL-3.0-or-later. It is built into the binary, so if you hand out binaries, the GPL comes along.
 - The tree-sitter queries in [`queries/`](queries/) come from the grammars (MIT) and from nvim-treesitter (Apache-2.0). Each file says which.
+- The full texts of those licenses are in [`LICENSES/`](LICENSES/).
 
 ## 🙏 Inspired by
 
