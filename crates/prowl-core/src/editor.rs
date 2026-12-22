@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(e.scroll_span(0), None);
         // Shorter than its pane, as a small git diff.
         e.buffers[0] = Buffer::new("", None);
-        e.buffers[0].debug = Some(Box::new(crate::debug::Pane { console: true, fade: Smooth::default(), scroll: Smooth::default(), height: 100.0, page: 524.0, line: 20.0, follow: false }));
+        e.buffers[0].debug = Some(Box::new(crate::debug::Pane { console: true, fade: Smooth::default(), scroll: Smooth::default(), height: 100.0, page: 524.0, line: 20.0, follow: false, glide: Default::default() }));
         assert_eq!(e.scroll_span(0), None);
         e.scroll_to(0, 50.0);
     }

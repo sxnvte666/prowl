@@ -131,6 +131,8 @@ pub struct Pane {
     pub page: f32,
     pub line: f32,
     pub follow: bool,
+    /// Each panel's selected and first shown row, easing to their places (the UI's).
+    pub glide: [[Smooth; 2]; 4],
 }
 
 /// The most lines the console keeps.

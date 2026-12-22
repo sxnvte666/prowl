@@ -150,6 +150,8 @@ pub struct Git {
     pub page: f32,
     pub line: f32,
     pub fade: Smooth,
+    /// Each panel's selected and first shown row, easing to their places (the UI's).
+    pub glide: [[Smooth; 2]; 5],
 }
 
 /// A commit message (or rebase todo) buffer: the repository, and what `git commit` gets besides
@@ -299,7 +301,7 @@ fn cut_hunk(h: &[String], pick: std::ops::Range<usize>, reverse: bool) -> Vec<St
 impl Git {
     pub fn new(root: PathBuf) -> Self {
         let git_dir = git(&root, &["rev-parse", "--absolute-git-dir"]).map(|d| PathBuf::from(d.trim_end())).unwrap_or_else(|_| root.join(".git"));
-        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), submodules: Vec::new(), panel: FILES, sel: [0; 5], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default() };
+        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), submodules: Vec::new(), panel: FILES, sel: [0; 5], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default(), glide: Default::default() };
         g.git_dir = git_dir;
         g.refresh();
         g

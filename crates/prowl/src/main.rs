@@ -663,6 +663,9 @@ impl ApplicationHandler<Wake> for App {
             _ => wgpu::PresentMode::Fifo,
         };
         config.desired_maximum_frame_latency = env("PROWL_FRAME_LATENCY").unwrap_or(config.desired_maximum_frame_latency);
+        // egui blends in gamma space: on an sRGB target anything see-through comes out too dark.
+        let ui_format = config.format.remove_srgb_suffix();
+        config.view_formats.push(ui_format);
         surface.configure(&device, &config);
 
         // Safe: the display outlives the clipboard, which is dropped with the editor before the window.
@@ -717,7 +720,7 @@ impl ApplicationHandler<Wake> for App {
             editor.start_project(); // it may ask, and take the keys
         }
         let renderer = TextRenderer::new(&device, &queue, config.format, &self.theme, window.scale_factor() as f32);
-        let status = StatusBar::new(&window, &device, config.format);
+        let status = StatusBar::new(&window, &device, ui_format);
         let files = [&self.theme_path, &self.init_path].into_iter().flatten().cloned().collect();
         watch(files, config_dir().into_iter().flat_map(|d| [d.join("themes"), d.join("plugins")]).collect(), self.proxy.clone());
         let mut st = State { editor, renderer, status, surface, device, queue, config, window, fonts: Default::default() };
@@ -1243,6 +1246,16 @@ impl ApplicationHandler<Wake> for App {
                         st.window.request_redraw();
                         return;
                     }
+                    // The wheel over a start page too tall for its pane scrolls it.
+                    if let Some(d) = st.editor.buffers[bi].dashboard.as_deref_mut() {
+                        let points = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y * 3.0 * self.theme.row_height,
+                            MouseScrollDelta::PixelDelta(p) => p.y as f32 / st.window.scale_factor() as f32,
+                        };
+                        d.scroll.target = (d.scroll.target - points).clamp(0.0, d.max);
+                        st.window.request_redraw();
+                        return;
+                    }
                     // The wheel over a build buffer scrolls its output (while it scrolled up, new output does not pull it down).
                     if let Some(b) = st.editor.buffers[bi].build.as_deref_mut() {
                         let lines = match delta {
@@ -1334,6 +1347,7 @@ impl ApplicationHandler<Wake> for App {
                 let work = Instant::now();
                 st.editor.move_marks(); // edits made outside a command (a server's, a reload) too
                 let target = frame.texture.create_view(&Default::default());
+                let ui_target = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(st.config.format.remove_srgb_suffix()), ..Default::default() });
                 let scale = st.window.scale_factor() as f32;
                 let (w, h) = (st.config.width as f32, st.config.height as f32);
                 let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
@@ -1386,7 +1400,16 @@ impl ApplicationHandler<Wake> for App {
                 use std::fmt::Write;
                 match &st.editor.buf().picture {
                     Some(p) => p.describe(&mut self.position),
-                    None if let Some(t) = &st.editor.buf().term => self.position.push_str(&t.title()),
+                    None if let Some(t) = &st.editor.buf().term => {
+                        // A shell's title is often its whole path: a third of the window, its end kept.
+                        // shortcut: counts letters as half as wide as high; measure them if a wide UI font takes more.
+                        let (title, fit) = (t.title(), (w / scale / 3.0 / (self.theme.ui_font_size / 2.0)) as usize);
+                        let over = (title.chars().count() + 1).saturating_sub(fit);
+                        if over > 1 {
+                            self.position.push('…');
+                        }
+                        self.position.extend(title.chars().skip(if over > 1 { over } else { 0 }));
+                    }
                     None if let Some(p) = &st.editor.buf().md => {
                         let _ = write!(self.position, "{:.0}%", 100.0 * p.scroll.target / (p.height - p.page).max(1.0));
                     }
@@ -1468,7 +1491,7 @@ impl ApplicationHandler<Wake> for App {
                         Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor, sel: sels.get(&vi).cloned() })
                     })
                     .collect();
-                let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, &mut previews, dt);
+                let fading = st.status.draw(&st.window, &st.device, &st.queue, &ui_target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, &mut previews, dt);
                 drop(previews);
                 if st.editor.palette.is_some() || !st.status.palette_visible() {
                     st.editor.closing = None; // faded out, or another palette took its place

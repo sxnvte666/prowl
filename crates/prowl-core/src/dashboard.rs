@@ -44,6 +44,9 @@ pub struct Dashboard {
     pub fade: Smooth,
     pub glide: Smooth,
     pub hover: [Smooth; CARDS.len() + 1],
+    /// In a pane too short for the page: its scroll, and how far it goes (points, set by the UI).
+    pub scroll: Smooth,
+    pub max: f32,
 }
 
 impl Editor {
@@ -102,6 +105,7 @@ impl Editor {
 
     fn dashboard_step(&mut self, down: bool) {
         if let Some(d) = self.dashboard() {
+            d.scroll.target = 0.0; // the files are at the top
             d.selected = if down { (d.selected + 1).min(d.recent.len().saturating_sub(1)) } else { d.selected.saturating_sub(1) };
         }
     }

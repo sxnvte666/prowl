@@ -492,7 +492,7 @@ impl Editor {
     }
 
     fn open_terminal(&mut self, new: bool) {
-        let existing = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.agent.is_none())).filter(|_| !new);
+        let existing = self.buffers.iter().position(|b| b.term.as_ref().is_some_and(|t| t.agent.is_none() && !t.compile)).filter(|_| !new);
         let i = match existing {
             Some(i) => i,
             None => match Terminal::spawn(None, None, self.lsp.wake.clone()) {

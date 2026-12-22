@@ -1509,11 +1509,11 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.word_left", |e| e.palette.iter_mut().for_each(|p| p.move_word(false))),
         ("palette.word_right", |e| e.palette.iter_mut().for_each(|p| p.move_word(true))),
         // The keymap popup's search, like the file manager's: Enter keeps the filter, Esc clears it.
-        ("keymap.search", |e| e.palette.iter_mut().for_each(|p| p.searching = true)),
-        ("keymap.search_done", |e| e.palette.iter_mut().for_each(|p| p.searching = false)),
+        ("keymap.search", |e| e.palette.iter_mut().for_each(|p| (p.searching, p.hints) = (true, Vec::new()))),
+        ("keymap.search_done", |e| e.palette.iter_mut().for_each(|p| (p.searching, p.hints) = (false, Vec::new()))),
         ("keymap.search_cancel", |e| {
             if let Some(p) = &mut e.palette {
-                (p.searching, p.input) = (false, String::new());
+                (p.searching, p.input, p.hints) = (false, String::new(), Vec::new());
                 p.refresh();
             }
         }),

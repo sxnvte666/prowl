@@ -277,6 +277,8 @@ mod tests {
         assert_eq!((asked(&mut e).as_str(), e.compile.overrides["sh"].as_str()), ("sh -x a.sh", "sh -x {file}"));
         e.compile_set(" ");
         assert_eq!(asked(&mut e), "sh a.sh", "empty: init.lua's again");
+        e.run_name("terminal.open");
+        assert_eq!(e.buffers.iter().filter(|b| b.term.is_some()).count(), 2, "a shell, not the compile output");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -291,13 +291,17 @@ impl Editor {
         let hints = |e: &Editor, chain: &[&str], spec: &[(&[&'static str], &'static str)]| -> Vec<crate::keymap::Hint> {
             spec.iter().filter_map(|(cmds, label)| Some((cmds.iter().map(|c| e.keymaps.hint_for(chain, c)).collect::<Option<Vec<_>>>()?.join(" "), *label, *cmds.first()?))).collect()
         };
-        if let Some(p) = self.palette.as_ref().filter(|p| p.hints.is_empty() && p.is_picker()) {
+        if let Some(p) = self.palette.as_ref().filter(|p| p.hints.is_empty() && (p.is_picker() || matches!(p.kind, Kind::Keymap | Kind::About | Kind::Color))) {
             let move_ = (&["palette.next", "palette.prev"][..], "move");
             let close = (&["palette.close"][..], "close");
             let h = match p.kind {
                 Kind::Diagnostics => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), (&["picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"], "filter"), (&["picker.quick_fix"], "quick fix"), (&["picker.scope"], "scope"), close]),
                 Kind::Locations(_) => hints(self, &["picker", "palette"], &[move_, (&["palette.accept"], "jump"), close]),
                 Kind::Symbols => hints(self, &["palette"], &[move_, (&["palette.accept"], "jump"), close]),
+                Kind::Keymap if p.searching => hints(self, &["keymap.search", "palette"], &[(&["keymap.search_done"], "keep"), (&["keymap.search_cancel"], "clear")]),
+                Kind::Keymap => hints(self, &["keymap", "palette"], &[move_, (&["keymap.search"], "search"), close]),
+                Kind::About => hints(self, &["keymap", "palette"], &[close]),
+                Kind::Color => hints(self, &["color", "palette"], &[move_, (&["color.decrease", "color.increase"], "change"), (&["color.decrease_more", "color.increase_more"], "more"), (&["color.format"], "format"), (&["palette.accept"], "insert"), close]),
                 _ => hints(self, &["palette"], &[move_, (&["palette.accept"], "open"), close]),
             };
             self.palette.as_mut().expect("checked").hints = h;
