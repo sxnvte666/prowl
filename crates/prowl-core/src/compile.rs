@@ -182,7 +182,17 @@ impl Editor {
     fn compile_run(&mut self) {
         let Some((path, ext)) = self.compile_target() else { return };
         let current = fill(self.compile.command(&ext).unwrap_or_default(), &path);
+        self.ex_nav = None;
         self.palette = Some(Palette::new(Kind::Compile, Vec::new(), current));
+    }
+
+    /// What Up and Down go through in that prompt, oldest first: init.lua's command, then those
+    /// typed for this extension (also in earlier sessions), filled in for this file.
+    pub(crate) fn compile_history(&mut self) -> Vec<String> {
+        let Some((path, ext)) = self.compile_target() else { return Vec::new() };
+        let typed = self.read_list("compile");
+        let typed = typed.iter().filter_map(|l| l.strip_prefix(&format!("{ext}: ")));
+        self.compile.commands.get(&ext).map(String::as_str).into_iter().chain(typed).map(|t| fill(t, &path)).collect()
     }
 
     /// Enter in that prompt; with nothing in it: init.lua's command again.
@@ -194,8 +204,14 @@ impl Editor {
             if self.compile.command(&ext).is_none() {
                 return self.message = format!("no compile command for .{ext} (prowl.cc.set(\"{ext}\", …) in init.lua sets one)");
             }
-        } else if self.compile.command(&ext).is_none_or(|c| fill(c, &path).trim() != line) {
-            self.compile.overrides.insert(ext, unfill(line, &path));
+        } else {
+            let typed = unfill(line, &path);
+            if self.compile.commands.get(&ext).is_none_or(|c| fill(c, &path).trim() != line) {
+                self.push_list("compile", &format!("{ext}: {typed}"));
+            }
+            if self.compile.command(&ext).is_none_or(|c| fill(c, &path).trim() != line) {
+                self.compile.overrides.insert(ext, typed);
+            }
         }
         self.compile_again();
     }
@@ -262,6 +278,44 @@ mod tests {
         e.compile_set(" ");
         assert_eq!(asked(&mut e), "sh a.sh", "empty: init.lua's again");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn up_and_down_go_through_the_commands_of_the_file_type() {
+        let dir = std::env::temp_dir().join(format!("prowl-cc-hist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.sh", "b.sh", "c.py"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let open = |f: &str| {
+            let mut e = Editor::new(vec![crate::buffer::Buffer::open(&dir.join(f)).unwrap()], Box::new(NoClip));
+            e.recent_file = Some(dir.join("state/recent"));
+            e.compile.commands.insert("sh".into(), "sh {file}".into());
+            e
+        };
+        let go = |e: &mut Editor, keys: &str| {
+            keys.split(' ').for_each(|k| e.key(k, None));
+            e.palette.as_ref().unwrap().input.clone()
+        };
+        let mut e = open("a.sh");
+        for c in ["true a.sh 1", "true a.sh 2", "sh a.sh", "true a.sh 1"] {
+            e.compile_set(c);
+        }
+        // Another session and file, one with the command typed last not kept: init.lua's is filled in.
+        let mut e = open("b.sh");
+        assert_eq!(go(&mut e, "space c c"), "sh b.sh");
+        assert_eq!(go(&mut e, "up"), "true b.sh 1", "the newest first, each once");
+        assert_eq!(go(&mut e, "up"), "true b.sh 2");
+        assert_eq!(go(&mut e, "up"), "true b.sh 2", "the filled in one is where it started");
+        assert_eq!(go(&mut e, "down down"), "sh b.sh");
+        e.key("", Some(" x"));
+        assert_eq!((go(&mut e, "up up up"), go(&mut e, "down down down")), ("sh b.sh".into(), "sh b.sh x".into()), "what was typed is not lost");
+        assert_eq!(go(&mut e, "escape space c c up"), "true b.sh 1", "opened again: from the newest");
+        e.key("enter", None);
+        assert_eq!((go(&mut e, "space c c"), go(&mut e, "up")), ("true b.sh 1".into(), "true b.sh 2".into()));
+        let mut e = open("c.py");
+        assert_eq!(go(&mut e, "space c c up"), "", "another type has its own");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Runs the script as the pane would (without the terminal) and returns its output.

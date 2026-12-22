@@ -24,13 +24,13 @@ impl Editor {
     }
 
     /// `y` to `history.clear`'s question: asks again, then (`sure`) forgets the commands run, the `:`
-    /// lines, the recent files and the projects. What plugins keep (playtime's hours) stays.
+    /// lines, the compile commands, the recent files and the projects. What plugins keep (playtime's hours) stays.
     pub(crate) fn clear_history(&mut self, sure: bool) {
         if !sure {
             return self.ask(Kind::ClearHistory(true), "really clear it? this cannot be undone. y/n".into(), "");
         }
         self.message = "history cleared".into();
-        for name in ["commands", "history", "recent", "projects"] {
+        for name in ["commands", "history", "compile", "recent", "projects"] {
             let Some(f) = self.state_file(name) else { continue };
             if let Err(e) = std::fs::remove_file(&f)
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -107,12 +107,15 @@ impl Editor {
     }
 
     /// Up (`back`) / Down: the previous (next) history entry starting with what was typed before
-    /// the first Up; past the newest, that typed text again.
+    /// the first Up; past the newest, that typed text again. In the compile prompt, every other
+    /// command of the file type, as the prompt starts filled in.
     fn ex_history(&mut self, back: bool) {
-        let hist = self.read_list("history");
-        let Some(p) = self.palette.as_mut().filter(|p| p.kind == Kind::Ex) else { return };
+        let compile = self.palette.as_ref().is_some_and(|p| p.kind == Kind::Compile);
+        let hist = if compile { self.compile_history() } else { self.read_list("history") };
+        let Some(p) = self.palette.as_mut().filter(|p| matches!(p.kind, Kind::Ex | Kind::Compile)) else { return };
         let (prefix, i) = self.ex_nav.get_or_insert_with(|| (p.input.clone(), hist.len()));
-        let found = if back { hist[..*i].iter().rposition(|h| h.starts_with(prefix.as_str())) } else { hist.iter().skip(*i + 1).position(|h| h.starts_with(prefix.as_str())).map(|k| *i + 1 + k) };
+        let fits = |h: &String| if compile { h != prefix } else { h.starts_with(prefix.as_str()) };
+        let found = if back { hist[..*i].iter().rposition(fits) } else { hist.iter().skip(*i + 1).position(fits).map(|k| *i + 1 + k) };
         match found {
             Some(k) => {
                 *i = k;
@@ -202,7 +205,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("store")).unwrap();
         let mut e = Editor::new(vec![Buffer::new("x", None)], Box::new(NoClip));
         e.recent_file = Some(dir.join("recent"));
-        let lists = ["commands", "history", "recent", "projects"];
+        let lists = ["commands", "history", "compile", "recent", "projects"];
         for n in lists.iter().chain(&["store/playtime.lua"]) {
             std::fs::write(dir.join(n), "x\n").unwrap();
         }
@@ -210,7 +213,7 @@ mod tests {
         for keys in [&["n"][..], &["escape"], &["enter", "enter", "n"], &["y", "n"], &["y", "enter", "escape"]] {
             e.run_name("history.clear");
             keys.iter().for_each(|k| e.key(k, None));
-            assert!(left() == 4 && e.palette.is_none(), "{keys:?}");
+            assert!(left() == lists.len() && e.palette.is_none(), "{keys:?}");
         }
         e.run_name("history.clear");
         e.key("y", Some("y"));

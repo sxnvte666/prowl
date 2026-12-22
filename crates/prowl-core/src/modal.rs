@@ -303,7 +303,7 @@ impl Editor {
             let layers: &[&str] = match self.palette.as_ref().map(|p| p.kind) {
                 Some(PaletteKind::Keymap | PaletteKind::About) if typed => &["keymap.search", "palette"],
                 Some(PaletteKind::Keymap | PaletteKind::About) => &["keymap", "palette"],
-                Some(PaletteKind::Ex | PaletteKind::ProjectPath) => &["cmdline", "palette"],
+                Some(PaletteKind::Ex | PaletteKind::ProjectPath | PaletteKind::Compile) => &["cmdline", "palette"],
                 Some(PaletteKind::NewProject | PaletteKind::UseProject) => &["question", "palette"],
                 Some(PaletteKind::ClearHistory(_)) => &["question"], // Enter, pressed to run the command, is no yes
                 Some(PaletteKind::Color) => &["color", "palette"],
