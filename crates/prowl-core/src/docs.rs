@@ -288,24 +288,23 @@ impl Editor {
             Ok(h) => h,
             Err(e) => return self.message = format!("{title}: {e}"),
         };
-        let pv = Some(Box::new(Preview::page(title, &html, page, anchor, scroll.unwrap_or(0.0), &mut self.languages)));
+        let pv = Box::new(Preview::page(title, &html, page, anchor, scroll.unwrap_or(0.0), &mut self.languages));
         let Some(bi) = open else {
             return self.side_page(pv);
         };
-        self.buffers[bi].md = pv;
+        self.set_preview(bi, pv);
         self.beside(bi);
     }
 
     /// Opens a page in a new pane on the right.
-    fn side_page(&mut self, pv: Option<Box<Preview>>) {
-        let mut b = Buffer::new("", None);
-        b.md = pv;
-        self.buffers.push(b);
+    pub(crate) fn side_page(&mut self, pv: Box<Preview>) {
+        self.buffers.push(Buffer::preview(pv));
         self.beside(self.buffers.len() - 1);
     }
 
     /// Goes to page `bi`, in a new pane on the right when no pane has it (any more).
     pub(crate) fn beside(&mut self, bi: usize) {
+        self.vim.mode = crate::modal::Mode::Normal; // the page starts with nothing selected
         if self.views.iter().any(|v| v.tabs.contains(&bi)) {
             return self.go_to_buffer(bi);
         }
@@ -323,7 +322,7 @@ impl Editor {
             }
             None => {
                 let pv = Preview::help(HELP, &mut self.languages);
-                self.side_page(Some(Box::new(pv)));
+                self.side_page(Box::new(pv));
             }
         }
     }

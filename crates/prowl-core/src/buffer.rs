@@ -121,7 +121,7 @@ pub struct Buffer {
     pub picture: Option<Box<crate::picture::Picture>>,
     /// A terminal buffer's shell (terminal.rs); its text stays empty and it is never saved.
     pub term: Option<Box<crate::terminal::Terminal>>,
-    /// A Markdown preview buffer's rendering (markdown.rs); its text stays empty and it is never saved.
+    /// A Markdown preview buffer's rendering (markdown.rs); its text is the page's, only to select, and never saved.
     pub md: Option<Box<crate::markdown::Preview>>,
     /// A build buffer's project and steps (build.rs); its text stays empty and it is never saved.
     pub build: Option<Box<crate::build::Build>>,
@@ -156,6 +156,12 @@ impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
         Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+    }
+
+    /// A preview's buffer: the page's text, to select and copy (`Preview::plain`).
+    pub(crate) fn preview(mut p: Box<crate::markdown::Preview>) -> Self {
+        let text = p.plain();
+        Self { md: Some(p), ..Self::new(&text, None) }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.

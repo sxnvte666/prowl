@@ -298,6 +298,8 @@ const TITLES: &[(&str, &str)] = &[
     ("markdown.preview", "Markdown Preview (Open or Close)"),
     ("markdown.scroll_down", "Preview: Scroll Down"),
     ("markdown.scroll_up", "Preview: Scroll Up"),
+    ("markdown.select", "Preview: Select Text"),
+    ("markdown.select_lines", "Preview: Select Lines"),
     ("markdown.toggle_details", "Preview: Open or Close Details at Cursor"),
     ("markdown.top", "Preview: Scroll to Top"),
     ("mc.add_above", "Add Cursor Above"),

@@ -198,6 +198,11 @@ enum Found {
 }
 
 impl Editor {
+    /// Text of a preview is being selected (`markdown.select`, or a drag).
+    fn selecting(&self) -> bool {
+        self.buf().md.is_some() && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)
+    }
+
     fn chain(&self) -> &'static [&'static str] {
         if self.resize_mode {
             return &["resize"];
@@ -209,7 +214,7 @@ impl Editor {
             return &["terminal.normal", "text"]; // after Esc; before it keys go to the shell
         }
         if self.buf().md.is_some() {
-            return &["markdown", "text"];
+            return if self.selecting() { &["markdown.visual", "text.motion", "text"] } else { &["markdown", "text"] };
         }
         if self.buf().build.is_some() {
             return &["build", "text"];
@@ -391,7 +396,7 @@ impl Editor {
             self.vim.register = key_char(key).filter(|c| c.is_ascii_alphanumeric() || "\"-+*_".contains(*c));
             return;
         }
-        let special = self.buf().special();
+        let special = self.buf().special() && !self.selecting();
         let modal = !self.vim.mode.is_typing() || special;
         // Image and terminal buffers take digits and `"` as keys: no counts or registers there.
         if modal && self.vim.seq.is_empty() && !special {
@@ -1326,7 +1331,7 @@ impl Editor {
         if let Some(t) = &self.buf().term {
             return if t.input { "TERMINAL" } else { "NORMAL" };
         }
-        if let Some(p) = &self.buf().md {
+        if let Some(p) = self.buf().md.as_ref().filter(|_| !self.selecting()) {
             return if p.help { "HELP" } else if p.doc.is_some() { "DOCS" } else { "PREVIEW" };
         }
         if self.buf().build.is_some() {

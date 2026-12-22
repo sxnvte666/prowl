@@ -229,6 +229,7 @@ Folding works without one:
 | `F9` / `F5` | set a breakpoint / start the debugger |
 | `SPC a c` | Claude Code or Codex |
 | `SPC m p` | preview a Markdown file |
+| `v` | in a preview, docs or this help: select text, `y` copies it (or drag with the mouse) |
 | `SPC f d` | offline docs |
 | `SPC f D` | offline docs for the word under the cursor |
 | `SPC f m` | man pages (`:Man 3 printf` works too) |

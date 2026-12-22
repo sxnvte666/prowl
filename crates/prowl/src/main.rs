@@ -349,8 +349,10 @@ struct App {
     hover_tab: Option<(usize, usize)>,
     /// What the pointer is on in a pane the chrome draws (buffer, link): it becomes a hand.
     on_link: Option<(usize, usize)>,
-    /// Each Markdown preview pane this frame: its buffer, rect and its source's cursor line.
-    preview_panes: Vec<(usize, [f32; 4], Option<usize>)>,
+    /// Each Markdown preview pane this frame: its buffer, rect, its source's cursor line and its view.
+    preview_panes: Vec<(usize, [f32; 4], Option<usize>, usize)>,
+    /// The preview and its link the left button went down on.
+    pressed_link: Option<(usize, usize)>,
     position: String,
     last_frame: Instant,
     was_animating: bool,
@@ -892,6 +894,12 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 } else if self.dragging && st.editor.buffers[bi].term.is_some() {
                     self.term_mouse(Mouse::Drag, self.term_button);
+                } else if self.dragging && st.editor.buffers[bi].md.is_some() {
+                    // Selects from where the button went down, once the pointer is on another char.
+                    if let Some(at) = st.status.text_at(bi, self.pointer.0, self.pointer.1) {
+                        st.editor.preview_click(st.editor.focus, at, true);
+                        st.window.request_redraw();
+                    }
                 } else if self.dragging && let Some((vi, r)) = self.panes.iter().copied().find(|(v, _)| *v == st.editor.focus) {
                     let at = st.renderer.hit(&st.editor, vi, r, self.pointer.0, self.pointer.1);
                     st.editor.click(vi, at, true);
@@ -1083,6 +1091,14 @@ impl ApplicationHandler<Wake> for App {
                     return;
                 }
                 self.dragging = pressed;
+                if let Some((buf, link)) = self.pressed_link.take().filter(|_| !pressed) {
+                    let st = self.st.as_mut().unwrap();
+                    if buf == st.editor.view().buf && st.editor.view().sel.range().is_empty() {
+                        st.editor.open_link(buf, link);
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
                 if pressed && let Some((vi, r)) = self.pane_at(x, y) {
                     let st = self.st.as_mut().unwrap();
                     let b = &st.editor.buffers[st.editor.views[vi].buf];
@@ -1091,14 +1107,24 @@ impl ApplicationHandler<Wake> for App {
                         self.term_mouse(Mouse::Press, 0);
                         return;
                     }
-                    if b.md.is_some() || b.build.is_some() || b.git.is_some() || b.debug.is_some() || b.dashboard.is_some() {
+                    if b.md.is_some() {
+                        // The drag selects; a link opens when the button goes up without one.
+                        st.editor.focus = vi;
+                        let buf = st.editor.views[vi].buf;
+                        self.pressed_link = st.status.link_at(x, y);
+                        if let Some(at) = st.status.text_at(buf, x, y) {
+                            st.editor.preview_click(vi, at, self.mods.shift_key());
+                        }
+                        st.window.request_redraw();
+                        return;
+                    }
+                    if b.build.is_some() || b.git.is_some() || b.debug.is_some() || b.dashboard.is_some() {
                         st.editor.focus = vi;
                         if let Some((pb, link)) = st.status.link_at(x, y) {
                             let b = &st.editor.buffers[pb];
-                            match (b.md.is_some(), b.build.is_some(), b.debug.is_some()) {
-                                (true, ..) => st.editor.open_link(pb, link),
-                                (_, true, _) => st.editor.build_click(pb, link),
-                                (.., true) => st.editor.debug_click(pb, link),
+                            match (b.build.is_some(), b.debug.is_some()) {
+                                (true, _) => st.editor.build_click(pb, link),
+                                (_, true) => st.editor.debug_click(pb, link),
                                 _ if b.dashboard.is_some() => st.editor.dashboard_click(link),
                                 _ => st.editor.git_click(pb, link),
                             }
@@ -1351,7 +1377,7 @@ impl ApplicationHandler<Wake> for App {
                     let e = &st.editor;
                     let view = b.md.as_ref().and_then(|p| p.source).and_then(|s| std::iter::once(e.focus).chain(0..e.views.len()).find(|&v| e.views[v].buf == s));
                     let line = view.map(|v| e.buffers[e.views[v].buf].rope.char_to_line(e.views[v].sel.head));
-                    self.preview_panes.push((bi, [r.x, r.y, r.w, r.h], line));
+                    self.preview_panes.push((bi, [r.x, r.y, r.w, r.h], line, vi));
                 }
 
                 st.editor.prepare_overlays();
@@ -1419,15 +1445,18 @@ impl ApplicationHandler<Wake> for App {
                 let focused = st.editor.view().buf;
                 // Field by field: the status line borrows other parts of the editor meanwhile.
                 let debug = &st.editor.debug;
+                // What is selected in each preview.
+                let e = &st.editor;
+                let sels: std::collections::HashMap<usize, _> = panes.iter().filter(|q| e.buffers[q.0].md.is_some()).map(|q| (q.3, (e.sel_range(q.3), e.views[q.3].sel.head))).filter(|(_, s)| !s.0.is_empty()).collect();
                 let mut previews: Vec<prowl_ui::PreviewPane> = st
                     .editor
                     .buffers
                     .iter_mut()
                     .enumerate()
                     .filter_map(|(bi, b)| {
-                        let &(_, rect, cursor) = panes.iter().find(|q| q.0 == bi)?;
+                        let &(_, rect, cursor, vi) = panes.iter().find(|q| q.0 == bi)?;
                         if let Some(d) = b.dashboard.as_deref_mut() {
-                            return Some(prowl_ui::PreviewPane { buf: bi, rect, kind: prowl_ui::PaneKind::Dashboard(d), cursor });
+                            return Some(prowl_ui::PreviewPane { buf: bi, rect, kind: prowl_ui::PaneKind::Dashboard(d), cursor, sel: None });
                         }
                         let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut(), b.debug.as_deref_mut()) {
                             (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
@@ -1436,7 +1465,7 @@ impl ApplicationHandler<Wake> for App {
                             (.., Some(d)) => prowl_ui::PaneKind::Debug(debug, d),
                             _ => return None,
                         };
-                        Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor })
+                        Some(prowl_ui::PreviewPane { buf: bi, rect, kind, cursor, sel: sels.get(&vi).cloned() })
                     })
                     .collect();
                 let fading = st.status.draw(&st.window, &st.device, &st.queue, &target, [st.config.width, st.config.height], &self.theme, &status, &overlays, &popups, &mut previews, dt);
@@ -1546,6 +1575,7 @@ fn main() {
         hover_tab: None,
         on_link: None,
         preview_panes: Vec::new(),
+        pressed_link: None,
         position: String::new(),
         last_frame: Instant::now(),
         was_animating: false,

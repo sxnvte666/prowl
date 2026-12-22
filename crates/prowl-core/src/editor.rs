@@ -320,6 +320,14 @@ impl Editor {
         self.message.clear();
         self.was_armed = self.armed.take();
         cmd(self);
+        // A preview's text is only to select: a command from the palette that changed it is undone.
+        let bi = self.view().buf;
+        if self.buffers[bi].dirty()
+            && let Some(p) = self.buffers[bi].md.take()
+        {
+            self.set_preview(bi, p);
+            self.message = "a preview is not edited".into();
+        }
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -448,6 +456,9 @@ impl Editor {
         let b = &mut self.buffers[v.buf];
         let (line, _) = motion::line_col(&b.rope, sel.head);
         b.folds.retain(|&(a, e)| !(a < line && line <= e));
+        if let Some(p) = b.md.as_deref_mut().filter(|_| matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)) {
+            p.reveal(sel.head);
+        }
         let row = b.srow_at(sel.head);
         let top = v.scroll_y.target as usize;
         if row < top {
@@ -594,7 +605,8 @@ impl Editor {
 
     /// With no selection, copies or cuts the whole line.
     fn copy(&mut self, cut: bool) {
-        if self.buf().special() {
+        let selected = self.buf().md.is_some() && !cut && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        if self.buf().special() && !selected {
             return self.message = "no text to copy here".into();
         }
         let rope = &self.buf().rope;

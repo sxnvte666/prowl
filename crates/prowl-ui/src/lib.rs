@@ -349,6 +349,25 @@ impl StatusBar {
         self.md.links.iter().find(|l| l.0.contains(p)).map(|l| (l.1, l.2))
     }
 
+    /// The char of preview `buf`'s text nearest the physical point (x, y): where the piece it is in
+    /// starts, the char in it as drawn, and whether that is code (`Editor::preview_click`).
+    pub fn text_at(&self, buf: usize, x: f32, y: f32) -> Option<(usize, usize, bool)> {
+        let p = self.point(x, y);
+        let far = |l: &Laid| {
+            let r = l.galley.rect.translate(l.at.to_vec2());
+            ((r.top() - p.y).max(p.y - r.bottom()).max(0.0), (r.left() - p.x).max(p.x - r.right()).max(0.0))
+        };
+        let near = |a: &&Laid, b: &&Laid| {
+            let (a, b) = (far(a), far(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        };
+        let l = self.md.texts.iter().filter(|l| l.buf == buf).min_by(near)?;
+        let c = l.galley.cursor_from_pos(p - l.at);
+        // The char under the point, not the nearest gap between two.
+        let at = l.galley.pos_from_cursor(c).left() + l.at.x;
+        Some((l.start, c.index.0 - (at > p.x && c.index.0 > 0) as usize, l.code))
+    }
+
     /// The physical point (x, y) is on the hover card.
     pub fn over_hover(&self, x: f32, y: f32) -> bool {
         self.hover_rect.is_some_and(|r| r.contains(self.point(x, y)))
@@ -394,6 +413,7 @@ impl StatusBar {
             let font = FontId::proportional(theme.ui_font_size);
             let p = ui.painter();
             self.md.links.clear();
+            self.md.texts.clear();
             self.md.seen.clear();
             for pane in previews.iter_mut() {
                 let [x, y, w, h] = pane.rect;
@@ -1337,6 +1357,8 @@ pub struct PreviewPane<'a> {
     pub rect: [f32; 4],
     pub kind: PaneKind<'a>,
     pub cursor: Option<usize>,
+    /// What is selected of a preview's text (chars), and its moving end.
+    pub sel: Option<(std::ops::Range<usize>, usize)>,
 }
 
 pub enum PaneKind<'a> {
@@ -1359,12 +1381,26 @@ struct PreviewState {
     images: std::collections::HashMap<usize, (egui::TextureHandle, Smooth)>,
     seen: Vec<usize>,
     links: Vec<(Rect, usize, usize)>,
+    /// The texts of previews as laid out, for the mouse and the selection's cursor.
+    texts: Vec<Laid>,
+    /// The selection's cursor, gliding: the preview it is in, and where on its page.
+    caret: Option<(usize, Smooth, Smooth)>,
     /// Prowl's icon on the start page, and the size it was drawn at (physical pixels).
     icon: Option<(u32, egui::TextureHandle)>,
     tops: Vec<f32>,
     /// The git key menu last shown (kept while it fades out), and its opening.
     git_menu: GitMenu,
     git_menu_open: Smooth,
+}
+
+/// A piece of a preview's text as drawn: its buffer, where it starts in the buffer's text (its tabs
+/// are drawn as spaces when it is `code`), and its galley drawn at `at`.
+struct Laid {
+    buf: usize,
+    start: usize,
+    code: bool,
+    at: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
 }
 
 const BOLD: &str = "prowl-bold";
@@ -1518,6 +1554,12 @@ fn mark_found(job: LayoutJob, find: Option<&prowl_core::markdown::Find>, block: 
     }
     let first = std::mem::replace(nth, *nth + hits.len());
     let current = find.filter(|f| f.at.0 == block).and_then(|f| f.at.1.checked_sub(first)).filter(|i| *i < hits.len());
+    let at = current.map(|i| job.text[..hits[i].start].chars().count());
+    (marked(job, &hits, |i| if Some(i) == current { theme.search_current } else { theme.search_match }), at)
+}
+
+/// `job` with a background behind the byte ranges `hits`, each in the color `c` gives it.
+fn marked(job: LayoutJob, hits: &[std::ops::Range<usize>], c: impl Fn(usize) -> Rgb) -> LayoutJob {
     let mut out = LayoutJob { wrap: job.wrap, halign: job.halign, ..Default::default() };
     for s in &job.sections {
         let (mut at, end) = (s.byte_range.start.0, s.byte_range.end.0);
@@ -1527,14 +1569,25 @@ fn mark_found(job: LayoutJob, find: Option<&prowl_core::markdown::Find>, block: 
             let to = hit.map_or_else(|| hits.iter().map(|h| h.start).find(|h| *h > at).unwrap_or(end), |i| hits[i].end).min(end);
             let mut f = s.format.clone();
             if let Some(i) = hit {
-                f.background = color(if Some(i) == current { theme.search_current } else { theme.search_match });
+                f.background = color(c(i));
             }
             out.append(&job.text[at..to], 0.0, f);
             at = to;
         }
     }
-    let at = current.map(|i| job.text[..hits[i].start].chars().count());
-    (out, at)
+    out
+}
+
+/// `job`, the piece of a preview's text that starts at char `start`, with the part of it that is
+/// in `sel` marked. `raw` is a code line as the text has it: with its tabs.
+fn mark_selected(job: LayoutJob, start: usize, raw: Option<&str>, sel: &std::ops::Range<usize>, theme: &Theme) -> LayoutJob {
+    let byte = |c: usize| {
+        let c = c.saturating_sub(start);
+        let c = raw.map_or(c, |r| prowl_core::markdown::drawn_col(r, c));
+        job.text.char_indices().nth(c).map_or(job.text.len(), |(b, _)| b)
+    };
+    let r = byte(sel.start)..byte(sel.end);
+    if sel.end <= start || r.is_empty() { job } else { marked(job, &[r], |_| theme.selection) }
 }
 
 /// A Markdown preview (GitHub's look): blocks in a column at most `markdown.max_width` wide,
@@ -1562,6 +1615,10 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
     let bar = (3.0 * theme.border_width).max(3.0);
     let ppp = p.ctx().pixels_per_point();
     let mut links = Vec::new();
+    // The block the selection's moving end is in is laid out even out of view, to scroll to it.
+    let moving_end = pane.sel.as_ref().map(|s| s.1);
+    let end_in = moving_end.filter(|_| pv.reveal).and_then(|h| pv.block_of(h));
+    let from = st.texts.len();
     // The search's match it is at, and how far down it is.
     let mut seek = pv.find.as_ref().filter(|f| f.seek).map(|f| (f.at.0, None));
     let mut in_view = None;
@@ -1594,12 +1651,22 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         let (ty, mut h) = (top + y, line_h);
         // Out of view and drawn before: only its height counts. Pictures still change theirs.
         let pictures = !pv.images.is_empty() && matches!(b.kind, Kind::Image(_) | Kind::Table(..));
-        if heights[i] >= 0.0 && seek.is_none_or(|s| s.0 != i) && !pictures && !visible(ty, heights[i]) {
+        if heights[i] >= 0.0 && seek.is_none_or(|s| s.0 != i) && end_in != Some(i) && !pictures && !visible(ty, heights[i]) {
             y += k * heights[i];
             continue;
         }
         let mut nth = 0;
-        let mut mark = |job: LayoutJob| mark_found(job, pv.find.as_ref(), i, &mut nth, theme);
+        let mut starts = pv.starts.get(i).into_iter().flatten().copied();
+        // A piece's job with the search's matches and the selection marked, and where it starts.
+        let mut mark = |job: LayoutJob, raw: Option<&str>| {
+            let (mut job, hit) = mark_found(job, pv.find.as_ref(), i, &mut nth, theme);
+            let start = starts.next().unwrap_or(0);
+            if let Some((sel, _)) = &pane.sel {
+                job = mark_selected(job, start, raw, sel, theme);
+            }
+            (job, hit, start)
+        };
+        let laid = |start: usize, code: bool, at: Pos2, galley: &std::sync::Arc<egui::Galley>| Laid { buf: pane.buf, start, code, at, galley: galley.clone() };
         let mut found = |g: &egui::Galley, at: f32, c: Option<usize>| {
             if let (Some(c), Some(s)) = (c, &mut seek) {
                 s.1 = Some(at - top + g.pos_from_cursor(egui::text::CCursor::new(c)).top());
@@ -1616,12 +1683,13 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
         match &b.kind {
             Kind::Heading(level, spans) => {
                 let size = theme.md_headings[(*level as usize).clamp(1, 6) - 1];
-                let (job, hit) = mark(spans_job(spans, size, STRONG, theme.md_heading, theme, w, &mut links));
+                let (job, hit, start) = mark(spans_job(spans, size, STRONG, theme.md_heading, theme, w, &mut links), None);
                 let g = p.layout_job(centered(job, b.center));
                 found(&g, ty, hit);
                 h = g.size().y;
+                let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
+                st.texts.push(laid(start, false, at, &g));
                 if visible(ty, h) {
-                    let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
                     link_rects(&g, at, &links, pane.buf, &mut st.links);
                     p.galley(at, g, Color32::PLACEHOLDER);
                 }
@@ -1632,12 +1700,13 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
             }
             Kind::Text(spans) => {
-                let (job, hit) = mark(spans_job(spans, fs, 0, base, theme, w, &mut links));
+                let (job, hit, start) = mark(spans_job(spans, fs, 0, base, theme, w, &mut links), None);
                 let g = p.layout_job(centered(job, b.center));
                 found(&g, ty, hit);
                 h = g.size().y;
+                let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
+                st.texts.push(laid(start, false, at, &g));
                 if visible(ty, h) {
-                    let at = Pos2::new(if b.center { x + w / 2.0 } else { x }, ty);
                     link_rects(&g, at, &links, pane.buf, &mut st.links);
                     p.galley(at, g, Color32::PLACEHOLDER);
                 }
@@ -1650,12 +1719,13 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 let mut ly = ty + pad;
                 let mut rows = Vec::new();
                 for (li, l) in text.split('\n').enumerate() {
-                    let (mut job, hit) = mark(code_line(l, hl.as_ref().map(|h| (h, li)), &mono, theme.md_code, theme, inner));
+                    let (mut job, hit, start) = mark(code_line(l, hl.as_ref().map(|h| (h, li)), &mono, theme.md_code, theme, inner), Some(l));
                     job.wrap = egui::text::TextWrapping { max_width: inner, break_anywhere: true, ..Default::default() };
                     job.sections.iter_mut().for_each(|s| s.format.line_height = Some(lh));
                     let g = p.layout_job(job);
                     found(&g, ly, hit);
                     let gh = g.size().y.max(lh);
+                    st.texts.push(laid(start, true, Pos2::new(x + pad, ly), &g));
                     if visible(ly, gh) {
                         rows.push((ly, g));
                     }
@@ -1704,20 +1774,21 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                             match pic(cell) {
                                 Some(pc) => Err((pc, pic_layout(&p, pc, inner, ppp, theme))),
                                 None => {
-                                    let (job, hit) = mark(cell_job(cell, r, inner, &mut cell_links[c]));
+                                    let (job, hit, start) = mark(cell_job(cell, r, inner, &mut cell_links[c]), None);
                                     let g = p.layout_job(job);
                                     found(&g, ry, hit);
-                                    Ok(g)
+                                    Ok((g, start))
                                 }
                             }
                         })
                         .collect();
-                    let size = |g: &Result<std::sync::Arc<egui::Galley>, (_, Result<Vec2, std::sync::Arc<egui::Galley>>)>| match g {
-                        Ok(g) => g.size(),
+                    type Text = std::sync::Arc<egui::Galley>;
+                    let size = |g: &Result<(Text, usize), (_, Result<Vec2, Text>)>| match g {
+                        Ok((g, _)) => g.size(),
                         Err((_, l)) => l.as_ref().map_or_else(|g| g.size(), |s| *s),
                     };
                     let rh = gs.iter().map(|g| size(g).y).fold(line_h, f32::max) + pad / 2.0;
-                    if visible(ry, rh) {
+                    if visible(ry, rh) || end_in == Some(i) {
                         let mut cx = x;
                         for (c, g) in gs.into_iter().enumerate() {
                             let gsize = size(&g);
@@ -1734,7 +1805,8 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                             };
                             let at = Pos2::new(gx, ry + (rh - gsize.y) / 2.0);
                             match g {
-                                Ok(g) => {
+                                Ok((g, start)) => {
+                                    st.texts.push(laid(start, false, at, &g));
                                     link_rects(&g, at, &cell_links[c], pane.buf, &mut st.links);
                                     p.galley(at, g, Color32::PLACEHOLDER);
                                 }
@@ -1780,11 +1852,12 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 let pts = [Vec2::new(-0.5, -0.8), Vec2::new(0.9, 0.0), Vec2::new(-0.5, 0.8)].map(|v| c + rot * v * tri);
                 p.add(egui::Shape::convex_polygon(pts.to_vec(), color(base), Stroke::NONE));
                 let tx = x + 3.0 * tri;
-                let (job, hit) = mark(spans_job(spans, fs, 0, base, theme, (w - 3.0 * tri).max(fs), &mut links));
+                let (job, hit, start) = mark(spans_job(spans, fs, 0, base, theme, (w - 3.0 * tri).max(fs), &mut links), None);
                 let g = p.layout_job(job);
                 found(&g, ty, hit);
                 h = g.size().y.max(line_h);
                 st.links.push((Rect::from_min_size(Pos2::new(x, ty), Vec2::new(3.0 * tri + g.size().x, h)), pane.buf, *link));
+                st.texts.push(laid(start, false, Pos2::new(tx, ty), &g));
                 p.galley(Pos2::new(tx, ty), g, Color32::PLACEHOLDER);
             }
         }
@@ -1833,6 +1906,50 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
     pv.height = y + 4.0 * pad;
     pv.page = area.height();
     pv.line = line_h;
+    // The text in view, from the first piece that starts there.
+    let shown = |l: &&Laid| visible(l.at.y, l.galley.size().y);
+    let texts = &st.texts[from..];
+    let begin = texts.iter().filter(shown).find(|l| l.at.y >= area.top()).or_else(|| texts.iter().find(shown)).map_or(0, |l| l.start);
+    let end = texts.iter().rfind(shown).map_or(begin, |l| l.start + l.galley.job.text.chars().count() + 1);
+    pv.view = begin..end;
+    // The selection's cursor, at the edge of its moving end.
+    let caret = pane.sel.as_ref().zip(moving_end).and_then(|((sel, _), head)| {
+        let after = head + 1 == sel.end && sel.len() > 1;
+        let l = texts.iter().rfind(|l| l.start <= head)?;
+        let col = head - l.start;
+        let col = match pv.blocks.iter().zip(&pv.starts).find_map(|(b, s)| s.iter().position(|s| *s == l.start).map(|i| (b, i))) {
+            Some((b, i)) if l.code => match &b.kind {
+                Kind::Code(t, _) => prowl_core::markdown::drawn_col(t.split('\n').nth(i)?, col + after as usize),
+                _ => col,
+            },
+            _ => col + after as usize,
+        };
+        let r = l.galley.pos_from_cursor(egui::text::CCursor { index: egui::text::CharIndex(col), prefer_next_row: !after });
+        Some(r.translate(l.at.to_vec2()))
+    });
+    match caret {
+        Some(r) => {
+            let to = [r.left() - left, r.top() - top];
+            let (_, cx, cy) = match &mut st.caret {
+                Some(c) if c.0 == pane.buf => c,
+                c => c.insert((pane.buf, Smooth { value: to[0], target: to[0] }, Smooth { value: to[1], target: to[1] })),
+            };
+            (cx.target, cy.target) = (to[0], to[1]);
+            moving |= cx.step(dt, theme.cursor_anim_ms) | cy.step(dt, theme.cursor_anim_ms);
+            p.rect_filled(Rect::from_min_size(Pos2::new(left + cx.value, top + cy.value), Vec2::new(theme.cursor_width, r.height())), 0.0, color(theme.cursor));
+            if pv.reveal {
+                let (t, b) = (to[1] + 2.0 * pad, to[1] + r.height() + 2.0 * pad); // on the page, as `scroll` counts
+                if t < pv.scroll.target + line_h {
+                    pv.scroll.target = t - line_h;
+                } else if b > pv.scroll.target + pv.page - line_h {
+                    pv.scroll.target = b + line_h - pv.page;
+                }
+                pv.reveal = end_in.is_some_and(|b| pv.shown(b) < 1.0); // its details may still be opening
+            }
+        }
+        None if st.caret.as_ref().is_some_and(|c| c.0 == pane.buf) => st.caret = None,
+        None => {}
+    }
     // A `#heading` link scrolls to its heading; the source's cursor moving to another block
     // brings that block into view (a third down the pane) when it is out of it.
     let follow = pane.cursor.and_then(|l| pv.block_at(l));

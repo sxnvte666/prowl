@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 32] = ["resize", "color", "cmdline", "image", "markdown", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 33] = ["resize", "color", "cmdline", "image", "markdown", "markdown.visual", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -268,6 +268,8 @@ impl Default for Keymaps {
             ("N", "search.prev"),
             ("tab", "markdown.toggle_details"),
             ("backspace", "docs.back"),
+            ("v", "markdown.select"),
+            ("V", "markdown.select_lines"),
             (":", "command.line"),
         ]);
         bind("man", &[
@@ -716,6 +718,21 @@ impl Default for Keymaps {
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank"), (">", "op.indent"), ("<", "op.outdent")]);
         bind("text.comment", &[("c", "op.comment")]); // while `gc` waits: `gcc`
         bind("text.visual", objects);
+        bind("markdown.visual", objects);
+        bind("markdown.visual", &[
+            ("C-d", "markdown.half_page_down"),
+            ("C-u", "markdown.half_page_up"),
+            ("C-f", "markdown.page_down"),
+            ("pagedown", "markdown.page_down"),
+            ("C-b", "markdown.page_up"),
+            ("pageup", "markdown.page_up"),
+            ("escape", "mode.normal"),
+            ("v", "mode.visual"),
+            ("V", "mode.visual_line"),
+            ("o", "visual.swap_ends"),
+            ("y", "op.yank"),
+            (":", "command.line"),
+        ]);
         bind("text.visual", &[
             ("g j", "cursor.row_down"),
             ("g C-g", "buffer.count"),

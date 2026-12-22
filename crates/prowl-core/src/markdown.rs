@@ -11,7 +11,13 @@ use std::{
 use image::RgbaImage;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use crate::{anim::Smooth, buffer::Buffer, editor::Editor, syntax::Highlighted};
+use crate::{
+    anim::Smooth,
+    buffer::{Buffer, Sel},
+    editor::Editor,
+    modal::Mode,
+    syntax::Highlighted,
+};
 
 /// Longest side images are decoded to.
 const IMAGE_MAX: u32 = 1600;
@@ -143,20 +149,49 @@ impl Find {
     }
 }
 
-/// The text of a block as it is searched and drawn: a paragraph, a code block's lines, a table's cells.
-fn pieces(kind: &Kind) -> Vec<String> {
+/// The text of a block in the pieces it is drawn in, each with what follows it when copied: a
+/// paragraph, a code block's lines, a table's cells (those without a picture).
+fn texts(kind: &Kind) -> Vec<(String, char)> {
     let join = |s: &[Span]| s.iter().map(|s| s.text.as_str()).collect::<String>();
     match kind {
-        Kind::Heading(_, s) | Kind::Text(s) | Kind::Summary(_, _, s) => vec![join(s)],
-        Kind::Code(t, _) => t.split('\n').map(|l| untab(l).into_owned()).collect(),
-        Kind::Table(_, rows, _) => rows.iter().flatten().filter(|c| c.iter().all(|s| s.pic.is_none())).map(|c| join(c)).collect(),
+        Kind::Heading(_, s) | Kind::Text(s) | Kind::Summary(_, _, s) => vec![(join(s), '\n')],
+        Kind::Code(t, _) => t.split('\n').map(|l| (l.to_string(), '\n')).collect(),
+        Kind::Table(_, rows, _) => rows
+            .iter()
+            .flat_map(|r| {
+                let mut row: Vec<_> = r.iter().filter(|c| c.iter().all(|s| s.pic.is_none())).map(|c| (join(c), '\t')).collect();
+                row.iter_mut().last().into_iter().for_each(|c| c.1 = '\n');
+                row
+            })
+            .collect(),
         Kind::Rule | Kind::Image(_) | Kind::AlertTitle(_) => Vec::new(),
     }
+}
+
+/// `texts` as searched and drawn: a code block's tabs as spaces.
+fn pieces(kind: &Kind) -> Vec<String> {
+    let code = matches!(kind, Kind::Code(..));
+    texts(kind).into_iter().map(|(t, _)| if code { untab(&t).into_owned() } else { t }).collect()
 }
 
 /// Tabs as the 4 spaces the UI draws them as.
 pub fn untab(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains('\t') { s.replace('\t', "    ").into() } else { s.into() }
+}
+
+/// Char `col` of the code line `s` counted in `untab(s)`.
+pub fn drawn_col(s: &str, col: usize) -> usize {
+    s.chars().take(col).map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+/// The char of the code line `s` drawn at `col` of `untab(s)`.
+fn raw_col(s: impl Iterator<Item = char>, col: usize) -> usize {
+    let mut at = 0;
+    s.take_while(|c| {
+        at += if *c == '\t' { 4 } else { 1 };
+        at <= col
+    })
+    .count()
 }
 
 pub struct Preview {
@@ -194,11 +229,17 @@ pub struct Preview {
     pub find: Option<Find>,
     /// The first block in view, set by the UI: where a new search starts.
     pub top: usize,
+    /// Where each block's pieces (`texts`) start in the buffer's text (chars), which `plain` made.
+    pub starts: Vec<Vec<usize>>,
+    /// The part of that text in view, set by the UI: where a selection by keys starts.
+    pub view: std::ops::Range<usize>,
+    /// The UI is to bring the selection's moving end into view.
+    pub reveal: bool,
 }
 
 impl Preview {
     fn new(source: Option<usize>, title: String) -> Self {
-        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false, find: None, top: 0 }
+        Self { source, version: None, title, blocks: Vec::new(), links: Vec::new(), images: HashMap::new(), heights: Vec::new(), laid: (0.0, 0.0), scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, followed: None, fade: Smooth::default(), goto: None, details: Vec::new(), closing: false, doc: None, help: false, find: None, top: 0, starts: Vec::new(), view: 0..0, reveal: false }
     }
 
     /// A docs page from its HTML, at `anchor` or scrolled to `scroll`.
@@ -236,14 +277,68 @@ impl Preview {
         };
         let i = next.or(if forward { Some(0) } else { all.len().checked_sub(1) })?;
         find.at = *all.get(i)?;
-        // Out of the closed `<details>` it may be in.
-        let mut d = self.blocks[find.at.0].details;
+        self.open_details(find.at.0);
+        self.find = Some(find);
+        Some((i + 1, all.len(), next.is_none()))
+    }
+
+    /// Opens the closed `<details>` block `i` may be in.
+    fn open_details(&mut self, i: usize) {
+        let mut d = self.blocks[i].details;
         while let Some(j) = d {
             self.details[j].flipped = !self.details[j].open;
             d = self.details[j].parent;
         }
-        self.find = Some(find);
-        Some((i + 1, all.len(), next.is_none()))
+    }
+
+    /// The page's text, as it is selected and copied: a blank line between blocks, none between a
+    /// list's items, tabs between a table's cells. Fills `starts`.
+    pub(crate) fn plain(&mut self) -> String {
+        let (mut out, mut n) = (String::new(), 0);
+        self.starts.clear();
+        let mut before: Option<&Block> = None;
+        for b in &self.blocks {
+            let texts = texts(&b.kind);
+            if !texts.is_empty() {
+                if before.is_some_and(|p| p.indent == 0 || b.indent == 0 || p.group != b.group) {
+                    out.push('\n');
+                    n += 1;
+                }
+                before = Some(b);
+            }
+            let mut starts = Vec::with_capacity(texts.len());
+            for (t, after) in texts {
+                starts.push(n);
+                n += t.chars().count() + 1;
+                out += &t;
+                out.push(after);
+            }
+            self.starts.push(starts);
+        }
+        out
+    }
+
+    /// The block holding char `at` of the text.
+    pub fn block_of(&self, at: usize) -> Option<usize> {
+        self.starts.iter().rposition(|s| s.first().is_some_and(|s| *s <= at))
+    }
+
+    /// The selection's moving end is at char `at`: into view, out of closed `<details>`.
+    pub(crate) fn reveal(&mut self, at: usize) {
+        if let Some(b) = self.block_of(at) {
+            self.open_details(b);
+            self.reveal = true;
+        }
+    }
+
+    /// Where the match the search is at starts in the text.
+    pub(crate) fn found_at(&self) -> Option<usize> {
+        let f = self.find.as_ref()?;
+        let block = self.blocks.get(f.at.0)?;
+        let all = pieces(&block.kind).into_iter().enumerate().flat_map(|(i, t)| f.hits(&t).into_iter().map(|h| (i, t[..h.start].chars().count())).collect::<Vec<_>>());
+        let (piece, col) = all.into_iter().nth(f.at.1)?;
+        let col = if matches!(block.kind, Kind::Code(..)) { raw_col(texts(&block.kind)[piece].0.chars(), col) } else { col };
+        Some(self.starts.get(f.at.0)?.get(piece)? + col)
     }
 
     /// The block holding source line `line`: the last one starting at or before it.
@@ -912,6 +1007,11 @@ impl Parsing {
     }
 }
 
+/// The last char a cursor can be on.
+fn rope_end(rope: &ropey::Rope) -> usize {
+    rope.len_chars().saturating_sub(1)
+}
+
 impl Editor {
     /// `markdown.preview`: opens a preview of this Markdown buffer to its right, or closes the
     /// one open (from the preview or its source).
@@ -937,9 +1037,7 @@ impl Editor {
             self.message = "not a Markdown file".into();
             return;
         }
-        let mut b = Buffer::new("", None);
-        b.md = Some(Box::new(Preview::new(Some(bi), format!("Preview {}", self.buf().name()))));
-        self.buffers.push(b);
+        self.buffers.push(Buffer::preview(Box::new(Preview::new(Some(bi), format!("Preview {}", self.buf().name())))));
         let (pi, from) = (self.buffers.len() - 1, self.focus);
         self.run(|e| e.registry.get("window.split_right").expect("builtin")(e));
         self.show_buffer(pi);
@@ -976,10 +1074,49 @@ impl Editor {
             let mut p = self.buffers[i].md.take().expect("checked");
             p.parse(&text, &dir, &mut self.languages, &self.lsp.wake);
             p.version = Some(version);
-            self.buffers[i].md = Some(p);
+            self.set_preview(i, p);
             changed = true;
         }
         changed
+    }
+
+    /// Buffer `bi` shows `p`; what was selected there no longer is.
+    pub(crate) fn set_preview(&mut self, bi: usize, p: Box<Preview>) {
+        self.buffers[bi] = Buffer::preview(p);
+        let len = self.buffers[bi].rope.len_chars();
+        for v in self.views.iter_mut().filter(|v| v.buf == bi) {
+            v.sel = Sel::at(v.sel.head.min(len));
+        }
+        if self.view().buf == bi && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+            self.vim.mode = Mode::Normal;
+        }
+    }
+
+    /// `markdown.select`, `markdown.select_lines`: starts a selection where the search or the last
+    /// click is, else at the top of what is in view.
+    fn preview_select(&mut self, lines: bool) {
+        let head = self.view().sel.head;
+        let Some(p) = self.preview() else { return self.message = "no preview here".into() };
+        let at = if p.view.contains(&head) { head } else { p.view.start };
+        if p.starts.iter().all(Vec::is_empty) {
+            return self.message = "no text to select here".into();
+        }
+        self.vim.mode = Mode::Normal;
+        self.set_sel(Sel::at(at));
+        self.clamp_cursor();
+        self.run_name(if lines { "mode.visual_line" } else { "mode.visual" });
+    }
+
+    /// The mouse at char `col` of the piece drawn from char `start` of view `vi`'s preview (tabs as
+    /// spaces in `code`): a press puts the cursor there, a drag selects up to it.
+    pub fn preview_click(&mut self, vi: usize, (start, col, code): (usize, usize, bool), drag: bool) {
+        let rope = &self.buffers[self.views[vi].buf].rope;
+        let start = start.min(rope.len_chars());
+        let at = start + if code { raw_col(rope.chars_at(start), col) } else { col };
+        if drag && self.vim.mode.is_typing() {
+            self.vim.mode = Mode::Normal; // typing goes on in the code's pane, not here
+        }
+        self.click(vi, at.min(rope_end(rope)), drag);
     }
 
     /// `markdown.toggle_details`: opens or closes the `<details>` at the source's cursor (the
@@ -1062,6 +1199,8 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
     let cmds: &[(&'static str, crate::editor::Command)] = &[
         ("markdown.preview", Editor::toggle_preview),
         ("markdown.toggle_details", Editor::toggle_details),
+        ("markdown.select", |e| e.preview_select(false)),
+        ("markdown.select_lines", |e| e.preview_select(true)),
         ("markdown.scroll_down", |e| e.preview().into_iter().for_each(|p| p.scroll_by(3.0 * p.line))),
         ("markdown.scroll_up", |e| e.preview().into_iter().for_each(|p| p.scroll_by(-3.0 * p.line))),
         ("markdown.half_page_down", |e| e.preview().into_iter().for_each(|p| p.scroll_by(p.page / 2.0))),
@@ -1194,6 +1333,58 @@ mod tests {
         assert_eq!(go(true), (Some((1, 6, true)), (0, 0), true));
         assert_eq!(go(false).0, Some((6, 6, true)));
         assert_eq!(p.find_next(&regex::Regex::new("zzz").unwrap(), true), None);
+    }
+
+    #[test]
+    fn a_previews_text_is_selected_and_copied_not_edited() {
+        let src = "# Title\n\nSome **bold** [link](x).\n\n- one\n- two\n\n```\n\tif x:\n\t\ty\n```\n\n| a | b |\n|-|-|\n| 1 | word |\n\n<details><summary>s</summary>\n\nhidden\n\n</details>\n";
+        let mut e = Editor::new(vec![Buffer::new(src, Some("/nonexistent/a.md".into()))], Box::new(NoClip));
+        let keys = |e: &mut Editor, ks: &str| ks.split(' ').for_each(|k| e.key(k, None));
+        let yanked = |e: &Editor| e.vim.registers[&'"'].text.clone();
+        keys(&mut e, "space m p");
+        keys(&mut e, "C-w l");
+        let text = "Title\n\nSome bold link.\n\none\ntwo\n\n\tif x:\n\t\ty\n\na\tb\n1\tword\n\ns\n\nhidden\n";
+        assert_eq!(e.buf().rope.to_string(), text);
+        assert!(!e.buf().dirty());
+        let at = |s: &str| text.find(s).unwrap();
+        e.preview().unwrap().view = at("Some")..at("one");
+        keys(&mut e, "v e w e y");
+        assert_eq!((yanked(&e).as_str(), e.vim.mode), ("Some bold", Mode::Normal), "from the top of the view");
+        keys(&mut e, "V 2 j y");
+        assert_eq!(yanked(&e), "Some bold link.\n\none\n", "from where the cursor is; counts work");
+        // A drag over code, its tabs drawn as 4 spaces: from `x` to `y` on the next line.
+        let line = at("\tif");
+        e.preview_click(1, (line, 7, true), false);
+        assert_eq!((e.view().sel.head, e.vim.mode), (line + 4, Mode::Normal));
+        e.preview_click(1, (line + 7, 8, true), true);
+        assert_eq!(e.mode_name(), "VISUAL");
+        keys(&mut e, "y");
+        assert_eq!(yanked(&e), "x:\n\t\ty");
+        // The search's match, in code too, is where a selection starts.
+        for (pat, word) in [("if", "if"), ("word", "word"), ("hidden", "hidden")] {
+            keys(&mut e, "/");
+            e.key("", Some(pat));
+            keys(&mut e, "enter");
+            assert_eq!(e.view().sel.head, at(word));
+        }
+        assert!(e.preview().unwrap().details[0].flipped, "the search opened them");
+        e.preview().unwrap().view = 0..text.len();
+        keys(&mut e, "v i w y");
+        assert_eq!(yanked(&e), "hidden");
+        // No key edits, and a command that would is undone.
+        for k in ["v d escape", "v x escape", "v p escape", "v ~ escape", "i a escape"] {
+            keys(&mut e, k);
+            assert_eq!(e.buf().rope.to_string(), text, "{k}");
+        }
+        keys(&mut e, "v");
+        e.run_name("op.delete");
+        assert_eq!((e.buf().rope.to_string().as_str(), e.message.as_str()), (text, "a preview is not edited"));
+        // The source changing under a selection ends it.
+        keys(&mut e, "V");
+        e.buffers[0].edit(0..src.len(), "x\n", Sel::default(), Sel::default(), None);
+        assert!(e.refresh_previews());
+        assert_eq!((e.buf().rope.to_string().as_str(), e.view().sel, e.vim.mode), ("x\n", Sel::at(2), Mode::Normal));
+        keys(&mut e, "v escape j");
     }
 
     #[test]

@@ -127,11 +127,17 @@ impl Editor {
         let forward = self.search.backward == reverse;
         if let Some(p) = self.preview() {
             let found = p.find_next(&re, forward);
+            let at = found.and_then(|_| p.found_at());
             let pat = self.search.last.as_deref().unwrap_or_default();
             self.message = match found {
                 None => format!("Pattern not found: {pat}"),
                 Some((i, n, wrapped)) => format!("{}{pat}   {i} of {n}{}", if forward { '/' } else { '?' }, if wrapped { ", from the other end" } else { "" }),
             };
+            // The cursor goes along: a selection starts there, or grows up to it.
+            if let Some(at) = at {
+                let anchor = if self.vim.mode == crate::modal::Mode::Normal { at } else { self.view().sel.anchor };
+                self.set_sel(Sel { anchor, head: at });
+            }
             return;
         }
         // shortcut: copies the buffer for each search; search the rope's chunks if huge files make it slow.
