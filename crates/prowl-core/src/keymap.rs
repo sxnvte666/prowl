@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 31] = ["resize", "color", "cmdline", "image", "markdown", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
+pub const LAYERS: [&str; 32] = ["resize", "color", "cmdline", "image", "markdown", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.search", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -269,6 +269,11 @@ impl Default for Keymaps {
             ("tab", "markdown.toggle_details"),
             ("backspace", "docs.back"),
             (":", "command.line"),
+        ]);
+        bind("man", &[
+            ("enter", "man.follow"),
+            ("backspace", "man.back"),
+            ("q", "man.close"),
         ]);
         bind("debug", &[
             (":", "command.line"),
@@ -620,6 +625,8 @@ impl Default for Keymaps {
             ("space f h", "help.open"),
             ("space f d", "docs.open"),
             ("space f D", "docs.open_word"),
+            ("space f m", "man.open"),
+            ("space f M", "man.open_word"),
             ("space b l", "buffer.list"),
             ("space p o", "project.open"),
             ("space p l", "project.list"),

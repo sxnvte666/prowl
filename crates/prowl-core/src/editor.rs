@@ -118,6 +118,7 @@ pub struct Editor {
     pub debug: crate::debug::Debug,
     pub compile: crate::compile::Compile,
     pub docs: crate::docs::Docs,
+    pub man: crate::man::Man,
     /// The open project's folder (project.rs), which is the working directory then.
     pub project: Option<std::path::PathBuf>,
     /// Where the recent files list is kept, set by the app (None: not kept).
@@ -245,6 +246,7 @@ impl Registry {
         crate::wrap::commands(&mut m);
         crate::snippet::commands(&mut m);
         crate::docs::commands(&mut m);
+        crate::man::commands(&mut m);
         crate::dashboard::commands(&mut m);
         crate::debug::commands(&mut m);
         crate::color::commands(&mut m);
@@ -299,6 +301,7 @@ impl Editor {
             debug: Default::default(),
             compile: Default::default(),
             docs: Default::default(),
+            man: Default::default(),
             project: None,
             recent_file: None,
             api: Vec::new(),

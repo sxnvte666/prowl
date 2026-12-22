@@ -231,5 +231,7 @@ Folding works without one:
 | `SPC m p` | preview a Markdown file |
 | `SPC f d` | offline docs |
 | `SPC f D` | offline docs for the word under the cursor |
+| `SPC f m` | man pages (`:Man 3 printf` works too) |
+| `SPC f M` | the man page of the word under the cursor |
 | `SPC k m` | every key |
 | `SPC f h` | this page |

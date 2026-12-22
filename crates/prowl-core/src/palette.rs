@@ -85,6 +85,8 @@ pub enum Kind {
     Docs,
     DocsDownload,
     DocsRemove,
+    /// Man pages (man.rs): `name(section)`, what the section holds on the right.
+    Man,
     /// The color picker (color.rs): a row per channel, `h l` change it, Enter inserts.
     Color,
 }
@@ -332,6 +334,7 @@ impl Palette {
             Kind::Docs => "docs",
             Kind::DocsDownload => "download docs",
             Kind::DocsRemove => "remove docs",
+            Kind::Man => "man page",
         }
     }
 

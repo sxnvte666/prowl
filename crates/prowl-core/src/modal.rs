@@ -1099,6 +1099,11 @@ impl Editor {
                     self.call_command(name);
                 }
             }
+            PaletteKind::Man => {
+                if let Some(&(i, _)) = p.matches.get(p.selected) {
+                    self.man_accept(i);
+                }
+            }
             PaletteKind::Docs | PaletteKind::DocsDownload | PaletteKind::DocsRemove => {
                 if let Some(&(i, _)) = p.matches.get(p.selected) {
                     self.docs_accept(p.kind, i);
@@ -1257,6 +1262,7 @@ impl Editor {
             "theme" => self.theme_request = Some(arg.into()),
             "noh" | "nohlsearch" => self.search_clear(),
             "about" => self.palette = Some(Palette::about()),
+            "Man" | "man" => self.man_ex(arg),
             _ => {
                 match self.registry.get(cmd) {
                     Some(c) => {

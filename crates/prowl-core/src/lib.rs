@@ -26,6 +26,7 @@ pub mod latency;
 pub mod language;
 pub mod layout;
 pub mod lsp;
+pub mod man;
 pub mod markdown;
 pub mod mc;
 pub mod modal;

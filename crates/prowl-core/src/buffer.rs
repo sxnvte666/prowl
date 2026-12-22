@@ -130,6 +130,8 @@ pub struct Buffer {
     pub debug: Option<Box<crate::debug::Pane>>,
     /// The start page (dashboard.rs); its text stays empty and it is never saved.
     pub dashboard: Option<Box<crate::dashboard::Dashboard>>,
+    /// A man page (man.rs): a text buffer otherwise, layer `man`.
+    pub man: Option<Box<crate::man::Page>>,
     /// The name a script gave it, and its key layer; until it is saved to a file it is scratch.
     pub label: Option<String>,
     /// A file's git: gutter marks, state, blame (`Editor::git_file_refresh`).
@@ -153,7 +155,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// Opens a file; a missing file gives an empty buffer that saving will create.
@@ -261,7 +263,7 @@ impl Buffer {
             ("\u{e779}", "build")
         } else if self.dashboard.is_some() {
             ("\u{f015}", "start")
-        } else if self.md.as_ref().is_some_and(|p| p.doc.is_some() || p.help) {
+        } else if self.man.is_some() || self.md.as_ref().is_some_and(|p| p.doc.is_some() || p.help) {
             ("\u{f02d}", "markdown")
         } else if self.md.is_some() {
             ("\u{f48a}", "markdown")
@@ -280,6 +282,9 @@ impl Buffer {
         }
         if let Some(p) = &self.md {
             return p.title.clone();
+        }
+        if let Some(p) = &self.man {
+            return p.name.clone();
         }
         if let Some(b) = &self.build {
             return format!("build: {}", b.root.file_name().unwrap_or_default().to_string_lossy());

@@ -305,7 +305,7 @@ impl Editor {
     }
 
     /// Goes to page `bi`, in a new pane on the right when no pane has it (any more).
-    fn beside(&mut self, bi: usize) {
+    pub(crate) fn beside(&mut self, bi: usize) {
         if self.views.iter().any(|v| v.tabs.contains(&bi)) {
             return self.go_to_buffer(bi);
         }
