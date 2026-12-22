@@ -39,6 +39,16 @@ pub struct View {
 }
 
 impl View {
+    /// Scrolls as little as brings screen row `row` into view.
+    pub(crate) fn show_row(&mut self, row: usize) {
+        let (top, rows) = (self.scroll_y.target as usize, self.rows.max(1));
+        if row < top {
+            self.scroll_y.target = row as f32;
+        } else if row >= top + rows {
+            self.scroll_y.target = (row + 1 - rows) as f32;
+        }
+    }
+
     fn new(buf: usize) -> Self {
         Self {
             buf,
@@ -462,13 +472,7 @@ impl Editor {
         if let Some(p) = b.md.as_deref_mut().filter(|_| matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)) {
             p.reveal(sel.head);
         }
-        let row = b.srow_at(sel.head);
-        let top = v.scroll_y.target as usize;
-        if row < top {
-            v.scroll_y.target = row as f32;
-        } else if row >= top + v.rows.max(1) {
-            v.scroll_y.target = (row + 1 - v.rows.max(1)) as f32;
-        }
+        v.show_row(b.srow_at(sel.head));
     }
 
     fn motion(&mut self, m: Motion, extend: bool) {

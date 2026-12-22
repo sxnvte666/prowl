@@ -80,7 +80,8 @@ either finds it.
 | Keymap | `SPC k m` or "Show Keymap" in the palette: every key in effect for the current buffer and mode, by title with its keys; `j k` move, `/` search (titles and keys, e.g. `split` or `ctrl+w`; Enter keeps it, Esc clears it), `q`/Esc, a click outside or the window losing focus close it (the keys are at its bottom and can be clicked); layers `keymap`, `keymap.search` |
 | Any mode | Ctrl+S save, Ctrl+P palette, Ctrl+O open file, Ctrl+Tab/Ctrl+Shift+Tab (or Ctrl+PageDown/PageUp) this pane's next/previous tab (Ctrl+Tab also while typing in a terminal), `SPC b d` close the tab (the buffer too when no other pane has it; Normal), drag the line between two panes to resize them, windows as in Vim: Ctrl+W then `v` split right, `s` split down, `q`/`c` close, `m` maximize the focused one (`window.maximize`; again, or focusing, opening, closing or resizing a window: all back as they were), `h j k l` (or arrows) focus that way, `w`/Ctrl+W next, `W` previous; Ctrl+Q quit (config and theme reload by themselves; "Reload Config and Theme" in the palette forces it), `Ctrl +`/`Ctrl -`/`Ctrl 0` code font bigger/smaller/back (the UI keeps its size); Normal: `SPC` + arrow resizes the window and enters resize mode (status `RESIZE`): arrows or `h j k l` move its dividers (gliding), `=` makes all equal, Esc or Enter leaves |
 
-Search: `/pattern` and `?pattern` (Enter; empty reuses the last), `n N` (with counts, wrapping),
+Search: `/pattern` and `?pattern` (matches show as you type, the view goes to the first; Enter goes
+there, Esc back; empty reuses the last), `n N` (with counts, wrapping),
 `* #` (word under the cursor), also as motions (`d/foo`) and in Visual mode. Matches stay
 highlighted until `:noh`. Patterns use Vim syntax (magic, or `\v` very magic) translated to the
 `regex` crate; backreferences and lookaround in patterns, `\zs`/`\ze` and `\%` items are not

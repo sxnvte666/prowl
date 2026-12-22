@@ -23,10 +23,34 @@ pub struct Search {
     /// The last pattern compiled; its matches are highlighted while `highlight` is set.
     pub regex: Option<Regex>,
     pub highlight: bool,
+    /// While `/` or `?` is typed.
+    live: Option<Live>,
     /// The last `:s`: pattern, replacement, flags.
     last_sub: Option<(String, String, String)>,
     /// A `:s///c` waiting for y/n/a/q/l; it takes all keys while set.
     pub confirm: Option<Confirm>,
+}
+
+/// The search as it is typed: the pattern so far and the match it leads to, and where the view was
+/// before (a preview's block at the top and its last search too), put back when it ends.
+struct Live {
+    regex: Option<Regex>,
+    at: Option<usize>,
+    view: usize,
+    scroll: f32,
+    preview: Option<(usize, Option<crate::markdown::Find>)>,
+}
+
+impl Search {
+    /// What to highlight in text buffers: the pattern being typed, else the last one searched for.
+    pub fn highlighted(&self) -> Option<&Regex> {
+        self.live.as_ref().and_then(|l| l.regex.as_ref()).or(self.regex.as_ref().filter(|_| self.highlight))
+    }
+
+    /// Where the match is that the `/` or `?` being typed leads to (a char, in view `vi`).
+    pub fn leads_to(&self, vi: usize) -> Option<usize> {
+        self.live.as_ref().filter(|l| l.view == vi).and_then(|l| l.at)
+    }
 }
 
 /// `:s` with the `c` flag: the matches found up front, asked about one by one.
@@ -95,6 +119,52 @@ impl Editor {
                 self.message = format!("bad pattern: {e}");
                 false
             }
+        }
+    }
+
+    /// The `/` or `?` prompt's text changed: highlights its matches and shows the one Enter would
+    /// go to. The cursor stays.
+    pub(crate) fn search_typed(&mut self) {
+        let Some(p) = self.palette.as_ref().filter(|p| matches!(p.kind, crate::palette::Kind::Search | crate::palette::Kind::SearchBack)) else { return };
+        if self.vim.replaying || self.vim.mc_replaying {
+            return;
+        }
+        let forward = p.kind == crate::palette::Kind::Search;
+        let (pat, _) = split(&p.input, if forward { '/' } else { '?' });
+        // Half typed patterns may be wrong: the last good one stays until they are right.
+        let regex = match vimregex::compile(&pat, &self.search.opts, None, true) {
+            _ if pat.is_empty() => None,
+            Ok(re) => Some(re),
+            Err(_) => return,
+        };
+        self.search_typed_end(); // from where it started
+        let view = self.focus;
+        let mut live = Live { regex, at: None, view, scroll: self.view().scroll_y.target, preview: None };
+        if let Some(p) = self.preview() {
+            (live.scroll, live.preview) = (p.scroll.target, Some((p.top, p.find.take())));
+            if let Some(re) = &live.regex {
+                p.find_next(re, forward);
+            }
+        } else if let Some(re) = &live.regex {
+            // shortcut: copies the buffer for each letter, as `search_go` does for each search.
+            let rope = &self.buf().rope;
+            live.at = find(re, &rope.to_string(), rope.char_to_byte(self.view().sel.head), forward).map(|m| rope.byte_to_char(m.0));
+            if let Some(at) = live.at {
+                let row = self.buf().srow_at(at);
+                self.views[view].show_row(row);
+            }
+        }
+        self.search.live = Some(live);
+    }
+
+    /// The `/` or `?` prompt closed (Enter searches from there): the view goes back.
+    pub(crate) fn search_typed_end(&mut self) {
+        let Some(l) = self.search.live.take() else { return };
+        let Some(v) = self.views.get_mut(l.view) else { return };
+        match (l.preview, self.buffers[v.buf].md.as_deref_mut()) {
+            (Some((top, find)), Some(p)) => (p.top, p.find, p.scroll.target) = (top, find, l.scroll),
+            (None, None) => v.scroll_y.target = l.scroll,
+            _ => {} // another buffer is shown by now
         }
     }
 
@@ -505,6 +575,27 @@ mod tests {
         assert_eq!((cursor(&e), e.message.as_str()), ((2, 0), "Pattern not found: nope"));
         keys(&mut e, r"/\1<cr>");
         assert!(e.message.contains("backreferences"));
+    }
+
+    #[test]
+    fn matches_show_while_typing() {
+        let mut e = ed(&format!("foo\n{}bar foo\n", "x\n".repeat(50)));
+        e.views[0].rows = 10;
+        let state = |e: &Editor| (e.search.highlighted().map(|r| r.as_str().to_string()).is_some(), e.search.leads_to(0).map(|c| e.buf().rope.char_to_line(c)), e.view().scroll_y.target, cursor(e));
+        keys(&mut e, "/bar");
+        assert_eq!(state(&e), (true, Some(51), 42.0, (0, 0)), "in view, the cursor still where it was");
+        keys(&mut e, r"\(");
+        assert_eq!(state(&e), (true, Some(51), 42.0, (0, 0)), "half typed: the last good pattern");
+        keys(&mut e, "<esc>");
+        assert_eq!(state(&e), (false, None, 0.0, (0, 0)), "Esc: as it was");
+        keys(&mut e, "/barx");
+        assert_eq!(state(&e), (true, None, 0.0, (0, 0)), "no match: nothing moves");
+        e.run_name("palette.backspace");
+        assert_eq!(state(&e).1, Some(51));
+        keys(&mut e, "<cr>");
+        assert_eq!((state(&e), e.search.live.is_none()), ((true, None, 42.0, (51, 0)), true), "Enter goes there");
+        keys(&mut e, "d?foo<cr>");
+        assert!(e.search.live.is_none() && cursor(&e) == (0, 0), "as an operator's motion too");
     }
 
     #[test]

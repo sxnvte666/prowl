@@ -9,4 +9,6 @@
   list by then. Keys act at once; only the drawing eases.
 - **Git's and the debugger's panels share `PanelRows`**: one place for their scroll, highlight glide and clicks.
 - **Table columns** never get narrower than their longest word while the table has room for that.
-- **Left out:** search while typing (`incsearch`), and colors of the owner's own theme.
+- **`/` and `?` show their matches while typed** (owner, later that day). The view moves, the cursor waits for
+  Enter, so motions like `d/foo` work as before. Not while a macro or `.` replays.
+- **Left out:** colors of the owner's own theme.

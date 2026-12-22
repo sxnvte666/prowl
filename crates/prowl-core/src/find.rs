@@ -165,6 +165,7 @@ impl Editor {
     pub(crate) fn picker_input_changed(&mut self) {
         self.ex_nav = None;
         self.ex_candidates();
+        self.search_typed();
         let Some(p) = self.palette.as_mut().filter(|p| p.kind == Kind::Grep) else { return };
         p.job = None;
         p.clear();

@@ -81,7 +81,7 @@ pub struct Vim {
     /// The last recording that changed the buffer: what `.` replays.
     dot: Vec<Input>,
     repeat: Option<Option<usize>>,
-    replaying: bool,
+    pub(crate) replaying: bool,
     /// Insert with a count (`3ix`): times, where the typed text starts, and whether each copy
     /// goes on its own line (`3O`).
     pub(crate) insert: Option<(usize, usize, bool)>,
@@ -1075,6 +1075,7 @@ impl Editor {
 
     fn palette_accept(&mut self) {
         let Some(p) = self.palette.take() else { return };
+        self.search_typed_end();
         self.accept(&p);
         self.fade_out(p);
     }
@@ -1181,6 +1182,7 @@ impl Editor {
             if let Some(p) = self.palette.take() {
                 self.fade_out(p);
             }
+            self.search_typed_end();
             return self.cancel();
         }
         p.refresh();
@@ -1496,6 +1498,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             if let Some(p) = e.palette.take() {
                 e.fade_out(p);
             }
+            e.search_typed_end();
             e.cancel(); // an operator waiting for a `/` motion
         }),
         ("palette.accept", Editor::palette_accept),

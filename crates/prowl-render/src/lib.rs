@@ -620,7 +620,7 @@ impl TextRenderer {
             // Line range of what is shown (hidden lines inside it are searched too, not drawn).
             let last = b.shown_lines(first).take(v.rows + 2).last().map_or(first, |l| l + 1);
             self.hl.clear();
-            if editor.search.highlight && let Some(re) = &editor.search.regex {
+            if let Some(re) = editor.search.highlighted() {
                 // Only the visible lines are searched: a match reaching outside them is not drawn.
                 let base = rope.line_to_byte(first);
                 self.hl_text.clear();
@@ -628,6 +628,7 @@ impl TextRenderer {
                 self.hl.extend(re.find_iter(&self.hl_text).filter(|m| !m.is_empty()).map(|m| (base + m.start(), base + m.end())));
             }
             let head_b = rope.char_to_byte(v.sel.head);
+            let current = editor.search.leads_to(vi).map_or(head_b, |c| rope.char_to_byte(c.min(rope.len_chars())));
             // The Ctrl link, as bytes.
             let link = editor.lsp.link.filter(|l| l.0 == v.buf).map(|(_, s, e)| (rope.char_to_byte(s.min(rope.len_chars())), rope.char_to_byte(e.min(rope.len_chars()))));
             let key = Some((vi, v.buf, version, generation, first, last));
@@ -711,7 +712,7 @@ impl TextRenderer {
                             let xa = shaped.x_at(s.max(lb) - lb);
                             let xb = shaped.x_at(e.min(leb) - lb);
                             let nl = if e > leb { cw } else { 0.0 };
-                            self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], if s == head_b { theme.search_current } else { theme.search_match }));
+                            self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], if s == current { theme.search_current } else { theme.search_match }));
                         }
                         if sel.start <= le && sel.end > ls && !sel.is_empty() {
                             let b = |c: usize| rope.char_to_byte(c) - lb;
