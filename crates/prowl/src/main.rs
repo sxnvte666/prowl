@@ -147,6 +147,7 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
     // A script's commands `doctor.…` come with the key layer `doctor`.
     registry.names().filter(|n| registry.get(n).is_none()).filter_map(|n| n.split_once('.')).for_each(|(domain, _)| keymaps.add_layer(domain));
     let sleeping = plugins.sleeping();
+    let look = editor.search.opts.files_look;
     editor.search.opts = Default::default();
     editor.compile.commands.clear();
     let mut languages = Vec::new();
@@ -174,6 +175,10 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
         if let Some(first) = errors.get_mut(n) {
             *first = format!("{who}: {first}");
         }
+    }
+    // Only when the options changed: another edit of init.lua keeps what the file manager's keys chose.
+    if editor.search.opts.files_look != look {
+        editor.files_look(editor.search.opts.files_look);
     }
     editor.keymaps = keymaps;
     errors.extend(editor.set_languages(languages));

@@ -389,6 +389,7 @@ impl Editor {
         }
         if let Some(fm) = &mut self.files {
             fm.take_states();
+            fm.take_sizes();
         }
         self.files_show_task();
         self.files.is_some() // also for a preview a thread decoded
@@ -425,7 +426,7 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn files_wait(&mut self) {
         let t = Instant::now();
-        while self.file_tasks.busy() {
+        while self.file_tasks.busy() || self.files.as_ref().is_some_and(|fm| fm.counting.is_some()) {
             assert!(t.elapsed() < Duration::from_secs(10), "stuck: {}", self.file_tasks.text());
             self.files_poll();
             std::thread::sleep(Duration::from_millis(1));

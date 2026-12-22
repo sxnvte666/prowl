@@ -149,7 +149,7 @@ fn tree(entries: Vec<(String, bool, u64)>) -> Vec<(usize, Entry)> {
     }
     let row = |(path, (dir, size)): (PathBuf, (bool, u64))| {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        (path.components().count() - 1, Entry { name, dir, git: Default::default(), stat: Stat { size, ..Default::default() } })
+        (path.components().count() - 1, Entry { name, dir, git: Default::default(), stat: Stat { size: (!dir).then_some(size), ..Default::default() } })
     };
     all.into_iter().map(row).collect()
 }
@@ -164,7 +164,7 @@ mod tests {
         assert!(is_packed_tar("A.TGZ") && !is_packed_tar("a.tar") && is_archive("a.tar") && !is_archive(".zip"));
         let out = "Path = t/sub/b.txt\nFolder = -\nSize = 3\nAttributes =  -rw-r--r--\n\nPath = ./t/a\nSize = 7\n\nPath = e\nFolder = +\nSize = 0\n\nPath = ../x\nSize = 1\n";
         let rows: Vec<_> = tree(parse(out.lines().map(String::from)).0).into_iter().map(|(d, e)| (d, e.name, e.dir, e.stat.size)).collect();
-        let row = |d, n: &str, dir, size| (d, n.to_string(), dir, size);
+        let row = |d, n: &str, dir: bool, size| (d, n.to_string(), dir, (!dir).then_some(size));
         assert_eq!(rows, [row(0, "e", true, 0), row(0, "t", true, 0), row(1, "a", false, 7), row(1, "sub", true, 0), row(2, "b.txt", false, 3), row(0, "x", false, 1)]);
         assert_eq!(why("ERROR: /a/b.zip\nOpen ERROR: Cannot open the file as [zip] archive\n\nERRORS:\nIs not archive\n"), "Cannot open the file as [zip] archive");
         assert_eq!(why("Cannot open encrypted archive. Wrong password?"), "it needs a password");

@@ -24,7 +24,9 @@
   (`fzf --filter`): the picker keeps 10 000 rows, so its own matcher would miss files in a big folder. Not taken:
   fzf's marking of several files. zoxide is only read, visits in Prowl are not added (owner, for now).
 - **Sorting and details** are kept until Prowl quits, not on disk. Times are said as an age ("3 hours ago"), as in the
-  git marks: no date crate. Folder sizes are not summed up, so folders sort by name there. Left out: random and "date
+  git marks: no date crate. Folder sizes (owner, later)
+  are summed on a thread only while they show or sort, stopped on leaving the folder, remembered while the file
+  manager is open; sorted by size, rows move once, when all are known. The starting look is set by options. Left out: random and "date
   added" order, the owner column.
 - **Archives go through `7z`,** as in yazi: listed on a thread that is stopped when the selection moves on, extracted
   as a file operation. Unlike yazi, Enter asks first (it writes files), and a password is not asked for: 7z only takes

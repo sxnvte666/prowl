@@ -320,6 +320,7 @@ mod tests {
         e.search.opts.set("startup.dashboard", "false").unwrap();
         e.search.opts.set("build.env", "CXX='ccache clang++'").unwrap();
         e.search.opts.set("debug.adapter", "gdb").unwrap();
+        e.search.opts.set("files.show", "size").unwrap();
         e.compile.commands.insert("c".into(), "cc {file} -o {out}".into());
         e.compile.overrides.insert("c".into(), "cc -DX='\"a\"' {file} -o {out}".into());
         e.compile.overrides.insert("h".into(), "make".into());

@@ -4,11 +4,14 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{BufRead, BufReader, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering::*},
+    },
     time::SystemTime,
 };
 
@@ -82,7 +85,8 @@ pub struct Entry {
 /// What a file system tells of an entry (of its target, for a symlink).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stat {
-    pub size: u64,
+    /// None for a folder until its files are counted (`count_sizes`).
+    pub size: Option<u64>,
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
     pub mode: u32,
@@ -100,6 +104,14 @@ pub enum Sort {
     Created,
 }
 
+impl Sort {
+    pub(crate) const ALL: [Self; 6] = [Self::Name, Self::Natural, Self::Extension, Self::Size, Self::Modified, Self::Created];
+}
+
+/// The names of `Sort::ALL` and `Detail::ALL` in the options `files.sort` and `files.show`.
+pub(crate) const SORTS: [&str; 6] = ["name", "natural", "extension", "size", "modified", "created"];
+pub(crate) const DETAILS: [&str; 5] = ["none", "size", "permissions", "modified", "created"];
+
 /// What is shown at the right of each entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Detail {
@@ -111,7 +123,12 @@ pub enum Detail {
     Created,
 }
 
-/// How listings are ordered (directories always first) and what they show, kept until Prowl quits.
+impl Detail {
+    pub(crate) const ALL: [Self; 5] = [Self::None, Self::Size, Self::Permissions, Self::Modified, Self::Created];
+}
+
+/// How listings are ordered (directories always first) and what they show: the options' until the
+/// keys change it, then kept until Prowl quits.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     pub sort: Sort,
@@ -119,14 +136,47 @@ pub struct Look {
     pub detail: Detail,
 }
 
+impl Look {
+    /// Folder sizes are needed.
+    fn sizes(&self) -> bool {
+        self.detail == Detail::Size || self.sort == Sort::Size
+    }
+}
+
+/// Folder sizes a thread is counting, and whether it has them all. Dropping it stops the thread.
+#[derive(Debug, Default)]
+pub(crate) struct Count {
+    found: Mutex<Vec<(PathBuf, u64)>>,
+    done: AtomicBool,
+}
+
+/// The bytes of all files under `dir` (links not followed, other file systems mounted in it left
+/// out, a file with several hard links once), as far as they can be read. None when nobody waits for `to` any more.
+fn folder_size(dir: &Path, to: &Weak<Count>) -> Option<u64> {
+    let dev = dir.symlink_metadata().ok()?.dev();
+    let (mut dirs, mut total, mut linked) = (vec![dir.to_path_buf()], 0, HashSet::new());
+    while let Some(d) = dirs.pop() {
+        if to.strong_count() == 0 {
+            return None;
+        }
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            match e.metadata() {
+                Ok(m) if !m.is_dir() => if m.nlink() < 2 || linked.insert((m.dev(), m.ino())) { total += m.len() },
+                Ok(m) if m.dev() == dev => dirs.push(e.path()),
+                _ => {}
+            }
+        }
+    }
+    Some(total)
+}
+
 impl Entry {
-    /// Empty when there is nothing to tell: the size of a folder is not counted.
+    /// Empty when there is nothing to tell: the size of a folder not counted yet.
     pub fn detail(&self, what: Detail) -> String {
         let since = |t: Option<SystemTime>| t.map_or(String::new(), |t| crate::vcs::ago(t.elapsed().unwrap_or_default().as_secs()));
         match what {
             Detail::None => String::new(),
-            Detail::Size if self.dir => String::new(),
-            Detail::Size => size(self.stat.size),
+            Detail::Size => self.stat.size.map_or(String::new(), size),
             Detail::Permissions => permissions(self.stat.mode),
             Detail::Modified => since(self.stat.modified),
             Detail::Created => since(self.stat.created),
@@ -236,6 +286,9 @@ pub struct FileManager {
     /// The repository last read, and the reading under way.
     repo: Option<crate::vcs::Repo>,
     reading: Option<Arc<OnceLock<Option<crate::vcs::Repo>>>>,
+    /// The folder sizes counted so far, and the counting under way.
+    sizes: HashMap<PathBuf, u64>,
+    pub(crate) counting: Option<Arc<Count>>,
     /// The entry last selected in each directory left, to come back to it.
     remembered: HashMap<PathBuf, String>,
     /// Wakes the UI when an image preview is decoded.
@@ -309,8 +362,6 @@ fn sort(v: &mut [Entry], look: Look) {
         Sort::Name => name(a, b),
         Sort::Natural => natural(&a.name.to_lowercase(), &b.name.to_lowercase()),
         Sort::Extension => ext(a).cmp(&ext(b)),
-        // Directories are not summed up: by name.
-        Sort::Size if a.dir => Ordering::Equal,
         Sort::Size => a.stat.size.cmp(&b.stat.size),
         Sort::Modified => a.stat.modified.cmp(&b.stat.modified),
         Sort::Created => a.stat.created.cmp(&b.stat.created),
@@ -329,7 +380,7 @@ fn list(dir: &Path, hidden: bool, look: Look) -> std::io::Result<Vec<Entry>> {
         .filter(|(name, _)| hidden || !name.starts_with('.'))
         .map(|(name, e)| {
             let meta = e.path().metadata().or_else(|_| e.metadata()).ok(); // a broken link: its own
-            let stat = meta.as_ref().map_or_else(Stat::default, |m| Stat { size: m.len(), modified: m.modified().ok(), created: m.created().ok(), mode: m.permissions().mode() });
+            let stat = meta.as_ref().map_or_else(Stat::default, |m| Stat { size: (!m.is_dir()).then_some(m.len()), modified: m.modified().ok(), created: m.created().ok(), mode: m.permissions().mode() });
             Entry { name, dir: meta.is_some_and(|m| m.is_dir()), git: Default::default(), stat }
         })
         .collect();
@@ -392,7 +443,7 @@ fn text(path: &Path, lines: usize) -> Preview {
 impl FileManager {
     /// Opens at `dir` with the entry named `select` selected (when there is one).
     pub fn new(dir: PathBuf, select: Option<&str>, look: Look, wake: Wake) -> std::io::Result<Self> {
-        let mut fm = Self { wake, dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, scroll: 0, hints: Vec::new(), hidden: false, look, marked: BTreeSet::new(), range: None, back: Vec::new(), forward: Vec::new(), filter: String::new(), typing: false, finding: false, find: String::new(), find_back: false, find_from: 0, legacy: false, task: String::new(), rows: 20, seq: String::new(), repo: None, reading: None, remembered: HashMap::new() };
+        let mut fm = Self { wake, dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, scroll: 0, hints: Vec::new(), hidden: false, look, marked: BTreeSet::new(), range: None, back: Vec::new(), forward: Vec::new(), filter: String::new(), typing: false, finding: false, find: String::new(), find_back: false, find_from: 0, legacy: false, task: String::new(), rows: 20, seq: String::new(), repo: None, reading: None, sizes: HashMap::new(), counting: None, remembered: HashMap::new() };
         fm.load(select)?;
         fm.read_states();
         Ok(fm)
@@ -400,6 +451,10 @@ impl FileManager {
 
     fn load(&mut self, select: Option<&str>) -> std::io::Result<()> {
         self.entries = list(&self.dir, self.hidden, self.look)?;
+        self.show_sizes();
+        if self.look.sort == Sort::Size {
+            sort(&mut self.entries, self.look); // now with the folders' sizes
+        }
         self.range = None; // it counts in the old entries
         let f = &self.filter;
         self.entries.retain(|e| filter_match(&e.name, f).is_some());
@@ -413,8 +468,71 @@ impl FileManager {
         Ok(())
     }
 
-    /// Reads the repository's status on a thread; `files_poll` shows it.
+    /// Counts the sizes of the folders in `dir` on a thread, if they are shown; `files_poll` shows
+    /// each as it comes, and until then what was counted last.
+    fn count_sizes(&mut self) {
+        self.counting = None; // stops the last one
+        if !self.look.sizes() {
+            return;
+        }
+        let count = Arc::new(Count::default());
+        let (to, dir, hidden, wake) = (Arc::downgrade(&count), self.dir.clone(), self.hidden, self.wake.clone());
+        self.counting = Some(count);
+        std::thread::spawn(move || {
+            let wake = || wake.iter().for_each(|w| w());
+            let shown = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir()) && (hidden || !e.file_name().as_encoded_bytes().starts_with(b"."));
+            for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(shown).map(|e| e.path()) {
+                // The kernel's files have made-up sizes (/proc/kcore: 128T); a folder that cannot be read has none.
+                if path.starts_with("/proc") || path.starts_with("/sys") || std::fs::read_dir(&path).is_err() {
+                    continue;
+                }
+                let Some(size) = folder_size(&path, &to) else { return };
+                let Some(count) = to.upgrade() else { return };
+                let mut found = count.found.lock().expect("nothing panics with it");
+                found.push((path, size));
+                if found.len() == 1 {
+                    drop(found);
+                    wake(); // else it is awake already, and takes this one too
+                }
+            }
+            if let Some(count) = to.upgrade() {
+                count.done.store(true, Release);
+                wake();
+            }
+        });
+    }
+
+    /// Takes in the folder sizes counted since. Sorted by size, the entries move once all are known.
+    pub(crate) fn take_sizes(&mut self) {
+        let Some(count) = &self.counting else { return };
+        let done = count.done.load(Acquire); // before looking at what it found
+        self.sizes.extend(std::mem::take(&mut *count.found.lock().expect("nothing panics with it")));
+        self.show_sizes();
+        if !done {
+            return;
+        }
+        self.counting = None;
+        if self.look.sort == Sort::Size {
+            let name = |i: usize| self.entries.get(i).map(|e| e.name.clone());
+            let kept = [name(self.selected), name(self.find_from), self.range.as_ref().and_then(|r| name(r.0))];
+            sort(&mut self.entries, self.look);
+            let [selected, from, range] = kept.map(|n| self.entries.iter().position(|e| Some(&e.name) == n.as_ref()));
+            (self.selected, self.find_from) = (selected.unwrap_or(0), from.unwrap_or(0));
+            if let (Some(r), Some(i)) = (&mut self.range, range) {
+                r.0 = i;
+            }
+        }
+    }
+
+    fn show_sizes(&mut self) {
+        for e in self.entries.iter_mut().filter(|e| e.dir) {
+            e.stat.size = self.sizes.get(&self.dir.join(&e.name)).copied();
+        }
+    }
+
+    /// Reads what takes a thread: folder sizes, and the repository's status, which `files_poll` shows.
     fn read_states(&mut self) {
+        self.count_sizes();
         let cell = Arc::new(OnceLock::new());
         let (out, dir, wake) = (cell.clone(), self.dir.clone(), self.wake.clone());
         std::thread::spawn(move || {
@@ -578,7 +696,16 @@ impl Editor {
     /// Opens the file manager at `dir`, with the entry named `select` selected.
     pub(crate) fn files_show(&mut self, dir: PathBuf, select: Option<&str>) {
         match FileManager::new(dir, select, self.file_look, self.lsp.wake.clone()) {
-            Ok(fm) => self.files = Some(FileManager { legacy: self.search.opts.files_legacy, ..fm }),
+            Ok(mut fm) => {
+                (fm.legacy, fm.hidden) = (self.search.opts.files_legacy, self.search.opts.files_hidden);
+                if fm.hidden {
+                    fm.count_sizes();
+                    if let Err(e) = fm.load(select) {
+                        self.message = e.to_string();
+                    }
+                }
+                self.files = Some(fm);
+            }
             Err(e) => self.message = e.to_string(),
         }
         self.files_show_task();
@@ -718,11 +845,16 @@ impl Editor {
         self.files_look(Look { detail, ..self.file_look });
     }
 
-    fn files_look(&mut self, look: Look) {
+    /// Lists as `look` says from now on.
+    pub fn files_look(&mut self, look: Look) {
         self.file_look = look;
         let Some(fm) = &mut self.files else { return };
         let sorted = (fm.look.sort, fm.look.reverse) != (look.sort, look.reverse);
+        let sizes = fm.look.sizes() != look.sizes();
         fm.look = look;
+        if sizes {
+            fm.count_sizes();
+        }
         let name = fm.entries.get(fm.selected).map(|e| e.name.clone());
         if sorted && let Err(e) = fm.load(name.as_deref()) {
             self.message = e.to_string();
@@ -799,6 +931,7 @@ impl Editor {
     fn files_toggle_hidden(&mut self) {
         let Some(fm) = &mut self.files else { return };
         fm.hidden = !fm.hidden;
+        fm.count_sizes();
         let name = fm.entries.get(fm.selected).map(|e| e.name.clone());
         if let Err(e) = fm.load(name.as_deref()) {
             self.message = e.to_string();
@@ -1351,7 +1484,7 @@ mod tests {
 
     #[test]
     fn sorts_and_details() {
-        let e = |name: &str, dir, size| Entry { name: name.into(), dir, git: Default::default(), stat: Stat { size, ..Default::default() } };
+        let e = |name: &str, dir, size| Entry { name: name.into(), dir, git: Default::default(), stat: Stat { size: (!dir).then_some(size), ..Default::default() } };
         let mut v = [e("a10.rs", false, 5), e("B2.c", false, 9), e("a2.rs", false, 7), e("d", true, 0), e("c", true, 3)];
         let mut by = |sort, reverse| {
             super::sort(&mut v, Look { sort, reverse, ..Default::default() });
@@ -1366,6 +1499,54 @@ mod tests {
         assert_eq!([0, 999, 1000, 1536, 10 << 10, 5 << 30].map(size), ["0B", "999B", "1.0K", "1.5K", "10K", "5.0G"]);
         assert_eq!([0o100644, 0o041777, 0o104755, 0o102640].map(permissions), ["-rw-r--r--", "drwxrwxrwt", "-rwsr-xr-x", "-rw-r-S---"]);
         assert_eq!(relative(Path::new("/a/b"), Path::new("/a/c/d")), Path::new("../c/d"));
+    }
+
+    #[test]
+    fn folder_sizes_and_options() {
+        let root = std::env::temp_dir().join(format!("prowl-fmsizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (f, n) in [("small/a", 10), ("big/a", 3000), ("big/in/b", 2000), (".dot/a", 1), ("file", 7)] {
+            let f = root.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, vec![b'x'; n]).unwrap();
+        }
+        std::fs::create_dir(root.join("empty")).unwrap();
+        std::fs::hard_link(root.join("big/a"), root.join("big/in/again")).unwrap();
+        std::os::unix::fs::symlink(root.join("big"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("big"), root.join("small/link")).unwrap();
+        let link = std::fs::symlink_metadata(root.join("small/link")).unwrap().len();
+        let mut e = Editor::new(vec![crate::buffer::Buffer::open(&root.join("file")).unwrap()], Box::new(NoClip));
+        for (name, value) in [("files.show", "size"), ("files.sort", "size"), ("files.sort_reverse", "true"), ("files.hidden", "true")] {
+            e.search.opts.set(name, value).unwrap();
+            assert_eq!(e.search.opts.value(name), value);
+        }
+        assert!(e.search.opts.set("files.show", "sizes").is_err());
+        let shown = |e: &Editor| e.files.as_ref().unwrap().entries.iter().map(|e| (e.name.clone(), e.detail(Detail::Size))).collect::<Vec<_>>();
+        let want = |v: &[(&str, &str)]| v.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect::<Vec<_>>();
+        e.files_look(e.search.opts.files_look);
+        e.key("space", Some(" "));
+        e.key(".", Some("."));
+        e.files_wait();
+        let small = format!("{}B", 10 + link);
+        assert_eq!(shown(&e), want(&[("big", "4.9K"), ("small", &small), (".dot", "1B"), ("empty", "0B"), ("link", ""), ("file", "7B")]), "links are not followed");
+        assert!(e.files.as_ref().unwrap().selected_path().unwrap().ends_with("file"), "the selection stays on its entry");
+
+        // Known sizes show at once when coming back, and are counted again.
+        std::fs::write(root.join("empty/a"), "xx").unwrap();
+        e.files_reload(None, String::new());
+        assert_eq!(shown(&e)[3].1, "0B");
+        e.files_wait();
+        assert_eq!(shown(&e)[2..4], want(&[("empty", "2B"), (".dot", "1B")]));
+        e.key(".", Some("."));
+        e.key(".", Some("."));
+        e.files_wait();
+        assert_eq!(shown(&e)[3], (".dot".into(), "1B".into()));
+        e.key("m", Some("m"));
+        e.key("n", Some("n"));
+        e.key(",", Some(","));
+        e.key("l", Some("l"));
+        assert!(e.files.as_ref().unwrap().counting.is_none(), "not counted when nobody sees them");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

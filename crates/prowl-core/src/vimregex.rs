@@ -1,6 +1,7 @@
 //! Vim pattern syntax on top of the `regex` crate (decision 0004). `translate` turns a Vim "magic"
 //! (or `\v` very magic) pattern into `regex` syntax; `replace` expands a `:s` replacement.
 
+use crate::fm::{DETAILS, Detail, Look, SORTS, Sort};
 use regex::{Captures, Regex, RegexBuilder};
 
 /// What an option takes (`prowl.option.set`).
@@ -13,11 +14,15 @@ pub enum Takes {
 }
 
 /// Every option: what is here is checked, exported and completed.
-pub const OPTIONS: [(&str, Takes); 10] = [
+pub const OPTIONS: [(&str, Takes); 14] = [
     ("build.env", Takes::Text("CXX=clang++")),
     ("cmdline.completion", Takes::Flag),
     ("debug.adapter", Takes::OneOf(&["lldb", "gdb"])),
+    ("files.hidden", Takes::Flag),
     ("files.legacy", Takes::Flag),
+    ("files.show", Takes::OneOf(&DETAILS)),
+    ("files.sort", Takes::OneOf(&SORTS)),
+    ("files.sort_reverse", Takes::Flag),
     ("regex.flavor", Takes::OneOf(&["vim", "rust"])),
     ("regex.ignorecase", Takes::Flag),
     ("regex.smartcase", Takes::Flag),
@@ -43,6 +48,10 @@ pub struct Opts {
     pub startup_dashboard: bool,
     /// `files.legacy`: the file manager with its keys and look from before yazi's (layer `files.legacy`).
     pub files_legacy: bool,
+    /// `files.hidden`: the file manager opens with dotfiles shown.
+    pub files_hidden: bool,
+    /// `files.show`, `files.sort`, `files.sort_reverse`: what its listings show until its keys change that.
+    pub files_look: Look,
     /// `build.env`: variables for the build buffer's configure, as `sh` takes them (`CXX=clang++`).
     pub build_env: String,
     /// `debug.adapter`: the adapter F5 starts (index in debug.rs's ADAPTERS).
@@ -51,7 +60,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, files_legacy: false, build_env: String::new(), debug_adapter: 0 }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, files_legacy: false, files_hidden: false, files_look: Look::default(), build_env: String::new(), debug_adapter: 0 }
     }
 }
 
@@ -63,7 +72,11 @@ impl Opts {
             "build.env" => &self.build_env,
             "cmdline.completion" => flag(self.cmdline_completion),
             "debug.adapter" => ["lldb", "gdb"][self.debug_adapter],
+            "files.hidden" => flag(self.files_hidden),
             "files.legacy" => flag(self.files_legacy),
+            "files.show" => DETAILS[self.files_look.detail as usize],
+            "files.sort" => SORTS[self.files_look.sort as usize],
+            "files.sort_reverse" => flag(self.files_look.reverse),
             "regex.flavor" => if self.rust { "rust" } else { "vim" },
             "regex.ignorecase" => flag(self.ignorecase),
             "regex.smartcase" => flag(self.smartcase),
@@ -99,7 +112,11 @@ impl Opts {
             }
             "cmdline.completion" => self.cmdline_completion = on,
             "debug.adapter" => self.debug_adapter = (value == "gdb") as usize,
+            "files.hidden" => self.files_hidden = on,
             "files.legacy" => self.files_legacy = on,
+            "files.show" => self.files_look.detail = Detail::ALL[DETAILS.iter().position(|d| *d == value).expect("checked above")],
+            "files.sort" => self.files_look.sort = Sort::ALL[SORTS.iter().position(|s| *s == value).expect("checked above")],
+            "files.sort_reverse" => self.files_look.reverse = on,
             "regex.flavor" => self.rust = value == "rust",
             "regex.ignorecase" => self.ignorecase = on,
             "regex.smartcase" => self.smartcase = on,
