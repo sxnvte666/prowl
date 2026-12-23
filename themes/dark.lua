@@ -51,19 +51,19 @@ return {
     error_bg = "#322124", warn_bg = "#302B22", info_bg = "#252933", hint_bg = "surface",
   },
   -- Markdown preview: body text, headings, quote text, links, inline code, code block background,
-  -- rules and table lines, quote bars, task checkboxes, table header; GitHub alerts by kind;
+  -- rules and table lines, quote bars, task checkboxes; GitHub alerts by kind;
   -- sizes (logical pixels): body text, h1 to h6, the widest the text column gets
   markdown = {
     bg = "bg", text = "text", heading = "text", muted = "text_muted", link = "info", code = "text",
-    code_bg = "surface", border = "line", quote = "line", check = "accent", table_header = "surface",
+    code_bg = "surface", border = "line", quote = "line", check = "accent",
     note = "info", tip = "ok", important = "syntax.keyword", warning = "warn", caution = "error",
     font_size = 15, h1 = 30, h2 = 23, h3 = 19, h4 = 15, h5 = 13, h6 = 13, max_width = 880,
   },
-  -- build buffer: background, hairlines, text, dim text, accent, paths, passed/warning/failed, a problem's background, target kinds
+  -- build buffer: background, hairlines, text, dim text, accent, paths, passed/warning/failed, a problem's background
   build = {
     bg = "bg", border = "line", text = "text", muted = "text_muted",
     accent = "accent", link = "info", ok = "ok", warn = "warn", error = "error",
-    problem_bg = "diagnostic.error_bg", executable = "syntax.property", library = "syntax.keyword", test = "warn",
+    problem_bg = "diagnostic.error_bg",
   },
   -- git buffer: background, hairlines, text, dim text, accent, the selected row, staged and unstaged status letters, added and removed diff lines, commit hashes; in code buffers:
   -- the cursor line's blame, and file manager entries by state (staged as above; ignored greyed out)
@@ -82,13 +82,11 @@ return {
     selected = "surface_alt", line = "#2F251D", breakpoint = "error", condition = "warn", name = "info",
     value = "syntax.number", type = "text_muted", error = "error", go = "ok",
   },
-  -- start page: background, cards, borders, the palette bar's border, key caps and their text, text,
-  -- dim text, accent, the selected file and the card under the pointer; sizes (logical pixels):
+  -- start page: background, hairlines, text, dim text, the selected file; sizes (logical pixels):
   -- the widest the page gets, the icon, the name
   dashboard = {
-    bg = "bg", panel = "surface", border = "line", input_border = "selection", key_bg = "line", key_text = "popup.doc",
-    text = "text", muted = "text_muted", accent = "accent", selected = "popup.chip",
-    max_width = 960, icon_size = 88, title_size = 44,
+    bg = "bg", border = "line", text = "text", muted = "text_muted", selected = "surface_alt",
+    max_width = 560, icon_size = 64, title_size = 34,
   },
   -- terminal buffers: the 16 colors programs choose from (bright_* fall back to the plain ones),
   -- default text, background and cursor

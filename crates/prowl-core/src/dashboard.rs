@@ -1,4 +1,4 @@
-//! The start page (M7, design artboard "Dashboard"): recent files and the first things to do,
+//! The start page (M7, decision 0025): recent files and the first things to do,
 //! shown when Prowl starts without files (option `startup.dashboard`) and by `dashboard.open`.
 //! A buffer like the others, but its tab goes as soon as its pane shows something else.
 
@@ -6,22 +6,13 @@ use std::{collections::HashMap, path::PathBuf};
 
 use crate::{anim::Smooth, buffer::Buffer, editor::{Command, Editor}};
 
-/// Recent files listed, opened with the keys 1 to 6.
-pub const RECENT: usize = 6;
-/// The cards: icon (Nerd Font glyph), label, command.
-pub const CARDS: [(&str, &str, &str); 8] = [
-    ("\u{ea7f}", "New file", "buffer.new"),
-    ("\u{f07b}", "Browse files", "files.open_cwd"),
-    ("\u{f02d}", "Open project", "project.open"),
-    ("\u{f067}", "Create project", "project.new"),
-    ("\u{e725}", "Git", "git.status"),
-    ("\u{f120}", "Terminal", "terminal.open"),
-    ("\u{f042}", "Themes", "theme.set"),
-    ("\u{f013}", "Config", "config.open"),
-];
-/// What a click hits: a recent file by its row, card `i` as `CARD + i`, then the palette's bar.
-pub const CARD: usize = RECENT;
-pub const PALETTE: usize = CARD + CARDS.len();
+/// Recent files listed, opened with the keys 1 to 5.
+pub const RECENT: usize = 5;
+/// The line of keys: what each does, in a word, and its command.
+pub const KEYS: [(&str, &str); 6] =
+    [("new", "buffer.new"), ("files", "files.open_cwd"), ("project", "project.open"), ("git", "git.status"), ("terminal", "terminal.open"), ("config", "config.open")];
+/// What a click hits: a recent file by its row, key `i` of the line as `KEY + i`.
+pub const KEY: usize = RECENT;
 
 pub struct Recent {
     pub path: PathBuf,
@@ -35,15 +26,13 @@ pub struct Recent {
 pub struct Dashboard {
     pub recent: Vec<Recent>,
     pub selected: usize,
-    /// The key of each card, then the palette's, as hints show them; empty when unbound.
+    /// The key of each of `KEYS`, as hints show them; empty when unbound.
     /// shortcut: read when the page is shown, so it keeps the old keys while init.lua reloads under it.
     pub keys: Vec<String>,
-    /// The keys under the page, for the status line.
-    pub hints: String,
-    /// Its fade in, the selection's glide (in rows), and the pointer's highlight on each card and the bar.
+    /// Its fade in, the selection's glide (in rows), and the pointer's highlight on each key.
     pub fade: Smooth,
     pub glide: Smooth,
-    pub hover: [Smooth; CARDS.len() + 1],
+    pub hover: [Smooth; KEYS.len()],
     /// In a pane too short for the page: its scroll, and how far it goes (points, set by the UI).
     pub scroll: Smooth,
     pub max: f32,
@@ -74,18 +63,9 @@ impl Editor {
             when: at.map(|t| crate::vcs::ago(now.saturating_sub(t))).unwrap_or_default(),
             path,
         }).collect();
-        let key = |c: &str| self.keymaps.hint_for(&["dashboard", "text"], c);
-        let keys = CARDS.iter().map(|c| c.2).chain(["palette.open"]).map(|c| key(c).unwrap_or_default()).collect();
-        let hints: [(&[&str], &str); 5] = [
-            (&["dashboard.next", "dashboard.previous"], "move"),
-            (&["dashboard.accept"], "open"),
-            (&["dashboard.recent_1", "dashboard.recent_6"], "jump"),
-            (&["find.files"], "find file"),
-            (&["help.keymap"], "keys"),
-        ];
-        let hints = hints.iter().filter_map(|(cs, what)| Some(format!("{} {what}", cs.iter().map(|c| key(c)).collect::<Option<Vec<_>>>()?.join(if *what == "jump" { "-" } else { " / " })))).collect::<Vec<_>>().join("   ");
+        let keys = KEYS.iter().map(|k| self.keymaps.hint_for(&["dashboard", "text"], k.1).unwrap_or_default()).collect();
         let d = self.buffers[bi].dashboard.as_deref_mut().expect("checked");
-        (d.recent, d.keys, d.hints, d.selected, d.glide) = (recent, keys, hints, 0, Smooth::default());
+        (d.recent, d.keys, d.selected, d.glide) = (recent, keys, 0, Smooth::default());
     }
 
     /// `dashboard.open`: the start page in this pane, its recent files read again.
@@ -116,13 +96,12 @@ impl Editor {
         }
     }
 
-    /// A click on the start page, on `at` (a row, `CARD + i` or `PALETTE`).
+    /// A click on the start page, on `at` (a row or `KEY + i`).
     pub fn dashboard_click(&mut self, at: usize) {
-        if at < CARD {
+        if at < KEY {
             return self.dashboard_recent(at);
         }
-        let name = CARDS.get(at - CARD).map_or("palette.open", |c| c.2);
-        if let Some(c) = self.registry.get(name) {
+        if let Some(c) = KEYS.get(at - KEY).and_then(|k| self.registry.get(k.1)) {
             self.run(c);
         }
     }
@@ -152,7 +131,6 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("dashboard.recent_3", |e| e.dashboard_recent(2)),
         ("dashboard.recent_4", |e| e.dashboard_recent(3)),
         ("dashboard.recent_5", |e| e.dashboard_recent(4)),
-        ("dashboard.recent_6", |e| e.dashboard_recent(5)),
     ];
     m.extend(cmds.iter().copied());
 }
@@ -187,8 +165,7 @@ mod tests {
         assert_eq!(e.mode_name(), "START");
         let d = e.buf().dashboard.as_ref().unwrap();
         assert_eq!(d.recent.iter().map(|r| (r.name.as_str(), r.when.as_str())).collect::<Vec<_>>(), [("c.txt", "just now"), ("b.txt", "just now"), ("a.txt", "")]);
-        assert_eq!(d.keys, ["n", "f", "p", "P", "g", "t", "T", "c", "Ctrl+P"]);
-        assert!(d.hints.starts_with("j / k move"), "{}", d.hints);
+        assert_eq!(d.keys, ["n", "f", "p", "g", "t", "c"]);
 
         e.key("?", Some("?"));
         assert_eq!(e.palette.take().map(|p| p.kind), Some(crate::palette::Kind::Keymap));
@@ -212,8 +189,8 @@ mod tests {
         e.run(e.registry.get("dashboard.open").unwrap());
         e.close_tab(0, 1);
         assert!(e.buf().dashboard.is_some());
-        e.dashboard_click(CARD);
-        assert_eq!(e.buf().name(), "[scratch]", "the New file card");
+        e.dashboard_click(KEY);
+        assert_eq!(e.buf().name(), "[scratch]", "the key for a new file");
         e.run(e.registry.get("dashboard.open").unwrap());
         e.key("q", Some("q"));
         assert!(e.buffers.iter().all(|b| b.dashboard.is_none()), "q closes it");

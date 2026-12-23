@@ -192,6 +192,8 @@ pub struct Popups<'a> {
     /// The cursor's top left and the text line height, physical pixels.
     pub cursor: [f32; 2],
     pub line_h: f32,
+    /// Where the word being completed starts, physical pixels.
+    pub word: f32,
     /// Where the mouse rested to open a mouse hover, physical pixels.
     pub pointer: Option<[f32; 2]>,
 }
@@ -466,7 +468,8 @@ impl StatusBar {
             let ppp = ui.ctx().pixels_per_point();
             let clear = palette.is_none() && files.is_none();
             let line = Rect::from_min_size(Pos2::new(popups.cursor[0], popups.cursor[1]) / ppp, Vec2::new(0.0, popups.line_h / ppp));
-            animating |= draw_completion(p, room, line, theme, &font, popups.completion.filter(|c| clear && !c.menu.matches.is_empty()), &mut self.comp, &mut self.comp_w, &mut self.comp_shown, &mut self.comp_hits, dt);
+            let word = Rect::from_min_size(Pos2::new(popups.word / ppp - theme.padding, line.top()), line.size()); // its text under the word's
+            animating |= draw_completion(p, room, word, theme, &font, popups.completion.filter(|c| clear && !c.menu.matches.is_empty()), &mut self.comp, &mut self.comp_w, &mut self.comp_shown, &mut self.comp_hits, dt);
             // A new hover starts unscrolled, anchored where it opened; a closed one fades out.
             match popups.hover.filter(|_| clear) {
                 Some(h) => {
@@ -760,9 +763,9 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
 /// `scroll` (clamped here). Returns where it was drawn, and whether it still scrolls.
 #[allow(clippy::too_many_arguments)]
 fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &FontId, h: &Hover, scroll: &mut Smooth, dt: f32) -> (Rect, bool) {
-    let pad = theme.padding;
+    let (pad, side) = (theme.padding, inset(theme));
     let w = theme.popup_width.min(room.width());
-    let inner = w - 2.0 * pad;
+    let inner = w - 2.0 * side;
     let mono = FontId::monospace(theme.ui_font_size);
     let mut blocks = Vec::with_capacity(h.lines.len() + 1);
     for (kind, text) in &h.lines {
@@ -805,11 +808,11 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
         match b {
             Some(g) => {
                 let gh = g.size().y;
-                p.galley(Pos2::new(r.left() + pad, y), g, color(theme.popup_text));
+                p.galley(Pos2::new(r.left() + side, y), g, color(theme.popup_text));
                 y += gh;
             }
             None => {
-                p.rect_filled(Rect::from_min_size(Pos2::new(r.left() + pad, y + pad / 2.0), Vec2::new(inner, theme.border_width)), 0.0, color(theme.popup_border));
+                hairline(&p, Pos2::new(r.left() + side, y + pad / 2.0), inner, false, color(theme.popup_border), theme);
                 y += rule_h;
             }
         }
@@ -1848,7 +1851,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
                 if *level <= 2 {
                     h += fs * 0.3;
-                    p.rect_filled(Rect::from_min_size(Pos2::new(x, ty + h), Vec2::new(w, theme.border_width)), 0.0, color(theme.md_border));
+                    hairline(&p, Pos2::new(x, ty + h), w, false, color(theme.md_border), theme);
                     h += theme.border_width;
                 }
             }
@@ -1886,7 +1889,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                 }
                 h = ly + pad - ty;
                 if visible(ty, h) {
-                    p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), theme.radius, color(theme.md_code_bg));
+                    p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), theme.row_radius, color(theme.md_code_bg));
                     for (ly, g) in rows {
                         p.galley(Pos2::new(x + pad, ly), g, Color32::PLACEHOLDER);
                     }
@@ -1894,7 +1897,7 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
             }
             Kind::Rule => {
                 h = (fs * 0.25).round().max(1.0);
-                p.rect_filled(Rect::from_min_size(Pos2::new(x, ty), Vec2::new(w, h)), 0.0, color(theme.md_border));
+                hairline(&p, Pos2::new(x, ty + h / 2.0), w, false, color(theme.md_border), theme);
             }
             Kind::Table(align, rows, header) => {
                 // Columns as wide as their widest cell; when the table is too wide the widest wrap (`fit_columns`).
@@ -1955,10 +1958,6 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                             let gsize = size(&g);
                             let cw = widths[c];
                             let cell = Rect::from_min_size(Pos2::new(cx, ry), Vec2::new(cw, rh));
-                            if r == 0 && *header {
-                                p.rect_filled(cell, 0.0, color(theme.md_table_header));
-                            }
-                            p.rect_stroke(cell, 0.0, Stroke::new(theme.border_width, color(theme.md_border)), StrokeKind::Middle);
                             let gx = match align.get(c).copied().flatten() {
                                 Some(1) => cell.right() - pad - gsize.x,
                                 Some(0) => cell.center().x - gsize.x / 2.0,
@@ -1974,6 +1973,9 @@ fn draw_preview(p: &egui::Painter, area: Rect, theme: &Theme, pane: &mut Preview
                                 Err((pc, l)) => moving |= draw_pic(&p, st, pc, l, at, theme, dt),
                             }
                             cx += cw;
+                        }
+                        if r + 1 < rows.len() {
+                            p.rect_filled(Rect::from_min_size(Pos2::new(x, ry + rh), Vec2::new(cx - x, theme.border_width)), 0.0, color(theme.md_border));
                         }
                     }
                     ry += rh;
@@ -2360,50 +2362,45 @@ fn draw_build(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, b: &mut 
     moving
 }
 
-/// The start page (design artboard "Dashboard"): Prowl's icon and name, a bar that opens the
-/// palette, the recent files with the selected one lit, and cards for the first things to do,
-/// side by side, or stacked in a narrow pane. Fades and rises in. True while anything moves.
+/// The start page: Prowl's icon and name, the recent files with the selected one lit, and one line of
+/// keys (two in a narrow pane), hairlines between them. Fades and rises in. True while anything moves.
 /// The wheel scrolls it in a pane too short for the page.
 #[allow(clippy::too_many_arguments)]
 fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &mut prowl_core::dashboard::Dashboard, st: &mut PreviewState, pointer: Pos2, dt: f32) -> bool {
-    use prowl_core::dashboard::{CARD, CARDS, PALETTE};
+    use prowl_core::dashboard::{KEY, KEYS, RECENT};
     d.fade.target = 1.0;
     d.glide.target = d.selected as f32;
     let mut moving = d.fade.step(dt, theme.popup_anim_ms) | d.glide.step(dt, theme.popup_anim_ms);
     let mut p = p.with_clip_rect(area.intersect(p.clip_rect()));
     p.multiply_opacity(d.fade.value);
-    let (pad, fs, rad) = (theme.padding, theme.ui_font_size, theme.radius);
-    let (font, mono) = (FontId::proportional(fs), FontId::monospace(fs));
-    let big = FontId::proportional((fs * 1.15).round());
-    let small = FontId::proportional((fs * 0.9).round());
-    let (muted, text, accent) = (color(theme.dash_muted), color(theme.dash_text), color(theme.dash_accent));
+    let (pad, fs) = (theme.padding, theme.ui_font_size);
+    let font = FontId::proportional(fs);
+    let (muted, text) = (color(theme.dash_muted), color(theme.dash_text));
     let w = theme.dash_max_width.min(area.width() - 4.0 * pad);
     if w <= 0.0 {
         return moving;
     }
-    let stacked = w < fs * 48.0;
-    let (bar_h, row_h, card_h) = ((fs * 4.0).round(), (fs * 3.5).round(), (fs * 5.6).round());
-    let head_h = fs * 0.9 + pad * 1.5;
-    let lines = CARDS.len().div_ceil(2) as f32;
-    let cards_h = lines * card_h + (lines - 1.0) * pad;
-    let list_h = row_h * d.recent.len().max(1) as f32;
-    let top_h = theme.dash_icon_size + 3.0 * pad + bar_h + 2.5 * pad;
-    let notes_h = fs * 4.0;
-    let h = top_h + head_h + if stacked { list_h + 2.0 * pad + head_h + cards_h } else { list_h.max(cards_h + notes_h) };
+    let row_h = (theme.row_height * 1.17).round();
+    // The keys as wide as they are, spread over the line; three in a row where six do not fit.
+    let keys: Vec<_> = KEYS
+        .iter()
+        .zip(&d.keys)
+        .enumerate()
+        .filter(|(_, (_, key))| !key.is_empty())
+        .map(|(i, ((label, _), key))| (i, p.layout_no_wrap(key.clone(), font.clone(), text), p.layout_no_wrap((*label).into(), font.clone(), Color32::PLACEHOLDER)))
+        .collect();
+    let gap = pad / 2.0;
+    let wide = |k: &(usize, std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>)| k.1.size().x + gap + k.2.size().x;
+    let per_line = if keys.iter().map(|k| wide(k) + pad).sum::<f32>() - pad > w - pad { 3 } else { KEYS.len() };
+    let space = 2.0 * pad;
+    let side = theme.dash_icon_size;
+    let h = side + 2.0 * space + row_h * (RECENT + keys.len().div_ceil(per_line)) as f32 + 2.0 * pad;
     let left = (area.center().x - w / 2.0).round();
     let right = left + w;
     d.max = (h + 2.0 * pad - area.height()).max(0.0);
     d.scroll.target = d.scroll.target.min(d.max);
     moving |= d.scroll.step(dt, theme.scroll_anim_ms);
-    let mut y = (area.top() + ((area.height() - h) / 2.0).clamp(pad, 4.5 * pad) + (1.0 - d.fade.value) * pad / 2.0 - d.scroll.value).round();
-    let cap = |right: f32, y: f32, key: &str| -> f32 {
-        if key.is_empty() {
-            return right;
-        }
-        let kw = p.layout_no_wrap(key.into(), FontId::monospace(fs * 0.85), Color32::PLACEHOLDER).size().x + pad;
-        p.text(Pos2::new(right - kw, y), Align2::LEFT_CENTER, key, FontId::monospace(fs * 0.85), color(theme.dash_key_text));
-        right - kw
-    };
+    let mut y = (area.top() + ((area.height() - h) * 0.38).max(pad) + (1.0 - d.fade.value) * pad / 2.0 - d.scroll.value).round();
     let mut hit = |r: Rect, at: usize| {
         let r = r.intersect(area);
         if r.is_positive() {
@@ -2412,8 +2409,6 @@ fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &
         r.contains(pointer)
     };
 
-    // Icon, name, what it is.
-    let side = theme.dash_icon_size;
     let px = (side * p.ctx().pixels_per_point()).round().max(1.0) as u32;
     if st.icon.as_ref().is_none_or(|i| i.0 != px) {
         // A broken icon file leaves the space empty.
@@ -2422,94 +2417,44 @@ fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &
     if let Some((_, tex)) = &st.icon {
         p.image(tex.id(), Rect::from_min_size(Pos2::new(left, y), Vec2::splat(side)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
-    let mid = y + side / 2.0;
-    let tx = left + side + 1.8 * pad;
-    let title = p.layout_no_wrap("Prowl".into(), FontId::new(theme.dash_title_size, egui::FontFamily::Name(BOLD.into())), text);
-    let sub = p.layout_job(clipped("A quiet, fast, tweakable editor.", &big, theme.dash_muted, (right - tx).max(1.0)));
-    let ty = mid - (title.size().y + sub.size().y) / 2.0;
-    let title_right = tx + title.size().x;
-    p.galley(Pos2::new(tx, ty + title.size().y), sub, muted);
-    p.galley(Pos2::new(tx, ty), title, text);
-    let tag = p.layout_no_wrap("pre-alpha".into(), small.clone(), muted);
-    let r = Rect::from_center_size(Pos2::new(right - tag.size().x / 2.0 - pad, mid), tag.size() + Vec2::new(2.0 * pad, pad * 0.7));
-    if r.left() > title_right + pad && !stacked {
-        p.rect_stroke(r, if theme.rounded { r.height() / 2.0 } else { 0.0 }, Stroke::new(theme.border_width, color(theme.dash_border)), StrokeKind::Inside);
-        p.galley(r.min + Vec2::new(pad, pad * 0.35), tag, muted);
-    }
-    y += side + 3.0 * pad;
+    p.text(Pos2::new(left + side + 1.8 * pad, y + side / 2.0), Align2::LEFT_CENTER, "Prowl", FontId::new(theme.dash_title_size, egui::FontFamily::Name(BOLD.into())), text);
+    y += side + space;
 
-    // The palette's bar, then the two columns. Highlights fade with the pointer.
-    let mut lit = |p: &egui::Painter, r: Rect, i: usize, border: Rgb| {
-        let g = &mut d.hover[i - CARD];
-        g.target = hit(r, i) as u8 as f32;
-        moving |= g.step(dt, theme.popup_anim_ms);
-        p.rect_filled(r, rad * 1.5, color(theme.dash_panel).lerp_to_gamma(color(theme.dash_selected), g.value));
-        p.rect_stroke(r, rad * 1.5, Stroke::new(theme.border_width, color(border).lerp_to_gamma(accent, 0.5 * g.value)), StrokeKind::Inside);
-    };
-    let key = |i: usize| d.keys.get(i).map_or("", String::as_str);
-    let bar = Rect::from_min_size(Pos2::new(left, y), Vec2::new(w, bar_h));
-    lit(&p, bar, PALETTE, theme.dash_input_border);
-    let by = bar.center().y;
-    let bx = p.text(Pos2::new(left + 1.5 * pad, by), Align2::LEFT_CENTER, ">", FontId::monospace((fs * 1.2).round()), accent).right() + pad;
-    p.text(Pos2::new(bx, by), Align2::LEFT_CENTER, "Type a command", big.clone(), muted);
-    cap(right - 1.5 * pad, by, key(CARDS.len()));
-    y += bar_h + 2.5 * pad;
-
-    let gap = 2.5 * pad;
-    let col = if stacked { w } else { ((w - gap) / 2.0).floor() };
-    let heading = |x: f32, y: f32, s: &str| {
-        p.text(Pos2::new(x, y), Align2::LEFT_TOP, s, small.clone(), muted);
-    };
-    heading(left, y, "RECENT");
-    let rows = y + head_h;
-    let (cx, cy) = if stacked { (left, rows + list_h + 2.0 * pad) } else { (left + col + gap, y) };
-    heading(cx, cy, "START");
-    let cards = cy + head_h;
-    let cw = ((col - pad) / 2.0).floor();
-    for (i, (icon, label, _)) in CARDS.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(cx + (i % 2) as f32 * (cw + pad), cards + (i / 2) as f32 * (card_h + pad)), Vec2::new(cw, card_h));
-        lit(&p, r, CARD + i, theme.dash_border);
-        let m = r.center().y;
-        icon_cell(&p, r.left() + 1.2 * pad, m, icon, &FontId::proportional((fs * 1.5).round()), theme.dash_accent);
-        let end = cap(r.right() - 1.3 * pad, m, key(i));
-        let lx = r.left() + 4.0 * pad;
-        let g = p.layout_job(clipped(label, &font, theme.dash_text, (end - pad / 2.0 - lx).max(1.0)));
-        p.galley(Pos2::new(lx, m - g.size().y / 2.0), g, text);
-    }
-    if !stacked {
-        let mut note = "Click anything, or just press its key.".to_string();
-        if !key(CARDS.len()).is_empty() {
-            note += &format!(" The palette is always one {} away.", key(CARDS.len()));
-        }
-        p.galley(Pos2::new(cx, cards + cards_h + 1.5 * pad), p.layout(note, font.clone(), muted, col), muted);
-    }
-
+    let rule = |y: f32| hairline(&p, Pos2::new(left, y), w, false, color(theme.dash_border), theme);
+    rule(y);
+    y += pad / 2.0;
     if d.recent.is_empty() {
-        p.text(Pos2::new(left + pad, rows + row_h / 2.0), Align2::LEFT_CENTER, "Files you open show up here", font.clone(), muted);
-        return moving;
+        p.text(Pos2::new(left + pad, y + row_h / 2.0), Align2::LEFT_CENTER, "Files you open show up here", font.clone(), muted);
+    } else {
+        let sel = Rect::from_min_size(Pos2::new(left, y + d.glide.value * row_h), Vec2::new(w, row_h));
+        p.rect_filled(sel, theme.row_radius, color(theme.dash_selected));
     }
-    let sel = Rect::from_min_size(Pos2::new(left, rows + d.glide.value * row_h), Vec2::new(col, row_h));
-    // The accent bar follows the rounded corners: the row in the accent (its left half, so none
-    // shows at the right corners), then the row again without its first 3 points.
-    let half = Rect::from_min_max(sel.min, Pos2::new(sel.center().x, sel.bottom()));
-    p.with_clip_rect(half.intersect(p.clip_rect())).rect_filled(sel, rad * 1.5, accent);
-    p.rect_filled(Rect::from_min_max(sel.min + Vec2::new(3.0, 0.0), sel.max), rad * 1.5, color(theme.dash_selected));
     for (i, f) in d.recent.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(left, rows + i as f32 * row_h), Vec2::new(col, row_h));
+        let r = Rect::from_min_size(Pos2::new(left, y + i as f32 * row_h), Vec2::new(w, row_h));
         hit(r, i);
         let m = r.center().y;
-        p.text(Pos2::new(left + 1.2 * pad, m), Align2::LEFT_CENTER, i + 1, FontId::monospace(fs * 0.9), muted);
-        let end = p.text(Pos2::new(r.right() - 1.2 * pad, m), Align2::RIGHT_CENTER, &f.when, small.clone(), muted).left() - pad;
+        let end = p.text(Pos2::new(right - pad, m), Align2::RIGHT_CENTER, &f.when, font.clone(), muted).left() - pad;
         // The name first, its directory in what is left.
-        let mut x = left + 4.0 * pad;
-        for (s, font, c) in [(&f.name, &mono, theme.dash_text), (&f.dir, &small, theme.dash_muted)] {
-            if end - x > fs {
-                let g = p.layout_job(clipped(s, font, c, end - x));
-                let gw = g.size().x;
-                p.galley(Pos2::new(x, m - g.size().y / 2.0), g, text);
-                x += gw + pad;
-            }
+        let x = cut_at(&p, left + pad, end, m, &f.name, &font, theme.dash_text) + pad;
+        cut_at(&p, x, end, m, &f.dir, &font, theme.dash_muted);
+    }
+    y += RECENT as f32 * row_h + pad / 2.0;
+    rule(y);
+    y += pad / 2.0;
+    for line in keys.chunks(per_line) {
+        let free = w - 2.0 * pad - line.iter().map(wide).sum::<f32>();
+        let mut x = left + pad;
+        for k in line {
+            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(wide(k), row_h));
+            let g = &mut d.hover[k.0];
+            g.target = hit(r.expand2(Vec2::new(gap, 0.0)), KEY + k.0) as u8 as f32;
+            moving |= g.step(dt, theme.popup_anim_ms);
+            let at = |x: f32, g: &egui::Galley| Pos2::new(x, r.center().y - g.size().y / 2.0);
+            p.galley(at(x, &k.1), k.1.clone(), text);
+            p.galley(at(x + k.1.size().x + gap, &k.2), k.2.clone(), muted.lerp_to_gamma(text, g.value));
+            x += r.width() + (free / (line.len().max(2) - 1) as f32).max(gap);
         }
+        y += row_h;
     }
     moving
 }

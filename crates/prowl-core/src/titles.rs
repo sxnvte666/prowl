@@ -98,7 +98,6 @@ const TITLES: &[(&str, &str)] = &[
     ("dashboard.recent_3", "Start Page: Open Recent File 3"),
     ("dashboard.recent_4", "Start Page: Open Recent File 4"),
     ("dashboard.recent_5", "Start Page: Open Recent File 5"),
-    ("dashboard.recent_6", "Start Page: Open Recent File 6"),
     ("debug.bottom", "Debug: Console to Bottom"),
     ("debug.clear_breakpoints", "Debug: Remove All Breakpoints"),
     ("debug.condition", "Debug: Conditional Breakpoint"),

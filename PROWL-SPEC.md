@@ -64,7 +64,7 @@ The editor is built from **buffers**, and a buffer has a type. Each type has its
 | Terminal | ordinary shortcuts, separate PTY process; Esc leaves the shell's keys for scrollback and the leader | M6 |
 | Git | hybrid of lazygit and magit (see 3.4) | later |
 | Build | ordinary shortcuts: Meson or CMake; configure, build, test, run, clean on single keys; targets, options and tests listed; output where `n`/`p` step through problems and Enter or a click on a path jumps to the source (design artboard "Build") | later (M6) |
-| Start page | ordinary shortcuts: recent files and the first things to do, shown when started without files (design artboard "Dashboard") | M7 |
+| Start page | ordinary shortcuts: recent files and the first things to do, shown when started without files (decision 0025) | M7 |
 | Markdown / preview | ordinary shortcuts; a rendered preview in a side pane (GitHub's look, alerts and highlighted code), toggled by `markdown.preview` (decision 0008) | M6 |
 
 **Modality applies only to code and text buffers.** Every other type uses ordinary shortcuts. The keymap layer is a property of the buffer type, not a patch on top (in Emacs this had to be worked around with a `cfg-native-buffer-p` function).

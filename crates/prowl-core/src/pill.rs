@@ -183,12 +183,7 @@ impl Editor {
             let keys = if self.buf().debug.is_some() { self.keys(&[("help.keys", "more")]) } else { Vec::new() };
             return Some(Pill { debugger: Some(!s.stopped), keys, ..Pill::new(if s.stopped { Tone::Warn } else { Tone::Ok }, state) });
         }
-        if let Some(p) = self.pill_buffer() {
-            return Some(p);
-        }
-        // shortcut: the start page's keys, until it is redrawn with them on the page (step 7 of decision 0025).
-        let hints = self.buf().dashboard.as_ref().map(|d| d.hints.clone()).filter(|h| !h.is_empty())?;
-        Some(Pill { parts: vec![(Tone::Muted, hints)], ..Pill::default() })
+        self.pill_buffer()
     }
 
     /// The layer of a buffer that is no text, its name, the menus its keys open and what their titles start with.

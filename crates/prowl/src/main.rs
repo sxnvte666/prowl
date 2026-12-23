@@ -1411,9 +1411,10 @@ impl ApplicationHandler<Wake> for App {
                     st.renderer.set_theme(&self.theme, st.window.scale_factor() as f32);
                 }
                 let animating = st.renderer.render(&st.device, &st.queue, &target, [w, h], &mut st.editor, &self.panes, &self.theme, dt);
-                // Each preview in its first pane, with the line of its source's cursor (the focused view's, else the first one showing it).
+                // Each preview in the pane with the focus, else the first one showing it, with the line of its source's cursor (the focused view's, else the first one showing it).
                 self.preview_panes.clear();
-                for &(vi, r) in &self.panes {
+                let focus = st.editor.focus;
+                for &(vi, r) in self.panes.iter().filter(|p| p.0 == focus).chain(&self.panes) {
                     let bi = st.editor.views[vi].buf;
                     let b = &st.editor.buffers[bi];
                     if b.md.is_none() && b.build.is_none() && b.git.is_none() && b.debug.is_none() && b.dashboard.is_none() || self.preview_panes.iter().any(|q| q.0 == bi) {
@@ -1473,7 +1474,11 @@ impl ApplicationHandler<Wake> for App {
                 let (pill, due) = st.editor.pill(Instant::now(), self.pill_edge, error, &self.position, hold);
                 self.pill_due = due;
                 let text = !st.editor.buf().special() || st.editor.buf().term.is_some();
-                let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
+                // The word starts where the cursor is going, less what is typed of it (a cell each).
+                let c = &st.editor.view().cursor_x;
+                let typed = st.editor.lsp.completion.as_ref().map_or(0, |c| c.menu.input.chars().count());
+                let word = st.renderer.cursor[0] + c.target - c.value - typed as f32 * st.renderer.cell_w;
+                let popups = Popups { word, completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
                 let status = Status { pill: pill.as_ref(), keys: keys.as_ref(), errors: st.editor.diagnostic_counts()[0] > 0, cursor: text, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, pointer: [self.pointer.0, self.pointer.1] }, panes: &self.pane_dims, dividers: (&self.dividers, 1.0 - st.editor.max.value) };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;

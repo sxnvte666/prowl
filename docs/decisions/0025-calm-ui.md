@@ -29,4 +29,10 @@ miasma theme; the shapes are for every theme, each keeps its colors and fonts).
 - **Git, build and debugger** have two columns without boxes, a fading line between them. Their own keys are in the
   pill: the ones used most, then `?` (`help.keys`), a menu of all of them made from the keymap, so it cannot fall
   behind. The build toolbar and the debugger's button row are gone. Branches, stashes and submodules are folded to a
-  line with their number until entered. Gone: `panel` and `key_bg` of `build`, `git` and `debug`, `build.on_accent`.
+  line with their number until entered. Gone: `panel` and `key_bg` of `build`, `git` and `debug`, `build.on_accent`,
+  `build.executable`, `build.library`, `build.test`.
+- **The start page** is one column: icon and name, the five files opened last, a line of keys. Gone: the cards, the
+  palette's bar, `dashboard.recent_6`, and of `dashboard` the tokens `panel`, `input_border`, `key_bg`, `key_text`,
+  `accent`. Shown in several panes, it is drawn in the one with the focus, like every buffer the UI draws.
+- **The rest:** the completion menu hangs where the word starts, its text under the word's. Markdown tables have lines
+  between rows and no grid (gone: `markdown.table_header`); rules fade out like every hairline.

@@ -448,7 +448,6 @@ impl Default for Keymaps {
             ("3", "dashboard.recent_3"),
             ("4", "dashboard.recent_4"),
             ("5", "dashboard.recent_5"),
-            ("6", "dashboard.recent_6"),
             ("n", "buffer.new"),
             ("f", "files.open_cwd"),
             ("p", "project.open"),
