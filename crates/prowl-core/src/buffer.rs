@@ -75,6 +75,8 @@ pub(crate) struct Splice {
     pub last: usize,
     pub added: usize,
     pub at_start: bool,
+    /// The replaced text starts at the start of line `first`.
+    pub from_start: bool,
 }
 
 impl Splice {
@@ -92,6 +94,16 @@ impl Splice {
         } else {
             l.min(self.first)
         }
+    }
+
+    /// Where line `l` itself goes: nowhere when it was deleted, or joined to the one before.
+    pub fn line_kept(&self, l: usize) -> Option<usize> {
+        let whole = self.at_start && self.from_start;
+        let fewer = self.added < self.last - self.first;
+        if !fewer || l < self.first || l > self.last || (l == self.last && whole) {
+            return Some(self.line(l));
+        }
+        (l - self.first < self.added + !whole as usize).then_some(l)
     }
 }
 
@@ -342,7 +354,8 @@ impl Buffer {
     fn splice(&mut self, at: usize, n: usize, text: &str) {
         let (first, last) = (self.rope.char_to_line(at), self.rope.char_to_line(at + n));
         let at_start = self.rope.line_to_char(last) == at + n;
-        let moved = Splice { at, n, len: text.chars().count(), first, last, added: text.matches('\n').count(), at_start };
+        let from_start = self.rope.line_to_char(first) == at;
+        let moved = Splice { at, n, len: text.chars().count(), first, last, added: text.matches('\n').count(), at_start, from_start };
         self.edits.push(moved);
         if self.snippet.as_mut().is_some_and(|s| !s.splice(&moved)) {
             self.snippet = None;

@@ -171,6 +171,8 @@ Deleting also copies: what `d`, `c` and `x` remove, `p` puts back. `y` and `p` s
 | `:noh` | stop highlighting the matches |
 | `:%s/old/new/g` | replace everywhere in the file |
 | `:%s/old/new/gc` | the same, asking each time |
+| `:g/word/d` | delete every line with `word` in it |
+| `:sort` | sort the lines (the selected ones after `V`) |
 
 ## Several cursors
 

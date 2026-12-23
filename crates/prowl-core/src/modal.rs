@@ -138,7 +138,9 @@ pub struct Vim {
     /// shortcut: macros live apart from the yank registers, so `"ap` does not paste one; share them if that is missed.
     macros: HashMap<char, Keys>,
     last_macro: Option<char>,
-    macro_depth: usize,
+    pub(crate) macro_depth: usize,
+    /// The lines `:g` still goes to, last first; None: deleted since.
+    pub(crate) each: Option<Vec<Option<usize>>>,
     /// "recording @a" while recording, for the status line.
     pub recording: String,
     /// Multiple cursors (mc.rs): keys of the command in progress, whether one of its commands
@@ -923,7 +925,7 @@ impl Editor {
         }
     }
 
-    fn apply_op(&mut self, op: Op, mut r: Range<usize>, linewise: bool) {
+    pub(crate) fn apply_op(&mut self, op: Op, mut r: Range<usize>, linewise: bool) {
         if r.is_empty() && !linewise {
             if op == Op::Change {
                 self.enter_insert(None);
@@ -1030,7 +1032,7 @@ impl Editor {
         regs.insert('"', unnamed);
     }
 
-    fn read_register(&mut self, c: char) -> Option<Reg> {
+    pub(crate) fn read_register(&mut self, c: char) -> Option<Reg> {
         match c {
             '+' | '*' => self.clipboard.get().map(|t| Reg { linewise: t.ends_with('\n'), text: t }),
             c => self.vim.registers.get(&c.to_ascii_lowercase()).cloned(),
@@ -1064,6 +1066,11 @@ impl Editor {
             let at = r.start;
             return self.edit_at(r, &text, at, None);
         }
+        self.put(reg, n, before);
+    }
+
+    /// `reg` `n` times at the cursor.
+    pub(crate) fn put(&mut self, reg: Reg, n: usize, before: bool) {
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
         let (l, _) = line_col(rope, head);
@@ -1307,7 +1314,7 @@ impl Editor {
 
     /// `>` and `<`: moves the lines of `r` `steps` steps right, or left as far as they go; the cursor
     /// goes to the first one's text. Blank lines stay.
-    fn shift_lines(&mut self, r: Range<usize>, left: bool, steps: usize) {
+    pub(crate) fn shift_lines(&mut self, r: Range<usize>, left: bool, steps: usize) {
         let steps = steps.min(20); // a mistyped count is no reason to fill the memory
         let rope = &self.buf().rope;
         let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
@@ -1342,7 +1349,7 @@ impl Editor {
     }
 
     /// `J`: joins `count` lines (at least two), or the selected ones, with single spaces.
-    fn join(&mut self) {
+    pub(crate) fn join(&mut self) {
         let mut n = self.vim.count.take().unwrap_or(2).max(2) - 1;
         if self.vim.mode.is_visual() {
             let r = self.view().sel.range();
@@ -1534,15 +1541,20 @@ impl Editor {
     }
 
     /// The `:` command line.
-    fn ex(&mut self, line: &str) {
+    pub(crate) fn ex(&mut self, line: &str) {
         self.vim.rec = None; // `.` does not repeat command lines
-        let (range, line) = match self.ex_range(line.trim_start_matches([' ', ':'])) {
+        let line = line.trim_start_matches([' ', ':']);
+        let top = line.starts_with('0');
+        let (range, line) = match self.ex_range(line) {
             Ok(r) => r,
             Err(e) => {
                 self.message = e;
                 return;
             }
         };
+        if self.ex_lines(range, line.trim_start(), top) {
+            return;
+        }
         let line = line.trim();
         if self.substitute(range, line) {
             return;
@@ -1976,6 +1988,46 @@ mod tests {
     }
 
     #[test]
+    fn line_commands() {
+        let mut e = ed("a1\nb\na2\nc\na3");
+        keys(&mut e, "jjma:g/a/normal A!<cr>");
+        assert_eq!(text(&e), "a1!\nb\na2!\nc\na3!");
+        keys(&mut e, "u");
+        assert_eq!(text(&e), "a1\nb\na2\nc\na3", "one undo step");
+        keys(&mut e, ":1m$<cr>");
+        assert_eq!((text(&e).as_str(), e.mark('a').map(|m| m.0)), ("b\na2\nc\na3\na1", Some(1)), "no line break at the end is left so, marks move along");
+        for (line, says) in [
+            (":g/a/g/b/d", "do not go inside"),
+            (":g/zz/d", "not found"),
+            (":g", "pattern is missing"),
+            (":2,4m2", "between themselves"),
+            (":m", "a line is missing"),
+            (":m99", "invalid range"),
+            (":d 0", "not a register or a count"),
+            (":sort k", "unknown flag k"),
+            (":pu q", "register q is empty"),
+            (":2,3w", "no range allowed"),
+            (":normal", "keys are missing"),
+        ] {
+            keys(&mut e, &format!("{line}<cr>"));
+            assert!(e.message.contains(says), "{line}: {}", e.message);
+            assert_eq!(text(&e), "b\na2\nc\na3\na1", "{line}");
+        }
+        keys(&mut e, ":g/a/<cr>");
+        assert_eq!(e.message, "3 lines found");
+        keys(&mut e, ":g/a/s/a/aa/g<cr>");
+        assert_eq!(e.message, "3 substitutions on 3 lines");
+        keys(&mut e, "u");
+        // What is left to do goes when it asks something.
+        keys(&mut e, ":g/a/s/a/x/c<cr>y");
+        assert_eq!((text(&e).as_str(), e.vim.each.is_none(), e.search.confirm.is_none()), ("b\nx2\nc\na3\na1", true, true));
+        keys(&mut e, "qa:%normal @a<cr>q");
+        assert!(e.vim.macro_depth == 0 && e.vim.mode == Mode::Normal);
+        keys(&mut e, "@a");
+        assert_eq!(e.vim.macro_depth, 0, "a macro that plays itself over all lines ends");
+    }
+
+    #[test]
     fn keys_do_what_they_do_in_neovim() {
         as_nvim("i = 0\nb c d\n", &[
             ("cwX<esc>", "X = 0\nb c d\n"),
@@ -2086,6 +2138,53 @@ mod tests {
             ("jo<C-d>x<esc>", "ab cd\n    ef gh\nx\nij\n"),
             ("A<C-h>x<C-[>x", "ab c\n    ef gh\nij\n"),
             ("Afoo <C-w>x<esc>j.", "ab cdx\n    ef ghx\nij\n"),
+        ]);
+        as_nvim("c 3\n  a 10\nb 2\na 1\nb 2\ne x\n", &[
+            (":2,3d<cr>p", "c 3\na 1\n  a 10\nb 2\nb 2\ne x\n"),
+            (":2d x<cr>\"xp", "c 3\nb 2\n  a 10\na 1\nb 2\ne x\n"),
+            (":2d2<cr>", "c 3\na 1\nb 2\ne x\n"),
+            (":$d<cr>", "c 3\n  a 10\nb 2\na 1\nb 2\n"),
+            (":2,3y<cr>p", "c 3\n  a 10\nb 2\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":1,2m$<cr>", "b 2\na 1\nb 2\ne x\nc 3\n  a 10\n"),
+            ("jj:m0<cr>x", " 2\nc 3\n  a 10\na 1\nb 2\ne x\n"),
+            ("jj:m-2<cr>", "c 3\nb 2\n  a 10\na 1\nb 2\ne x\n"),
+            (":2,4m1<cr>", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":t.<cr>", "c 3\nc 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":1,2t$<cr>", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\nc 3\n  a 10\n"),
+            (":t0<cr>", "c 3\nc 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":1,3j<cr>", "c 3 a 10 b 2\na 1\nb 2\ne x\n"),
+            (":2,3>><cr>", "c 3\n          a 10\n        b 2\na 1\nb 2\ne x\n"),
+            ("yy:3pu<cr>", "c 3\n  a 10\nb 2\nc 3\na 1\nb 2\ne x\n"),
+            ("yy:3pu!<cr>", "c 3\n  a 10\nc 3\nb 2\na 1\nb 2\ne x\n"),
+            ("yy:0pu<cr>", "c 3\nc 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            ("yiw:pu<cr>", "c 3\nc\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":sort<cr>", "  a 10\na 1\nb 2\nb 2\nc 3\ne x\n"),
+            (":sort!<cr>", "e x\nc 3\nb 2\nb 2\na 1\n  a 10\n"),
+            (":sort n<cr>", "e x\na 1\nb 2\nb 2\nc 3\n  a 10\n"),
+            (":sort! n<cr>", "  a 10\nc 3\nb 2\nb 2\na 1\ne x\n"),
+            (":sort u<cr>", "  a 10\na 1\nb 2\nc 3\ne x\n"),
+            (":2,4sort<cr>", "c 3\n  a 10\na 1\nb 2\nb 2\ne x\n"),
+            (":g/a/d<cr>", "c 3\nb 2\nb 2\ne x\n"),
+            (":v/a/d<cr>", "  a 10\na 1\n"),
+            (":g!/a/d<cr>", "  a 10\na 1\n"),
+            (":g/b/d<cr>u", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":g/b/s/2/9/<cr>", "c 3\n  a 10\nb 9\na 1\nb 9\ne x\n"),
+            (":g/^/m0<cr>", "e x\nb 2\na 1\nb 2\n  a 10\nc 3\n"),
+            (":g/b/t.<cr>", "c 3\n  a 10\nb 2\nb 2\na 1\nb 2\nb 2\ne x\n"),
+            (":g/b/m$<cr>", "c 3\n  a 10\na 1\ne x\nb 2\nb 2\n"),
+            (":g/a/j<cr>", "c 3\n  a 10 b 2\na 1 b 2\ne x\n"),
+            (":1,3g/b/d<cr>", "c 3\n  a 10\na 1\nb 2\ne x\n"),
+            (":g/b/-1d<cr>", "c 3\nb 2\nb 2\ne x\n"),
+            (":%normal A;<cr>", "c 3;\n  a 10;\nb 2;\na 1;\nb 2;\ne x;\n"),
+            (":%normal A;<cr>u", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":normal dw<cr>.", "\n  a 10\nb 2\na 1\nb 2\ne x\n"),
+            (":g/b/normal ggdd<cr>", "b 2\na 1\nb 2\ne x\n"),
+            (":g/a/normal cwX<cr>", "c 3\nXa 10\nb 2\nX 1\nb 2\ne x\n"),
+            (":v/b/normal ix<cr>", "xc 3\nx  a 10\nb 2\nxa 1\nb 2\nxe x\n"),
+            ("jVj:d<cr>", "c 3\na 1\nb 2\ne x\n"),
+            ("jVj:normal Ax<cr>", "c 3\n  a 10x\nb 2x\na 1\nb 2\ne x\n"),
+            ("/b<cr>:g//d<cr>", "c 3\n  a 10\na 1\ne x\n"),
+            (":g/b/m0<cr>u", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
         ]);
     }
 

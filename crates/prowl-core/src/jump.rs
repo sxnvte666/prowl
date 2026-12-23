@@ -177,6 +177,7 @@ impl Editor {
         let typing = self.vim.mode.is_typing();
         let b = &mut self.buffers[buf];
         for e in edits {
+            self.vim.each.iter_mut().flatten().for_each(|l| *l = l.and_then(|l| e.line_kept(l))); // `:g`
             b.marks.values_mut().for_each(|p| p.0 = e.line(p.0));
             self.jumps.list.iter_mut().filter(|j| j.0 == buf).for_each(|j| j.1.0 = e.line(j.1.0));
         }

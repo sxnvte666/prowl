@@ -18,7 +18,9 @@ type Lines = Option<(usize, usize)>;
 pub struct Search {
     pub opts: Opts,
     /// The last pattern as typed, and whether `n` goes backward (`?`, `#`).
-    last: Option<String>,
+    pub(crate) last: Option<String>,
+    /// Substitutions and lines of the last `:s`, or of all those one `:g` runs.
+    pub(crate) total: (usize, usize),
     backward: bool,
     /// The count typed before the `/` or `?` being typed (`2/foo`).
     count: Option<usize>,
@@ -72,7 +74,7 @@ pub struct Confirm {
 }
 
 /// Splits at the first `d` not escaped by a backslash; `\d` becomes `d`, other escapes stay.
-fn split(s: &str, d: char) -> (String, Option<&str>) {
+pub(crate) fn split(s: &str, d: char) -> (String, Option<&str>) {
     let mut out = String::new();
     let mut chars = s.char_indices();
     while let Some((i, c)) = chars.next() {
@@ -109,7 +111,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 impl Editor {
     /// Makes `pat` the last search pattern; reports a bad one and returns false.
-    fn set_pattern(&mut self, pat: &str, smart: bool) -> bool {
+    pub(crate) fn set_pattern(&mut self, pat: &str, smart: bool) -> bool {
         match vimregex::compile(pat, &self.search.opts, None, smart) {
             Ok(re) => {
                 self.search.regex = Some(re);
@@ -264,39 +266,8 @@ impl Editor {
             return Ok((Some((0, last)), rest));
         }
         let cur = rope.char_to_line(self.view().sel.head).min(last);
-        let address = |s: &mut &'a str| -> Result<Option<usize>, String> {
-            let digits = |s: &mut &'a str| {
-                let n = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-                let (d, rest) = s.split_at(n);
-                *s = rest;
-                d.parse::<usize>().ok()
-            };
-            let mut line = if let Some(r) = s.strip_prefix('.') {
-                *s = r;
-                Some(cur as isize)
-            } else if let Some(r) = s.strip_prefix('$') {
-                *s = r;
-                Some(last as isize)
-            } else if let Some(r) = s.strip_prefix('\'') {
-                let c = r.chars().next().ok_or("a mark is missing after '")?;
-                *s = &r[c.len_utf8()..];
-                Some(self.mark(c).ok_or("mark not set")?.0.min(last) as isize)
-            } else {
-                digits(s).map(|n| n.max(1) as isize - 1)
-            };
-            while let Some(sign) = s.strip_prefix(['+', '-']).map(|r| {
-                let sign = if s.starts_with('+') { 1 } else { -1 };
-                *s = r;
-                sign
-            }) {
-                let n = digits(s).unwrap_or(1) as isize;
-                line = Some(line.unwrap_or(cur as isize) + sign * n);
-            }
-            match line {
-                Some(l) if l < 0 || l > last as isize => Err("invalid range".into()),
-                l => Ok(l.map(|l| l as usize)),
-            }
-        };
+        // Line 0 is the first one here.
+        let address = |s: &mut &'a str| Ok::<_, String>(self.ex_address(s)?.map(|l| l.max(0) as usize));
         let mut rest = s;
         let Some(a) = address(&mut rest)? else { return Ok((None, s)) };
         let b = match rest.strip_prefix(',') {
@@ -307,6 +278,43 @@ impl Editor {
             None => a,
         };
         Ok((Some((a.min(b), a.max(b))), rest))
+    }
+
+    /// One address of a range, taken off `s`, as a 0-based line; -1 is Vim's line 0, above the first.
+    pub(crate) fn ex_address(&self, s: &mut &str) -> Result<Option<isize>, String> {
+        let rope = &self.buf().rope;
+        let last = motion::last_line(rope) as isize;
+        let cur = (rope.char_to_line(self.view().sel.head) as isize).min(last);
+        let digits = |s: &mut &str| {
+            let n = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+            let (d, rest) = s.split_at(n);
+            *s = rest;
+            d.parse::<u32>().ok().map(|n| n as isize)
+        };
+        let mut line = if let Some(r) = s.strip_prefix('.') {
+            *s = r;
+            Some(cur)
+        } else if let Some(r) = s.strip_prefix('$') {
+            *s = r;
+            Some(last)
+        } else if let Some(r) = s.strip_prefix('\'') {
+            let c = r.chars().next().ok_or("a mark is missing after '")?;
+            *s = &r[c.len_utf8()..];
+            Some((self.mark(c).ok_or("mark not set")?.0 as isize).min(last))
+        } else {
+            digits(s).map(|n| n - 1)
+        };
+        while let Some(sign) = s.strip_prefix(['+', '-']).map(|r| {
+            let sign = if s.starts_with('+') { 1 } else { -1 };
+            *s = r;
+            sign
+        }) {
+            line = Some(line.unwrap_or(cur) + sign * digits(s).unwrap_or(1));
+        }
+        match line {
+            Some(l) if !(-1..=last).contains(&l) => Err("invalid range".into()),
+            l => Ok(l),
+        }
     }
 
     /// `:s/pattern/replacement/flags`, `:s` and `:&` (repeat without flags), `:&&` (with them).
@@ -426,7 +434,9 @@ impl Editor {
         self.buffers[bi].seal();
         let rope = &self.buf().rope;
         self.set_sel(Sel::at(motion::first_non_blank(rope, rope.char_to_line(cursor))));
-        self.message = format!("{} on {}", plural(count, "substitution", "substitutions"), plural(lines, "line", "lines"));
+        let t = &mut self.search.total;
+        *t = if self.vim.each.is_some() { (t.0 + count, t.1 + lines) } else { (count, lines) };
+        self.message = format!("{} on {}", plural(t.0, "substitution", "substitutions"), plural(t.1, "line", "lines"));
         true
     }
 

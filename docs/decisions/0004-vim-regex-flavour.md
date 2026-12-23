@@ -79,7 +79,7 @@ Form: `:[range]s/pattern/replacement/[flags]`
 ### Out of scope for now
 
 - Live preview of substitutions (spec says "ideally"; add later).
-- `:g` and `:v` (global commands) and `:normal`.
+- `:g` and `:v` (global commands) and `:normal` (built since: decision 0024).
 - Substitute across multiple cursors.
 - Full Vim regex compatibility.
 

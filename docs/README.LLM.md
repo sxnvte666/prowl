@@ -93,6 +93,13 @@ Substitute: `:[range]s/pat/rep/[gniI]` with any delimiter (`:s#a#b#`), ranges `%
 `y` replace, `n` skip, `a` replace the rest, `l` replace and stop, `q`/Esc stop (layer `confirm`).
 `:&` / `:s` repeat without flags, `:&&` with them, `&` in Normal mode. One `:s` is one undo step.
 
+Lines (`:[range]…`, the cursor's line when left out; full names and Vim's short forms): `:d [x] [count]`, `:y [x] [count]` (register `x`),
+`:m {line}` move and `:t {line}` / `:co` copy below that line (`:m0` to the top, `:m$`, `:m+1`, `:t.`), `:j` join, `:>` `:<` (`:>>` two steps),
+`:pu [x]` a register on lines of its own below (`:pu!` above), `:sort[!] [n][i][u]` (whole buffer by default; `!` reversed, `n` by the first
+number, `i` ignoring case, `u` each once). `:g/pat/cmd` runs any `:` command at each matching line, `:v/pat/cmd` or `:g!` at the others
+(`:g/TODO/d`, `:g/^use/normal A;`; without a command it counts them), `:[range]normal keys` presses keys on each line (they end in Normal
+mode by themselves). Each is one undo step. No `|` between commands, no `/pat/` as a range.
+
 Command line: `:w`, `:w path` (a scratch buffer gets that file; a buffer with a file writes a copy; `:w!` overwrites), `:enew` (new empty buffer, also `buffer.new`), `:bd` (close the buffer, as `SPC b d`; `:bd!` drops unsaved changes), `:q`, `:q!`, `:wq`/`:x`, `:wq!`/`:x!` (quit even with other buffers unsaved), `:qa`, `:e path`, `:<line>`, `:theme [name]`, or any
 command name (`:window.split_right`). Up/Down (Ctrl+P/N) go through the history (lines starting
 with what is typed; kept across restarts), Tab/Shift+Tab complete the word from the list under the line (command names;

@@ -18,6 +18,7 @@ pub mod dashboard;
 pub mod debug;
 pub mod docs;
 pub mod editor;
+pub mod exlines;
 pub mod export;
 pub mod fileops;
 pub mod find;

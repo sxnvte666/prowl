@@ -10,7 +10,7 @@ use crate::{editor::Editor, palette::Kind};
 const MAX: usize = 200;
 
 /// `:` commands that are not registry names (those work on the `:` line too).
-const EX: [&str; 15] = ["bd", "bd!", "bdelete", "e", "enew", "noh", "nohlsearch", "q", "q!", "qa", "qa!", "theme", "w", "wq", "x"];
+const EX: [&str; 26] = ["bd", "bd!", "bdelete", "copy", "delete", "e", "enew", "global", "join", "move", "noh", "nohlsearch", "normal", "put", "q", "q!", "qa", "qa!", "sort", "t", "theme", "vglobal", "w", "wq", "x", "yank"];
 
 impl Editor {
     /// A list in the state directory (where the recent files are), oldest entry first.
