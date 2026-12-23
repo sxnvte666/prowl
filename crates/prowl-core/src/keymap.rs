@@ -161,6 +161,7 @@ impl Default for Keymaps {
         };
         bind("text", &[
             ("C-s", "buffer.save"),
+            ("C-g", "status.show"),
             ("C-C", "edit.copy"),
             ("C-V", "edit.paste"),
             ("S-insert", "edit.paste"),

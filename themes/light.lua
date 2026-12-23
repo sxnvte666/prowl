@@ -21,7 +21,7 @@ return {
   selection = "#DCD5C6",
   split = { border = "line" },
   statusline = {
-    bg = "surface", text = "text_muted", accent = "accent",
+    handle = "#C3BCAC",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "#FBFAF7", border = "line", shadow = "#3A3428", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C",

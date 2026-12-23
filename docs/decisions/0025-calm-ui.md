@@ -9,3 +9,9 @@ miasma theme; the shapes are for every theme, each keeps its colors and fonts).
   git, build and debugger; start page and the rest.
 - **Kept against the boards (owner):** file icons, commit hashes in the git buffer, the debugger's watches, globals
   and registers. Build's configure, clean and config move into the `?` menu.
+- **The pill** replaces the status bar. `prowl_core::pill` decides what it says and until when, `prowl_ui`'s `pill`
+  draws it. A new mode shows for `anim.status_ms` and hides (option `status.autohide`, on by default: owner); a
+  message stays at least that long, 60 ms per letter when that is more; keys of an unfinished command show after
+  400 ms, so `dw` typed at once shows nothing. Everything else is on Ctrl+G and at the window's bottom edge.
+- **It never covers the text cursor:** it moves up above the cursor's line instead.
+- **`:`, `/` and `?` are the pill, typed in;** a key menu grows in its place.

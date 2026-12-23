@@ -1,6 +1,7 @@
 //! UI chrome drawn with egui (decision 0001): the status line, the palette and the LSP popups. Prowl owns the event
 //! loop and the keys; egui is called once per frame and draws over the text view with theme colors.
 
+mod pill;
 mod poke;
 
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use egui::{
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use prowl_core::{
     keymap::KeyMenu,
+    pill::Pill,
     anim::Smooth,
     lsp::{Completion, Hover, HoverLine, Inline},
     markdown::untab,
@@ -59,6 +61,7 @@ pub struct StatusBar {
     /// The context menu's fade and gliding selection, and where it was drawn.
     ctx_menu: Glide,
     menu_hits: Hits,
+    pill: pill::Shown,
     /// One per pane.
     tab_bars: Vec<TabBar>,
     /// Each tab (rect, view, buffer) and its close button.
@@ -86,7 +89,8 @@ pub struct Tabs<'a> {
 }
 
 /// An overlay's card and rows for the mouse: the card, then the rows' area with the row height
-/// and where row 0 would sit (scrolled), and for the file manager its three columns.
+/// and where row 0 would sit (scrolled; a negative height counts them from the bottom up), and
+/// for the file manager its three columns.
 #[derive(Default)]
 struct Hits {
     card: Option<Rect>,
@@ -95,6 +99,8 @@ struct Hits {
     /// The color picker's bars, left and right x.
     bar: Option<(f32, f32)>,
     poked: Option<Rect>,
+    /// It is the `:`, `/` or `?` prompt, in the pill's place.
+    prompt: bool,
     /// Things a click runs a command on: key hints, filter chips, the Buffer/Project switch.
     buttons: Vec<(Rect, &'static str)>,
 }
@@ -106,7 +112,8 @@ impl Hits {
 
     fn row(&self, p: Pos2) -> Option<usize> {
         let (area, rh, base) = self.rows?;
-        (area.contains(p) && p.y >= base).then(|| ((p.y - base) / rh) as usize)
+        let i = (p.y - base) / rh;
+        (area.contains(p) && i >= 0.0).then_some(i as usize)
     }
 }
 
@@ -118,13 +125,13 @@ struct Glide {
     sel: Smooth,
     scroll: Smooth,
     height: Smooth,
+    /// The `:` and `/` prompts': as wide as their text.
+    width: Smooth,
     /// The palette's input row, taller when a long line wraps.
     head: Smooth,
     /// The file manager's: its preview's scroll, and its details fading in (which ones).
     seek: Smooth,
     detail: (Smooth, Detail),
-    /// Its key menu last shown (kept while it fades out), and its opening.
-    keys: (KeyMenu, Smooth),
     /// Place everything at once on the next frame.
     snap: bool,
     pose: poke::Pose,
@@ -144,26 +151,18 @@ impl Glide {
     }
 }
 
-/// Text shown in the status line.
+/// The pill, the scroll bar and the tabs.
 pub struct Status<'a> {
-    pub mode: &'a str,
-    pub mode_color: Rgb,
-    pub name: &'a str,
-    pub dirty: bool,
-    pub message: &'a str,
-    /// Keys of what is shown, dimmed while there is no message (the start page's).
-    pub hints: &'a str,
-    /// Keys of an unfinished command.
-    pub pending: &'a str,
-    /// "recording @a" while a macro records.
-    pub recording: &'a str,
-    pub position: &'a str,
+    /// What the pill shows (None: hidden), or the key menu in its place.
+    pub pill: Option<&'a Pill>,
+    pub keys: Option<&'a KeyMenu>,
+    /// There are errors: the hidden pill's handle says so.
+    pub errors: bool,
+    /// The text cursor is on screen: the pill stays off it.
+    pub cursor: bool,
     /// The scroll bar's thumb (physical pixels: x, y, w, h) and its opacity.
     pub scrollbar: Option<([f32; 4], f32)>,
     pub tabs: Tabs<'a>,
-    /// Diagnostics in every file.
-    pub errors: usize,
-    pub warnings: usize,
 }
 
 /// What is drawn over the text: the open palette and one closing (fading out), the same for
@@ -174,8 +173,6 @@ pub struct Overlays<'a> {
     pub closing: Option<&'a Palette>,
     pub files: Option<&'a FileManager>,
     pub files_closing: Option<&'a FileManager>,
-    /// The file manager's key menu.
-    pub files_menu: Option<&'a KeyMenu>,
     pub menu: Option<&'a Menu>,
     pub menu_closing: Option<&'a Menu>,
 }
@@ -232,7 +229,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), hover_rect: None, hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), pill: Default::default(), hover_rect: None, hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -307,10 +304,19 @@ impl StatusBar {
     /// The command of the button (key hint, filter chip, switch) at (x, y) on the topmost overlay.
     pub fn button_at(&self, x: f32, y: f32) -> Option<&'static str> {
         let p = self.point(x, y);
+        if let Some(b) = self.pill.hits.button(p) {
+            return Some(b);
+        }
         if self.pal_hits.card.is_some_and(|r| r.contains(p)) {
             return self.pal_hits.button(p);
         }
         self.fm_hits.button(p)
+    }
+
+    /// The physical point (x, y) is on the pill, or under it.
+    pub fn on_pill(&self, x: f32, y: f32) -> bool {
+        let p = self.point(x, y);
+        self.pill.hits.card.is_some_and(|r| r.x_range().contains(p.x) && p.y >= r.top())
     }
 
     /// The palette row (index into its matches) at the physical point (x, y).
@@ -419,12 +425,11 @@ impl StatusBar {
     /// Draws the chrome; `dt` (seconds) advances the hover card's fade. True while it fades.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, window: &Window, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [u32; 2], theme: &Theme, s: &Status, overlays: &Overlays, popups: &Popups, previews: &mut [PreviewPane], dt: f32) -> bool {
-        let Overlays { palette, closing, files, files_closing, files_menu, menu, menu_closing } = *overlays;
+        let Overlays { palette, closing, files, files_closing, menu, menu_closing } = *overlays;
         let mut animating = false;
         let raw = self.state.take_egui_input(window);
         let mut out = self.ctx.run_ui(raw, |ui| {
             let screen = ui.ctx().content_rect();
-            let bar = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - theme.statusline_height), screen.max);
             let font = FontId::proportional(theme.ui_font_size);
             let p = ui.painter();
             self.md.links.clear();
@@ -436,7 +441,7 @@ impl StatusBar {
                 animating |= match &mut pane.kind {
                     PaneKind::Preview(_) => draw_preview(p, area, theme, pane, &mut self.md, dt),
                     PaneKind::Build(b) => draw_build(p, area, theme, pane.buf, b, &mut self.md.links, dt),
-                    PaneKind::Git(g, menu) => draw_git(p, area, theme, pane.buf, g, *menu, &mut self.md, dt),
+                    PaneKind::Git(g) => draw_git(p, area, theme, pane.buf, g, &mut self.md, dt),
                     PaneKind::Dashboard(d) => {
                         // Under an overlay the pointer lights nothing.
                         let at = if palette.is_none() && files.is_none() { s.tabs.pointer } else { [-1.0; 2] };
@@ -453,43 +458,9 @@ impl StatusBar {
                 let thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)) / ui.ctx().pixels_per_point();
                 p.rect_filled(thumb, if theme.rounded { thumb.width() / 2.0 } else { 0.0 }, color(theme.scrollbar).gamma_multiply(opacity));
             }
-            p.rect_filled(bar, 0.0, color(theme.statusline_bg));
-            let y = bar.center().y;
-            let mode = p.text(Pos2::new(bar.left() + theme.padding, y), Align2::LEFT_CENTER, s.mode, font.clone(), color(s.mode_color));
-            let mut x = mode.right() + theme.padding;
-            if !s.recording.is_empty() {
-                x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, s.recording, font.clone(), color(theme.statusline_accent)).right() + theme.padding;
-            }
-            let left = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, s.name, font.clone(), color(theme.statusline_text));
-            let mut x = left.right() + theme.padding;
-            if s.dirty {
-                x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "[+]", font.clone(), color(theme.statusline_accent)).right() + theme.padding;
-            }
-            let mut right = p.text(Pos2::new(bar.right() - theme.padding, y), Align2::RIGHT_CENTER, s.position, font.clone(), color(theme.statusline_text)).left();
-            for (n, what, c) in [(s.warnings, "warning", theme.diagnostic[1]), (s.errors, "error", theme.diagnostic[0])] {
-                if n > 0 {
-                    let text = format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-                    right = p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, text, font.clone(), color(c)).left();
-                }
-            }
-            if !s.pending.is_empty() {
-                right = p.text(Pos2::new(right - theme.padding, y), Align2::RIGHT_CENTER, s.pending, font.clone(), color(theme.statusline_accent)).left();
-            }
-            // The message takes what is left between the name and the right side, cut with "…".
-            if s.message.is_empty() {
-                x += theme.padding; // the keys are further apart than the name is from the mode
-            }
-            let room = right - theme.padding - x;
-            let (text, c) = if s.message.is_empty() { (s.hints, theme.statusline_text) } else { (s.message, theme.statusline_accent) };
-            if room > 0.0 && !text.is_empty() {
-                let mut job = LayoutJob::single_section(text.to_string(), TextFormat::simple(font.clone(), color(c)));
-                job.wrap = TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-                let g = p.layout_job(job);
-                p.galley(Pos2::new(x, y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
-            }
             animating |= draw_tabs(&mut self.tab_bars, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
-            let room = Rect::from_min_max(screen.min, Pos2::new(screen.right(), bar.top()));
-            // Next to the cursor's line, above the status line. An open overlay fades them out under it.
+            let room = screen;
+            // Next to the cursor's line. An open overlay fades them out under it.
             let ppp = ui.ctx().pixels_per_point();
             let clear = palette.is_none() && files.is_none();
             let line = Rect::from_min_size(Pos2::new(popups.cursor[0], popups.cursor[1]) / ppp, Vec2::new(0.0, popups.line_h / ppp));
@@ -537,7 +508,7 @@ impl StatusBar {
                 let mut fp = p.clone();
                 fp.multiply_opacity(self.fm.fade.value);
                 let room = room.translate(Vec2::new(0.0, (1.0 - self.fm.fade.value) * theme.padding / 2.0));
-                animating |= draw_files(&fp, room, theme, &font, fm, files_menu, &mut self.fm, &mut self.fm_hits, &mut self.fm_image, dt);
+                animating |= draw_files(&fp, room, theme, &font, fm, &mut self.fm, &mut self.fm_hits, &mut self.fm_image, dt);
                 if files.is_none() {
                     self.fm_hits = Hits::default();
                 }
@@ -575,6 +546,9 @@ impl StatusBar {
                 }
                 None => self.menu_hits = Hits::default(),
             }
+            let prompt = self.pal_hits.prompt;
+            let cursor = s.cursor.then(|| line.with_max_x(line.left() + line.height() / 2.0));
+            animating |= self.pill.draw(p, screen, theme, &font, s, cursor, prompt || files.is_some(), dt);
         });
         self.jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let screen = ScreenDescriptor { size_in_pixels: size, pixels_per_point: out.pixels_per_point };
@@ -621,14 +595,16 @@ fn place(room: Rect, line: Rect, size: Vec2) -> Rect {
     Rect::from_min_size(Pos2::new(x, y), size)
 }
 
-/// What floats over the text: a rounded sheet on a soft shadow.
+/// What floats over the text: a rounded sheet on a soft shadow (a low one, like the pill, rounds
+/// to half its height).
 fn sheet(p: &egui::Painter, r: Rect, theme: &Theme) {
+    let radius = theme.sheet_radius.min(r.height() / 2.0);
     if theme.shadow_opacity > 0.0 {
         let shadow = egui::Shadow { offset: [0, theme.shadow_y as i8], blur: theme.shadow_size as u8, spread: 0, color: color(theme.popup_shadow).gamma_multiply(theme.shadow_opacity) };
-        p.add(shadow.as_shape(r, theme.sheet_radius));
+        p.add(shadow.as_shape(r, radius));
     }
-    p.rect_filled(r, theme.sheet_radius, color(theme.popup_bg));
-    p.rect_stroke(r, theme.sheet_radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+    p.rect_filled(r, radius, color(theme.popup_bg));
+    p.rect_stroke(r, radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
 }
 
 /// The highlight of the selected row `r` of a sheet, off its edges.
@@ -800,31 +776,53 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     }
     let rows = (theme.popup_rows.max(0.0) as usize).min(pal.matches.len());
     let rh = theme.row_height;
-    let w = theme.popup_width.min(screen.width() - 2.0 * theme.padding);
+    // The `:`, `/` and `?` prompts are the pill, typed in: at the bottom, as wide as the text until
+    // there are rows, which go up from it.
+    let low = matches!(pal.kind, Kind::Ex | Kind::Search | Kind::SearchBack);
+    let most = theme.popup_width.min(screen.width() - 2.0 * theme.padding);
+    let (side, gap, line) = if low { (1.5 * theme.padding, 0.0, theme.pill_height) } else { (theme.padding, theme.padding / 2.0, rh) };
     if g.fade.value == 0.0 {
         g.pose.reset();
     }
     let up = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
-    let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding + g.pose.room(theme));
     let hints_h = if pal.hints.is_empty() { 0.0 } else { rh };
     let foot = if rows > 0 { theme.padding / 2.0 } else { 0.0 } + hints_h; // keeps the last row off the rounded corners
+    let above = if low { foot } else { 0.0 }; // and the prompt's rows off the input
     let prompt = p.layout_no_wrap(pal.prompt().into(), font.clone(), color(theme.popup_muted));
-    let input_x = top.x + theme.padding + prompt.size().x + theme.padding / 2.0;
-    let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, top.x + w - theme.padding - input_x));
+    let note = p.layout_no_wrap(pal.note.clone(), font.clone(), color(theme.popup_muted));
+    let note_w = if pal.note.is_empty() { 0.0 } else { note.size().x + side };
+    let lead = side + prompt.size().x + gap;
+    let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, most - lead - note_w - side));
+    let natural = lead + input.as_ref().map_or(0.0, |(t, _)| t.size().x) + theme.cursor_width + note_w + side;
+    g.width.target = if low && rows == 0 { natural.min(most) } else { most };
+    if g.fade.value == 0.0 || !low {
+        g.width.value = g.width.target;
+    }
+    let up = g.width.step(dt, theme.popup_anim_ms) | up;
+    let w = g.width.value;
     let line_h = prompt.size().y;
-    g.head.target = rh + input.as_ref().map_or(0.0, |(t, _)| (t.size().y - line_h).max(0.0));
+    g.head.target = line + input.as_ref().map_or(0.0, |(t, _)| (t.size().y - line_h).max(0.0));
     if g.fade.value == 0.0 || g.snap {
         g.head.value = g.head.target;
     }
     let up = g.head.step(dt, theme.popup_anim_ms) | up;
-    let moving = g.to(g.head.target + rh * rows as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
-    let frame = Rect::from_min_size(top, Vec2::new(w, g.height.value));
+    let moving = g.to(g.head.target + rh * rows as f32 + foot + above, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
+    let size = Vec2::new(w, g.height.value);
+    let y = if low { screen.bottom() - pill::margin(theme) - size.y } else { screen.top() + theme.padding + g.pose.room(theme) };
+    let top = Pos2::new(screen.center().x - w / 2.0, y);
+    let input_x = top.x + lead;
+    let frame = Rect::from_min_size(top, size);
+    let head = Rect::from_min_size(if low { Pos2::new(top.x, frame.bottom() - g.head.value) } else { top }, Vec2::new(w, g.head.value));
     let poked = g.pose.draw(p, frame, theme, dt);
     sheet(p, frame, theme);
     g.pose.draw_paws(p, frame, theme);
 
-    let y = top.y + rh / 2.0;
-    p.galley(Pos2::new(top.x + theme.padding, y - line_h / 2.0), prompt, Color32::PLACEHOLDER);
+    let y = head.top() + line / 2.0;
+    p.galley(Pos2::new(top.x + side, y - line_h / 2.0), prompt, Color32::PLACEHOLDER);
+    p.galley(Pos2::new(frame.right() - side - note.size().x, y - line_h / 2.0), note, Color32::PLACEHOLDER);
+    if low && rows > 0 {
+        p.rect_filled(Rect::from_min_size(Pos2::new(top.x + side, head.top()), Vec2::new(w - 2.0 * side, theme.border_width)), 0.0, color(theme.popup_border));
+    }
     if let Some(c) = &pal.pick {
         // The color picker: a swatch and the color as it will be written, in place of the input.
         let sw = theme.ui_font_size * 1.2;
@@ -834,7 +832,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         p.text(Pos2::new(r.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, c.text(), font.clone(), color(theme.popup_text));
     } else if let Some((text, caret)) = input {
         // Cut to the rows the card has grown to so far.
-        let p = p.with_clip_rect(Rect::from_min_size(top, Vec2::new(w, g.head.value)).intersect(p.clip_rect()));
+        let p = p.with_clip_rect(head.intersect(p.clip_rect()));
         let at = Pos2::new(input_x, y - line_h / 2.0);
         p.galley(at, text, Color32::PLACEHOLDER);
         if pal.typed() {
@@ -843,7 +841,8 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         }
     }
 
-    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, top.y + g.head.value), frame.max - Vec2::new(theme.border_width, foot));
+    let (first_y, last_y) = if low { (top.y + foot, head.top() - above) } else { (head.bottom(), frame.bottom() - foot) };
+    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, first_y), Pos2::new(frame.right() - theme.border_width, last_y.max(first_y)));
     let mut buttons = Vec::new();
     if !pal.hints.is_empty() {
         let y = frame.bottom() - hints_h;
@@ -852,8 +851,9 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
         hints_row(&p, frame.x_range(), y + rh / 2.0, &pal.hints, theme, font, &mut buttons);
     }
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
-    let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
-    *hits = Hits { card: Some(frame), rows: Some((list, rh, row_y(0.0))), poked, buttons, ..Hits::default() };
+    let row_y = |i: f32| if low { list.bottom() - rh * (i + 1.0 - g.scroll.value) } else { list.top() + rh * (i - g.scroll.value) };
+    let from = if low { (list, -rh, row_y(-1.0)) } else { (list, rh, row_y(0.0)) };
+    *hits = Hits { card: Some(frame), rows: Some(from), poked, prompt: low, buttons, ..Hits::default() };
     // The color picker's bars run between the widest channel name and the widest value.
     let bar = pal.pick.as_ref().map(|_| {
         let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
@@ -1168,7 +1168,7 @@ fn hints_row(p: &egui::Painter, xs: egui::Rangef, y: f32, hints: &[prowl_core::k
 /// The file manager (yazi-style): over the whole editor with the path, then three columns
 /// (parent, current, preview), then key hints. The current column's selection and scroll glide.
 #[allow(clippy::too_many_arguments)]
-fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &FileManager, menu: Option<&KeyMenu>, g: &mut Glide, hits: &mut Hits, image: &mut Option<(usize, egui::TextureHandle, Smooth)>, dt: f32) -> bool {
+fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &FileManager, g: &mut Glide, hits: &mut Hits, image: &mut Option<(usize, egui::TextureHandle, Smooth)>, dt: f32) -> bool {
     hits.buttons.clear();
     let (pad, rh, bw) = (theme.padding, theme.row_height, theme.border_width);
     let mono = FontId::monospace(theme.ui_font_size);
@@ -1371,7 +1371,6 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
             }
         },
     }
-    moving |= draw_key_menu(p, r, foot, menu, &mut g.keys, theme, [theme.popup_bg, theme.popup_border, theme.popup_muted, theme.popup_match, theme.popup_text], dt);
     moving
 }
 
@@ -1495,7 +1494,7 @@ pub enum PaneKind<'a> {
     Preview(&'a mut prowl_core::markdown::Preview),
     Build(&'a mut prowl_core::build::Build),
     /// The git buffer, and the key menu waiting for its next key.
-    Git(&'a mut prowl_core::git::Git, Option<&'a KeyMenu>),
+    Git(&'a mut prowl_core::git::Git),
     /// A debug pane (side or console), and the session it shows.
     Debug(&'a prowl_core::debug::Debug, &'a mut prowl_core::debug::Pane),
     Dashboard(&'a mut prowl_core::dashboard::Dashboard),
@@ -1515,8 +1514,6 @@ struct PreviewState {
     /// Prowl's icon on the start page, and the size it was drawn at (physical pixels).
     icon: Option<(u32, egui::TextureHandle)>,
     tops: Vec<f32>,
-    /// The git key menu last shown (kept while it fades out), and its opening.
-    git_menu: (KeyMenu, Smooth),
 }
 
 /// A piece of a preview's text as drawn: its buffer, where it starts in the buffer's text (its tabs
@@ -2642,7 +2639,7 @@ fn draw_dashboard(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, d: &
 /// and magit's key menu over them while a sequence like `c` waits for its next key. A click on a
 /// file selects it. Fades and rises in like the build buffer. True while anything moves.
 #[allow(clippy::too_many_arguments)]
-fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut prowl_core::git::Git, menu: Option<&KeyMenu>, st: &mut PreviewState, dt: f32) -> bool {
+fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut prowl_core::git::Git, st: &mut PreviewState, dt: f32) -> bool {
     let fresh = g.fade.value == 0.0;
     g.fade.target = 1.0;
     let mut moving = g.fade.step(dt, theme.popup_anim_ms);
@@ -2829,43 +2826,6 @@ fn draw_git(p: &egui::Painter, area: Rect, theme: &Theme, buf: usize, g: &mut pr
         pv.text(view.center(), Align2::CENTER_CENTER, if g.len(g.panel) == 0 { "nothing here" } else { "no diff" }, font.clone(), color(theme.git_muted));
     }
 
-    moving |= draw_key_menu(&p, inner, foot, menu, &mut st.git_menu, theme, [theme.git_popup, theme.git_border, theme.git_muted, theme.git_accent, theme.git_text], dt);
-    moving
-}
-
-/// A key menu in `area`, its bottom above `foot`: rises and fades in over what is there, two columns of
-/// keys, and fades out after it closed. Colors: background, border, title, keys, text. True while it moves.
-#[allow(clippy::too_many_arguments)]
-fn draw_key_menu(p: &egui::Painter, area: Rect, foot: f32, menu: Option<&KeyMenu>, (last, open): &mut (KeyMenu, Smooth), theme: &Theme, [bg, border, muted, accent, fg]: [Rgb; 5], dt: f32) -> bool {
-    if let Some(m) = menu {
-        last.clone_from(m);
-    }
-    open.target = menu.is_some() as u8 as f32;
-    let moving = open.step(dt, theme.popup_anim_ms);
-    let k = open.value;
-    if k > 0.0 {
-        let (title, items) = &*last;
-        let (pad, rh, fs, rad) = (theme.padding, theme.row_height, theme.ui_font_size, theme.radius);
-        let (font, mono) = (FontId::proportional(fs), FontId::monospace(fs));
-        let widest = |texts: &mut dyn Iterator<Item = &String>, f: &FontId| texts.map(|t| p.layout_no_wrap(t.clone(), f.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
-        let key_w = (widest(&mut items.iter().map(|i| &i.0), &mono) + pad).max(2.0 * fs);
-        let col = widest(&mut items.iter().map(|i| &i.1), &font) + key_w + 2.0 * pad;
-        let w = (2.0 * col + 3.0 * pad).min(area.width() - 2.0 * pad);
-        let col = (w - 3.0 * pad) / 2.0;
-        let h = 2.0 * pad + rh * (items.len().div_ceil(2) as f32 + 0.9);
-        let r = Rect::from_min_size(Pos2::new(area.center().x - w / 2.0, foot - h - pad + (1.0 - k) * pad), Vec2::new(w, h));
-        let mut pm = p.clone();
-        pm.multiply_opacity(k);
-        pm.rect_filled(r, rad * 1.5, color(bg));
-        pm.rect_stroke(r, rad * 1.5, Stroke::new(theme.border_width, color(border)), StrokeKind::Inside);
-        pm.text(Pos2::new(r.left() + 1.5 * pad, r.top() + pad), Align2::LEFT_TOP, title.to_uppercase(), FontId::proportional((fs * 0.85).round()), color(muted));
-        for (i, (key, what)) in items.iter().enumerate() {
-            let x = r.left() + 1.5 * pad + (i % 2) as f32 * col;
-            let cy = r.top() + pad + rh * 0.9 + rh * (i / 2) as f32 + rh / 2.0;
-            pm.text(Pos2::new(x, cy), Align2::LEFT_CENTER, key, mono.clone(), color(accent));
-            cut_at(&pm, x + key_w, x + col - pad, cy, what, &font, fg);
-        }
-    }
     moving
 }
 

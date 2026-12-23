@@ -359,6 +359,9 @@ struct App {
     /// The preview and its link the left button went down on.
     pressed_link: Option<(usize, usize)>,
     position: String,
+    /// The mouse is at the bottom edge, or on the pill that brought up; when the pill changes by itself.
+    pill_edge: bool,
+    pill_due: Option<Instant>,
     last_frame: Instant,
     was_animating: bool,
     key_at: Option<Instant>,
@@ -785,7 +788,13 @@ impl ApplicationHandler<Wake> for App {
                 st.window.request_redraw(); // it fades out
             }
         }
-        el.set_control_flow([self.hover_due, self.bar_due, self.plugins.due(), self.bench.as_ref().map(|b| b.due)].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        if due(self.pill_due) {
+            self.pill_due = None;
+            if let Some(st) = &self.st {
+                st.window.request_redraw();
+            }
+        }
+        el.set_control_flow([self.hover_due, self.bar_due, self.pill_due, self.plugins.due(), self.bench.as_ref().map(|b| b.due)].into_iter().flatten().min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -846,6 +855,12 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let last = self.pointer;
                 self.pointer = (position.x as f32, position.y as f32);
+                let low = self.pointer.1 >= st.config.height as f32 - self.theme.padding * st.window.scale_factor() as f32;
+                let edge = !self.dragging && (low || self.pill_edge && st.status.on_pill(self.pointer.0, self.pointer.1));
+                if edge != self.pill_edge {
+                    self.pill_edge = edge;
+                    st.window.request_redraw();
+                }
                 if self.bar_drag.is_some() {
                     return self.drag_bar();
                 }
@@ -943,6 +958,9 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                 }
                 self.pointer = (-1.0, -1.0); // over no pane, so Ctrl alone lights no link
+                if std::mem::take(&mut self.pill_edge) {
+                    st.window.request_redraw();
+                }
                 if self.hover_tab.take().is_some() | self.on_link.take().is_some() {
                     st.window.request_redraw(); // the close button or highlight fades out
                 }
@@ -989,6 +1007,9 @@ impl ApplicationHandler<Wake> for App {
                     st.editor.run(c);
                     st.window.request_redraw();
                     return;
+                }
+                if pressed && st.status.on_pill(x, y) {
+                    return; // the text under it takes no click
                 }
                 // The color picker: a row is selected, a press on its bar (or just beside it) takes the knob there.
                 if pressed
@@ -1358,7 +1379,7 @@ impl ApplicationHandler<Wake> for App {
                 let ui_target = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(st.config.format.remove_srgb_suffix()), ..Default::default() });
                 let scale = st.window.scale_factor() as f32;
                 let (w, h) = (st.config.width as f32, st.config.height as f32);
-                let area = Rect { x: 0.0, y: 0.0, w, h: (h - (self.theme.statusline_height * scale).round()).max(0.0) };
+                let area = Rect { x: 0.0, y: 0.0, w, h };
                 self.panes.clear();
                 let resizing = st.editor.step_panes(dt, self.theme.popup_anim_ms, area, (self.theme.border_width * scale).round(), &mut self.panes);
                 // The tab bar takes the top of each pane.
@@ -1432,23 +1453,9 @@ impl ApplicationHandler<Wake> for App {
                     }
                     None if st.editor.buf().dashboard.is_some() => {}
                     None => {
-                        let _ = write!(self.position, "Ln {}, Col {}", line + 1, col + 1);
+                        let _ = write!(self.position, "{}:{}", line + 1, col + 1);
                     }
                 }
-                if !self.position.is_empty() {
-                    self.position.push_str("   ");
-                }
-                if let Some(project) = st.editor.project_name() {
-                    self.position.insert_str(0, "   ");
-                    self.position.insert_str(0, &project);
-                }
-                for text in st.editor.script_status.values().rev() {
-                    self.position.insert_str(0, "   ");
-                    self.position.insert_str(0, text);
-                }
-                let _ = write!(self.position, "{}/{}", st.editor.view().buf + 1, st.editor.buffers.len());
-                let name = st.editor.buf().name();
-                let hints = st.editor.buf().dashboard.as_ref().filter(|_| st.editor.files.is_none() && st.editor.palette.is_none()).map(|d| d.hints.clone()).unwrap_or_default();
                 let held = self.bar_over || self.bar_drag.is_some();
                 self.bar_lit.target = held as u8 as f32;
                 self.bar_fade.target = (held || self.bar_due.is_some()) as u8 as f32;
@@ -1458,24 +1465,17 @@ impl ApplicationHandler<Wake> for App {
                 let thumb = if opacity > 0.0 { self.scroll_thumb(self.bar_view) } else { None };
                 let scrollbar = thumb.map(|(t, ..)| ([t.x, t.y, t.w, t.h], opacity));
                 let st = self.st.as_mut().unwrap();
-                let message = self.theme_error.as_deref().or(self.config_error.as_deref()).unwrap_or(&st.editor.message);
-                let mode = st.editor.mode_name();
-                let mode_color = match mode {
-                    "INSERT" | "TERMINAL" => self.theme.mode_insert,
-                    "VISUAL" | "V-LINE" | "V-BLOCK" => self.theme.mode_visual,
-                    "COMMAND" | "RESIZE" => self.theme.mode_command,
-                    "REPLACE" => self.theme.mode_replace,
-                    _ => self.theme.mode_normal,
-                };
-                let [errors, warnings] = st.editor.diagnostic_counts();
+                let keys = st.editor.git_menu().or_else(|| st.editor.files_keys());
+                let error = self.theme_error.as_deref().or(self.config_error.as_deref());
+                let hold = Duration::from_secs_f32(self.theme.status_ms.max(0.0) / 1000.0);
+                let (pill, due) = st.editor.pill(Instant::now(), self.pill_edge, error, &self.position, hold);
+                self.pill_due = due;
+                let text = !st.editor.buf().special() || st.editor.buf().term.is_some();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { mode, mode_color, name: &name, dirty: st.editor.buf().dirty(), message, hints: &hints, pending: &st.editor.vim.pending, recording: &st.editor.vim.recording, position: &self.position, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] }, errors, warnings };
-                let files_menu = st.editor.files_keys();
-                let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), files_menu: files_menu.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
+                let status = Status { pill: pill.as_ref(), keys: keys.as_ref(), errors: st.editor.diagnostic_counts()[0] > 0, cursor: text, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] } };
+                let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
-                let git_menu = st.editor.git_menu();
-                let focused = st.editor.view().buf;
-                // Field by field: the status line borrows other parts of the editor meanwhile.
+                // Field by field: the chrome borrows other parts of the editor meanwhile.
                 let debug = &st.editor.debug;
                 // What is selected in each preview.
                 let e = &st.editor;
@@ -1493,7 +1493,7 @@ impl ApplicationHandler<Wake> for App {
                         let kind = match (b.md.as_deref_mut(), b.build.as_deref_mut(), b.git.as_deref_mut(), b.debug.as_deref_mut()) {
                             (Some(p), ..) => prowl_ui::PaneKind::Preview(p),
                             (_, Some(x), ..) => prowl_ui::PaneKind::Build(x),
-                            (_, _, Some(g), _) => prowl_ui::PaneKind::Git(g, git_menu.as_ref().filter(|_| bi == focused)),
+                            (_, _, Some(g), _) => prowl_ui::PaneKind::Git(g),
                             (.., Some(d)) => prowl_ui::PaneKind::Debug(debug, d),
                             _ => return None,
                         };
@@ -1612,6 +1612,8 @@ fn main() {
         preview_panes: Vec::new(),
         pressed_link: None,
         position: String::new(),
+        pill_edge: false,
+        pill_due: None,
         last_frame: Instant::now(),
         was_animating: false,
         key_at: None,

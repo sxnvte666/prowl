@@ -488,6 +488,7 @@ const TITLES: &[(&str, &str)] = &[
     ("select.word_right", "Select to Next Word"),
     ("snippet.next", "Snippet: Next Placeholder"),
     ("snippet.prev", "Snippet: Previous Placeholder"),
+    ("status.show", "Show Status"),
     ("substitute.all", "Substitute: Replace All Remaining"),
     ("substitute.last", "Substitute: Replace This and Stop"),
     ("substitute.no", "Substitute: Skip"),

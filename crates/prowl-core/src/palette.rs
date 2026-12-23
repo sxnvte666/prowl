@@ -179,6 +179,8 @@ pub struct Palette {
     pub preview_hl: Option<crate::syntax::Highlighted>,
     /// Key hints for the bottom row, from the keymap (filled by the editor).
     pub hints: Vec<crate::keymap::Hint>,
+    /// The `:`, `/` and `?` prompts: what their pattern matches so far ("3 of 12").
+    pub note: String,
     /// The `rg` run filling Files or Grep; dropping the palette stops it.
     pub job: Option<crate::find::Job>,
     /// Where Grep, FilesFind and FilesJump search (empty: the working directory), dotfiles too or
@@ -242,6 +244,7 @@ impl Palette {
             preview_line: None,
             preview_hl: None,
             hints: Vec::new(),
+            note: String::new(),
             job: None,
             dir: PathBuf::new(),
             hidden: false,

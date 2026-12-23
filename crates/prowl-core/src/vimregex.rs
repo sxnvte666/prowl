@@ -14,7 +14,7 @@ pub enum Takes {
 }
 
 /// Every option: what is here is checked, exported and completed.
-pub const OPTIONS: [(&str, Takes); 14] = [
+pub const OPTIONS: [(&str, Takes); 15] = [
     ("build.env", Takes::Text("CXX=clang++")),
     ("cmdline.completion", Takes::Flag),
     ("debug.adapter", Takes::OneOf(&["lldb", "gdb"])),
@@ -27,6 +27,7 @@ pub const OPTIONS: [(&str, Takes); 14] = [
     ("regex.ignorecase", Takes::Flag),
     ("regex.smartcase", Takes::Flag),
     ("startup.dashboard", Takes::Flag),
+    ("status.autohide", Takes::Flag),
     ("text.colors", Takes::Flag),
     ("text.wrap", Takes::Flag),
 ];
@@ -42,6 +43,8 @@ pub struct Opts {
     pub cmdline_completion: bool,
     /// `text.wrap`: long lines continue on the next rows.
     pub text_wrap: bool,
+    /// `status.autohide`: the pill with a new mode hides after a while (else it stays with the mode).
+    pub status_autohide: bool,
     /// `text.colors`: color literals (`#rrggbb`, `rgba(…)`) shown on their own color.
     pub text_colors: bool,
     /// `startup.dashboard`: the start page when Prowl starts without files (else an empty buffer).
@@ -60,7 +63,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, text_colors: true, startup_dashboard: true, files_legacy: false, files_hidden: false, files_look: Look::default(), build_env: String::new(), debug_adapter: 0 }
+        Self { rust: false, ignorecase: false, smartcase: true, cmdline_completion: true, text_wrap: true, status_autohide: true, text_colors: true, startup_dashboard: true, files_legacy: false, files_hidden: false, files_look: Look::default(), build_env: String::new(), debug_adapter: 0 }
     }
 }
 
@@ -82,6 +85,7 @@ impl Opts {
             "regex.smartcase" => flag(self.smartcase),
             "startup.dashboard" => flag(self.startup_dashboard),
             "text.colors" => flag(self.text_colors),
+            "status.autohide" => flag(self.status_autohide),
             "text.wrap" => flag(self.text_wrap),
             _ => unreachable!("option {name} is not in OPTIONS"),
         }
@@ -122,6 +126,7 @@ impl Opts {
             "regex.smartcase" => self.smartcase = on,
             "startup.dashboard" => self.startup_dashboard = on,
             "text.colors" => self.text_colors = on,
+            "status.autohide" => self.status_autohide = on,
             "text.wrap" => self.text_wrap = on,
             _ => unreachable!("option {name} is not in OPTIONS"),
         }

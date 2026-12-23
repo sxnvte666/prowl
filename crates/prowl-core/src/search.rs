@@ -105,6 +105,11 @@ fn find(re: &Regex, text: &str, at: usize, forward: bool) -> Option<(usize, bool
     }
 }
 
+/// Which match of `re` starts at byte `at` of `text`, and how many there are.
+fn count(re: &Regex, text: &str, at: usize) -> (usize, usize) {
+    re.find_iter(text).fold((0, 0), |(i, n), m| (i + (m.start() <= at) as usize, n + 1))
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -143,6 +148,7 @@ impl Editor {
         };
         self.search_typed_end(); // from where it started
         let view = self.focus;
+        let mut note = String::new();
         let mut live = Live { regex, at: None, view, scroll: self.view().scroll_y.target, preview: None };
         if let Some(p) = self.preview() {
             (live.scroll, live.preview) = (p.scroll.target, Some((p.top, p.find.take())));
@@ -152,13 +158,47 @@ impl Editor {
         } else if let Some(re) = &live.regex {
             // shortcut: copies the buffer for each letter, as `search_go` does for each search.
             let rope = &self.buf().rope;
-            live.at = find(re, &rope.to_string(), rope.char_to_byte(self.view().sel.head), forward).map(|m| rope.byte_to_char(m.0));
+            let text = rope.to_string();
+            live.at = find(re, &text, rope.char_to_byte(self.view().sel.head), forward).map(|m| {
+                let (i, n) = count(re, &text, m.0);
+                note = format!("{i} of {n}");
+                rope.byte_to_char(m.0)
+            });
+            if live.at.is_none() {
+                note = "no matches".into();
+            }
             if let Some(at) = live.at {
                 let row = self.buf().srow_at(at);
                 self.views[view].show_row(row);
             }
         }
         self.search.live = Some(live);
+        if let Some(p) = &mut self.palette {
+            p.note = note;
+        }
+    }
+
+    /// The `:` line changed: a `:s` in it says how many matches its lines have.
+    pub(crate) fn substitute_typed(&mut self) {
+        let Some(line) = self.palette.as_ref().filter(|p| p.kind == crate::palette::Kind::Ex).map(|p| p.input.clone()) else { return };
+        let matches = || {
+            let (range, rest) = self.ex_range(&line).ok()?;
+            let body = rest.strip_prefix('s')?;
+            let d = body.chars().next().filter(|d| d.is_ascii_punctuation() && !"\\\"|&".contains(*d))?;
+            let (pat, _) = split(&body[d.len_utf8()..], d);
+            let re = vimregex::compile(&pat, &self.search.opts, None, true).ok().filter(|_| !pat.is_empty())?;
+            let rope = &self.buf().rope;
+            let l = rope.char_to_line(self.view().sel.head).min(motion::last_line(rope));
+            let (a, b) = range.unwrap_or((l, l));
+            // shortcut: copies the buffer for each letter, as `search_typed` does.
+            let (lo, hi) = (rope.line_to_byte(a), rope.line_to_byte(b + 1));
+            let n = re.find_iter(&rope.to_string()).skip_while(|m| m.start() < lo).take_while(|m| m.start() < hi).count();
+            Some(plural(n, "match", "matches"))
+        };
+        let note = matches().unwrap_or_default();
+        if let Some(p) = &mut self.palette {
+            p.note = note;
+        }
     }
 
     /// The `/` or `?` prompt closed (Enter searches from there): the view goes back.
@@ -228,11 +268,12 @@ impl Editor {
             Some((c.rope.byte_to_char(at), None, Kind::Exclusive))
         }));
         let pat = self.search.last.as_deref().unwrap_or_default();
-        self.message = match (found, wrapped, forward) {
-            (false, ..) => format!("Pattern not found: {pat}"),
-            (true, true, true) => "search hit BOTTOM, continuing at TOP".into(),
-            (true, true, false) => "search hit TOP, continuing at BOTTOM".into(),
-            (true, false, _) => format!("{}{pat}", if forward { '/' } else { '?' }),
+        self.message = if found {
+            let rope = &self.buf().rope;
+            let (i, n) = count(&re, &text, rope.char_to_byte(self.view().sel.head));
+            format!("{}{pat}   {i} of {n}{}", if forward { '/' } else { '?' }, if wrapped { ", from the other end" } else { "" })
+        } else {
+            format!("Pattern not found: {pat}")
         };
     }
 
@@ -581,7 +622,7 @@ mod tests {
         assert_eq!(cursor(&e), (1, 0));
         keys(&mut e, "n");
         assert_eq!(cursor(&e), (0, 4));
-        assert!(e.message.contains("BOTTOM"));
+        assert_eq!(e.message, "/bar   1 of 2, from the other end");
         keys(&mut e, "N");
         assert_eq!(cursor(&e), (1, 0));
         keys(&mut e, "?foo<cr>");
@@ -596,6 +637,22 @@ mod tests {
         assert_eq!((cursor(&e), e.message.as_str()), ((2, 0), "Pattern not found: nope"));
         keys(&mut e, r"/\1<cr>");
         assert!(e.message.contains("backreferences"));
+    }
+
+    #[test]
+    fn a_prompt_counts_matches_as_it_is_typed() {
+        let mut e = ed("foo bar\nbar foo\nfoo\n");
+        let note = |e: &Editor| e.palette.as_ref().unwrap().note.clone();
+        keys(&mut e, "/foo");
+        assert_eq!(note(&e), "2 of 3");
+        keys(&mut e, "x");
+        assert_eq!(note(&e), "no matches");
+        keys(&mut e, "<esc>:%s/foo");
+        assert_eq!(note(&e), "3 matches");
+        keys(&mut e, "<esc>:s/foo/x/g");
+        assert_eq!(note(&e), "1 match", "this line only");
+        keys(&mut e, "<esc>:set");
+        assert_eq!(note(&e), "");
     }
 
     #[test]

@@ -62,6 +62,17 @@ impl Step {
             Step::Clean => "Clean",
         }
     }
+
+    /// While it runs: "Building".
+    pub fn doing(self) -> &'static str {
+        match self {
+            Step::Configure => "Configuring",
+            Step::Build => "Building",
+            Step::Test => "Testing",
+            Step::Run => "Running",
+            Step::Clean => "Cleaning",
+        }
+    }
 }
 
 /// The toolbar's buttons after the steps (Config, then the system switch's two halves), by the

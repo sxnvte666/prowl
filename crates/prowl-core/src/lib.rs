@@ -41,6 +41,7 @@ pub mod names;
 pub mod number;
 pub mod palette;
 pub mod picture;
+pub mod pill;
 pub mod plugin;
 pub mod poke;
 pub mod project;

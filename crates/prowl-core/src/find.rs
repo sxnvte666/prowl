@@ -224,6 +224,7 @@ impl Editor {
         self.ex_nav = None;
         self.ex_candidates();
         self.search_typed();
+        self.substitute_typed();
         let Some(p) = self.palette.as_mut().filter(|p| matches!(p.kind, Kind::Grep | Kind::FilesFind | Kind::FilesJump)) else { return };
         p.job = None;
         let (pattern, dir) = (p.input.clone(), p.dir.clone());

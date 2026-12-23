@@ -230,6 +230,7 @@ Folding works without one:
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab of this pane |
 | `SPC b d` | close the tab |
 | `Ctrl+S` | save |
+| `Ctrl+G` | what file this is, where you are in it, and its errors (also with the mouse at the bottom edge) |
 | `Ctrl+Q` | quit |
 | `SPC p o` | open a project |
 | `SPC p c` | count its lines of code, by language |

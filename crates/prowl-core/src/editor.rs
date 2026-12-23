@@ -80,8 +80,9 @@ pub struct Editor {
     pub layout: Layout,
     pub focus: usize,
     pub clipboard: Box<dyn Clipboard>,
-    /// Shown in the status line until the next command.
+    /// Shown in the pill for a while (pill.rs); the next command clears it.
     pub message: String,
+    pub status: crate::pill::Status,
     pub quit: bool,
     pub reload_theme: bool,
     /// Code font size steps from the theme's (`font.bigger`/`smaller`/`reset`); the app applies it.
@@ -194,7 +195,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 44] = [
+        let cmds: [(&'static str, Command); 45] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -217,6 +218,7 @@ impl Registry {
                 e.buffers.push(Buffer::new("", None));
                 e.show_buffer(e.buffers.len() - 1);
             }),
+            ("status.show", |e| e.status.all = true),
             ("window.split_right", |e| e.split(true)),
             ("window.split_down", |e| e.split(false)),
             ("window.close", Editor::close_window),
@@ -294,6 +296,7 @@ impl Editor {
             focus: 0,
             clipboard,
             message: String::new(),
+            status: Default::default(),
             quit: false,
             reload_theme: false,
             font_zoom: 0,
@@ -344,6 +347,7 @@ impl Editor {
     /// Runs a command. Clears the last message; a confirmation stays armed for one more command.
     pub fn run(&mut self, cmd: Command) {
         self.message.clear();
+        self.status.seen.clear();
         self.was_armed = self.armed.take();
         cmd(self);
         // A preview's text is only to select: a command from the palette that changed it is undone.

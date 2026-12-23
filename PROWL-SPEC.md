@@ -83,9 +83,9 @@ A hybrid: lazygit-style panels (status, diff, commits, branches, stash) combined
 
 Ricing is a first-class feature. The owner cares about customizing how the editor looks and feels, so appearance must never be baked into code.
 
-- **No hardcoded colors, anywhere.** Not in the renderer, the UI chrome, the text view, overlays, the cursor, diagnostics or the status bar. Every color comes from a theme token resolved at runtime. A hex literal outside a theme file is a bug.
+- **No hardcoded colors, anywhere.** Not in the renderer, the UI chrome, the text view, overlays, the cursor, diagnostics or the pill. Every color comes from a theme token resolved at runtime. A hex literal outside a theme file is a bug.
 - **Token-based themes.** A theme is a data file (TOML or Lua table, decide in M1) that defines named tokens in layers: a small base palette (`bg`, `surface`, `surface_alt`, `line`, `text`, `text_muted`, `accent`, plus semantic `error`, `warn`, `info`, `ok`), then UI roles (`tab.active`, `statusline.mode.normal`, `cursor`, `selection`, `popup.border`, `gutter.diff.add`, ...), then syntax roles (`syntax.keyword`, `syntax.function`, `syntax.type`, ...) that map tree-sitter captures. Roles fall back to the base palette, so a minimal theme can be ten colors.
-- **Other appearance values are configurable too, not only colors:** fonts and sizes (separate for code and UI), line height, padding and spacing, corner radius, border width, shadows and blur, cursor shape and its animation (duration, easing, trail length), scroll animation, layout density, which UI elements are shown (tab bar, status bar, gutter parts) and in what order.
+- **Other appearance values are configurable too, not only colors:** fonts and sizes (separate for code and UI), line height, padding and spacing, corner radius, border width, shadows, cursor shape and its animation (duration, easing, trail length), scroll animation, layout density, which UI elements are shown (tab bar, gutter parts) and in what order.
 - **Live reload.** Changing a theme or any appearance value applies immediately without restarting the editor. Themes can be switched with a command (`theme.set`) from the palette.
 - **Lua API:** `prowl.theme.set(name)`, `prowl.theme.override({ accent = "#..." })`, `prowl.ui.set(...)`. Overrides layer on top of the active theme. Extensions and custom buffer types must read colors from tokens too, never hardcode them.
 - **Shipped defaults:** at least one dark and one light theme, themselves plain theme files that can be copied and edited. They are the reference for the token list.
@@ -115,7 +115,7 @@ Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
 - Lua: `lua-language-server`; Markdown: `marksman`; any other from init.lua (M8)
 - Diagnostics also shown as text at the end of the line; no inlay hints; format on save (no on-type formatting); semantic tokens without modifiers (token types only; not done yet, see decision 0006).
 
-**Other:** command palette with preview, code completion (blink.cmp / corfu style), snippets, debugger (DAP, like `dape`), offline docs (devdocs), highlighting of `TODO/FIX/NOTE/WARN/HACK/PERF` comments, color preview (`#rrggbb`), startup dashboard, status bar, buffer bar.
+**Other:** command palette with preview, code completion (blink.cmp / corfu style), snippets, debugger (DAP, like `dape`), offline docs (devdocs), highlighting of `TODO/FIX/NOTE/WARN/HACK/PERF` comments, color preview (`#rrggbb`), startup dashboard, the pill (status), buffer bar.
 
 **Font:** monospace Nerd Font (currently JetBrainsMono NFP and Iosevka Nerd Font Mono), ligatures via HarfBuzz.
 
@@ -152,7 +152,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 
 - ~~Lua 5.4 or LuaJIT.~~ Lua 5.4 (decision 0002).
 - ~~UI toolkit.~~ Hybrid: egui for the chrome, own text view (decision 0001).
-- Layout: windows and splits only, or also tabs; bars and panels. Splits with a tab bar per pane and the status line so far (decision 0008); the layout stays as it is: the owner kept the current UI over both redesign proposals (decision 0009).
+- Layout: windows and splits only, or also tabs; bars and panels. Splits with a tab bar per pane and the status line so far (decision 0008); the layout stays as it is: the owner kept the current UI over both redesign proposals (decision 0009). Since 2026-12-23 the look is the calm redesign (decision 0025): no status bar, a pill at the bottom instead that shows when there is something to say.
 - ~~Exact look and default theme.~~ The current UI with the colors and icon of redesign proposal A (decision 0009). Theme file format: Lua tables (decision 0002).
 - ~~Configuration location and format.~~ `~/.config/prowl/init.lua`, Lua (decision 0003). The theme override file is `~/.config/prowl/theme.lua`, own themes go in `~/.config/prowl/themes/` (decisions 0002, 0003).
 - ~~Git via `gix` or via the CLI.~~ The `git` command (decision 0008).

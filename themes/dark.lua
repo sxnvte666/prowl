@@ -23,8 +23,9 @@ return {
   cursorline = "#1A191B",
   selection = "#38353A",
   split = { border = "line" },
+  -- the pill at the bottom takes the popup colors; its dot is the mode's
   statusline = {
-    bg = "surface", text = "text_muted", accent = "accent",
+    handle = "#4A474D", -- the small bar at the bottom edge while the pill is hidden
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "surface", border = "line", shadow = "#000000", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#B8B4AF",
@@ -70,7 +71,7 @@ return {
   -- the cursor line's blame, and tab names and file manager entries by state (staged as above; ignored greyed out)
   git = {
     bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
-    selected = "surface_alt", popup = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
+    selected = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
     hash = "syntax.property", blame = "text_muted", modified = "warn", untracked = "info", ignored = "text_muted",
   },
   -- gutter marks of lines added, changed and removed since the git index
@@ -120,7 +121,7 @@ return {
   -- system's monospace (which may have none)
   font = { family = "JetBrainsMono Nerd Font", size = 15, line_height = 24 },
   ui = {
-    font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
+    font_family = "sans-serif", font_size = 13, padding = 12, pill_height = 36, border_width = 1, radius = 6,
     sheet_radius = 18, row_radius = 10, -- what floats (palette, popups, file manager), and its selected row
     shadow_size = 40, shadow_y = 14, shadow_opacity = 0.45, -- under what floats: blur, how far down, strength (0: none)
     rounded = true, -- false: square corners everywhere (popups, panels, chips, gutter marks)
@@ -137,6 +138,7 @@ return {
     breakpoint = "●", -- in the gutter of a line with a debugger breakpoint
   },
   anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 160, popup_out_ms = 240, -- popups rise in, sink out
+    status_ms = 1600, -- how long the pill shows a message or a new mode
     scrollbar_ms = 800, -- how long the scroll bar stays after the last turn of the wheel
   },
 }
