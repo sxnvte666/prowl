@@ -26,7 +26,7 @@ miasma theme; the shapes are for every theme, each keeps its colors and fonts).
   places in code are as big as the file manager and show it beside them (`ui.files_width`, `ui.files_rows`; gone:
   `ui.preview_rows`, `popup.strip`). Command rows show their keys; the selected one's name is under the list.
 - **The file manager** is a sheet at the bottom too, not a card over the whole window. Its key hints are gone (`?`
-  lists the keys). Git marks stand after the name and color only themselves; the parent folder's column is muted.
+  lists the keys). `M` lets it fill the window. Git marks stand after the name and color only themselves; the parent folder's column is muted.
 - **Git, build and debugger** have two columns without boxes, a fading line between them. Their own keys are in the
   pill: the ones used most, then `?` (`help.keys`), a menu of all of them made from the keymap, so it cannot fall
   behind. The build toolbar and the debugger's button row are gone. Branches, stashes and submodules are folded to a

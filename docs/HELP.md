@@ -214,6 +214,7 @@ Folding works without one:
 | In the file manager | What it does |
 |---|---|
 | `?` | all its keys |
+| `M` | fill the window, and back |
 | `Space` then `r` | mark files, then rename them all as text |
 | `g h` / `g t` | go home / to the trash (after `g`, a menu shows the other places) |
 | `, m` / `m s` | sort by date / show sizes |

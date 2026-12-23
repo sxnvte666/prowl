@@ -134,6 +134,8 @@ pub struct Look {
     pub sort: Sort,
     pub reverse: bool,
     pub detail: Detail,
+    /// `files.maximize`: it fills the window.
+    pub max: bool,
 }
 
 impl Look {
@@ -835,7 +837,7 @@ impl Editor {
             Sort::Created => Detail::Created,
             _ => self.file_look.detail,
         };
-        self.files_look(Look { sort, reverse, detail });
+        self.files_look(Look { sort, reverse, detail, ..self.file_look });
     }
 
     /// `m s` and the like: what is shown of each entry.
@@ -1318,7 +1320,7 @@ fn git_files(dir: &Path, args: &[&str], paths: &[PathBuf]) -> Result<String, Str
 }
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
-    let cmds: [(&'static str, crate::editor::Command); 86] = [
+    let cmds: [(&'static str, crate::editor::Command); 87] = [
         ("files.git_move", Editor::files_git_move_prompt),
         ("files.git_remove", Editor::files_git_remove),
         ("files.delete", Editor::files_delete),
@@ -1370,6 +1372,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
         ("files.show_modified", |e| e.files_detail(Detail::Modified)),
         ("files.show_created", |e| e.files_detail(Detail::Created)),
         ("files.show_none", |e| e.files_detail(Detail::None)),
+        ("files.maximize", |e| e.files_look(Look { max: !e.file_look.max, ..e.file_look })),
         ("files.half_page_down", |e| e.files_page(0.5)),
         ("files.half_page_up", |e| e.files_page(-0.5)),
         ("files.search_cancel", Editor::files_search_cancel),
@@ -1611,6 +1614,10 @@ mod tests {
         assert_eq!((names(&e).as_str(), e.files.as_ref().unwrap().look.detail), ("d long.txt c.txt b.txt a.txt", Detail::Size));
         keys(&mut e, "m n , l");
         assert_eq!((names(&e).as_str(), e.files.as_ref().unwrap().look), ("d a.txt b.txt c.txt long.txt", Look::default()));
+        keys(&mut e, "M , l escape space .");
+        assert!(e.files.as_ref().unwrap().look.max, "stays maximized: sorted, and opened again");
+        keys(&mut e, "M");
+        assert!(!e.files.as_ref().unwrap().look.max);
 
         // The preview reads on past its first lines, and stops at the end.
         keys(&mut e, "G J");

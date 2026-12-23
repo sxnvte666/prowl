@@ -208,6 +208,7 @@ const TITLES: &[(&str, &str)] = &[
     ("files.mark_all", "File Manager: Mark All"),
     ("files.mark_invert", "File Manager: Invert Marks"),
     ("files.mark_range", "File Manager: Mark a Range"),
+    ("files.maximize", "File Manager: Maximize or Back"),
     ("files.names_cancel", "File Manager: Cancel Editing Names"),
     ("files.names_finish", "File Manager: Apply Edited Names"),
     ("files.new", "File Manager: New File or Folder"),

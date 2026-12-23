@@ -928,6 +928,7 @@ impl Default for Keymaps {
                 ("pageup", "files.page_up"),
                 ("G", "files.bottom"),
                 (".", "files.toggle_hidden"),
+                ("M", "files.maximize"),
                 ("space", "files.mark"),
                 ("a", "files.new"),
                 ("r", "files.rename"),

@@ -178,7 +178,7 @@ fn apply_config(init: &prowl_lua::Config, plugins: &prowl_lua::Plugins, editor: 
     }
     // Only when the options changed: another edit of init.lua keeps what the file manager's keys chose.
     if editor.search.opts.files_look != look {
-        editor.files_look(editor.search.opts.files_look);
+        editor.files_look(prowl_core::fm::Look { max: editor.file_look.max, ..editor.search.opts.files_look });
     }
     editor.keymaps = keymaps;
     errors.extend(editor.set_languages(languages));

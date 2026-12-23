@@ -135,6 +135,8 @@ struct Glide {
     /// The file manager's: its preview's scroll, and its details fading in (which ones).
     seek: Smooth,
     detail: (Smooth, Detail),
+    /// How far the file manager is maximized.
+    max: Smooth,
     /// Place everything at once on the next frame.
     snap: bool,
     pose: poke::Pose,
@@ -1103,8 +1105,18 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     let (pad, rh, bw, side) = (theme.padding, theme.row_height, theme.border_width, 1.5 * theme.padding);
     let mono = FontId::monospace(theme.ui_font_size);
     let r = room.shrink(pill::margin(theme));
-    let rows = (theme.files_rows as usize).min(((r.height() - pad - theme.pill_height) / rh) as usize).max(1);
-    let size = Vec2::new(theme.files_width.min(r.width()), rh * rows as f32 + pad + theme.pill_height);
+    g.max.target = fm.look.max as u8 as f32;
+    if g.fade.value == 0.0 {
+        g.max.value = g.max.target;
+    }
+    let growing = g.max.step(dt, theme.popup_anim_ms);
+    let fits = ((r.height() - pad - theme.pill_height) / rh) as usize;
+    let few = (theme.files_rows as usize).min(fits).max(1);
+    let small = Vec2::new(theme.files_width.min(r.width()), rh * few as f32 + pad + theme.pill_height);
+    let size = small + (r.size().max(small) - small) * g.max.value;
+    // Where the lists scroll to; while it shrinks more rows are still on screen.
+    let rows = if fm.look.max { fits.max(1) } else { few };
+    let drawn = ((size.y - pad - theme.pill_height) / rh).ceil() as usize + 1;
     let r = Rect::from_min_size(Pos2::new(r.center().x - size.x / 2.0, r.bottom() - size.y), size);
     sheet(p, r, theme);
     let p = &p.with_clip_rect(r.shrink(bw).intersect(p.clip_rect()));
@@ -1205,14 +1217,14 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     // Parent, muted but for the current directory.
     let pc = &p.with_clip_rect(cols[0].intersect(p.clip_rect()));
     let pf = first(fm.parent_sel.unwrap_or(0), fm.parent.len());
-    for (i, e) in fm.parent.iter().enumerate().skip(pf).take(rows + 1) {
+    for (i, e) in fm.parent.iter().enumerate().skip(pf).take(drawn) {
         let row_top = top + rh * (i - pf) as f32;
         entry(pc, cols[0], row_top, e, Detail::None, if Some(i) == fm.parent_sel { theme.popup_text } else { theme.popup_muted });
     }
 
     // Current, the selection and scroll gliding.
     let same = g.sel.target == fm.selected as f32 && !g.snap;
-    let mut moving = fading | g.to(0.0, first(fm.selected, fm.entries.len()), fm.selected, dt, theme);
+    let mut moving = fading | growing | g.to(0.0, first(fm.selected, fm.entries.len()), fm.selected, dt, theme);
     let cc = &p.with_clip_rect(cols[1].intersect(p.clip_rect()));
     let row_y = |i: f32| top + rh * (i - g.scroll.value);
     *hits = Hits { card: Some(r), rows: Some((cols[1], rh, row_y(0.0))), cols: Some(cols), ..Hits::default() };
@@ -1221,7 +1233,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
         selected_row(cc, bar, theme);
     }
     let cf = g.scroll.value.floor().max(0.0) as usize;
-    for (i, e) in fm.entries.iter().enumerate().skip(cf).take(rows + 2) {
+    for (i, e) in fm.entries.iter().enumerate().skip(cf).take(drawn + 1) {
         entry(cc, cols[1], row_y(i as f32), e, fm.look.detail, base(e));
     }
     if fm.entries.is_empty() {
@@ -1239,7 +1251,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     let vf = from as usize;
     match &fm.preview {
         Preview::Dir(es) => {
-            for (i, e) in es.iter().enumerate().skip(vf).take(rows + 2) {
+            for (i, e) in es.iter().enumerate().skip(vf).take(drawn + 1) {
                 entry(vc, cols[2], top + rh * (i as f32 - from), e, Detail::None, base(e));
             }
         }
@@ -1263,7 +1275,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
         }
         Preview::Archive(listing) => match listing.found.get() {
             Some(Ok(es)) => {
-                for (i, (depth, e)) in es.iter().enumerate().skip(vf).take(rows + 2) {
+                for (i, (depth, e)) in es.iter().enumerate().skip(vf).take(drawn + 1) {
                     let col = cols[2].with_min_x(cols[2].left() + pad * *depth as f32);
                     entry(vc, col, top + rh * (i as f32 - from), e, Detail::Size, base(e));
                 }
