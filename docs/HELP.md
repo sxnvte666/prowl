@@ -231,6 +231,7 @@ Folding works without one:
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab of this pane |
 | `SPC b d` | close the tab (or the `×` on it, under the mouse) |
 | `Ctrl+S` | save |
+| `Ctrl` and the mouse wheel | code font bigger or smaller (also `Ctrl++` and `Ctrl+-`; `Ctrl+0`: as it was) |
 | `Ctrl+G` | what file this is, where you are in it, and its errors (also with the mouse at the bottom edge) |
 | `Ctrl+Q` | quit |
 | `SPC p o` | open a project |

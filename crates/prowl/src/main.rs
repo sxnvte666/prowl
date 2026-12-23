@@ -338,6 +338,8 @@ struct App {
     bar_drag: Option<f32>,
     bar_fade: Smooth,
     bar_lit: Smooth,
+    /// Ctrl+wheel: how much of a notch is not yet a step of the font size.
+    zoom_rest: f32,
     /// The pointer shows a hand (over a Ctrl link).
     hand: bool,
     panes: Vec<(usize, Rect)>,
@@ -1252,6 +1254,21 @@ impl ApplicationHandler<Wake> for App {
                     return;
                 }
                 if let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
+                    let st = self.st.as_mut().unwrap();
+                    // With Ctrl it sizes the code font, a step a notch; over an image it zooms that instead.
+                    if self.mods.control_key() && st.editor.buffers[st.editor.views[vi].buf].picture.is_none() {
+                        self.zoom_rest += match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y,
+                            MouseScrollDelta::PixelDelta(d) => d.y as f32 / 100.0, // a touchpad's small ones add up
+                        };
+                        let steps = self.zoom_rest.trunc();
+                        self.zoom_rest -= steps;
+                        if let Some(c) = st.editor.registry.get(if steps > 0.0 { "font.bigger" } else { "font.smaller" }) {
+                            (0..steps.abs() as usize).for_each(|_| st.editor.run(c));
+                            st.window.request_redraw();
+                        }
+                        return;
+                    }
                     if dy != 0.0 {
                         self.show_bar(vi);
                     }
@@ -1607,6 +1624,7 @@ fn main() {
         bar_drag: None,
         bar_fade: Smooth::default(),
         bar_lit: Smooth::default(),
+        zoom_rest: 0.0,
         hand: false,
         panes: Vec::new(),
         tab_panes: Vec::new(),
