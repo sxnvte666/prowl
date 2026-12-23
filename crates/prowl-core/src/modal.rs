@@ -101,6 +101,11 @@ pub struct Vim {
     reg_prefix: bool,
     pub(crate) register: Option<char>,
     want_char: Option<fn(&mut Editor, char)>,
+    /// Insert mode's Ctrl+O: back to typing after the next command, which goes on
+    /// after the line's last char when it was there and the command left the cursor on that char.
+    pub(crate) once: Option<bool>,
+    /// Ctrl+O itself is the key being handled.
+    once_new: bool,
     /// Ctrl+O or Ctrl+I is moving: that is no jump of its own.
     pub(crate) jumping: bool,
     /// The last motion went nowhere, or found nothing: a macro stops there, as in Vim.
@@ -251,6 +256,11 @@ fn line_range(rope: &Rope, a: usize, b: usize) -> Range<usize> {
 
 fn indent(rope: &Rope, line: usize) -> String {
     rope.line(line).chars().take(line_len(rope, line)).take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
+/// Indentation `ws` without its last step.
+fn step_left(ws: &str) -> &str {
+    ws.strip_suffix('\t').unwrap_or_else(|| &ws[..ws.len() - ws.bytes().rev().take(4).take_while(|b| *b == b' ').count()])
 }
 
 enum Found {
@@ -438,12 +448,21 @@ impl Editor {
                 self.buffers[bi].visual = Some(last);
             }
         }
+        if self.vim.once.is_some() && self.palette.is_none() && self.idle() && !matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && !std::mem::take(&mut self.vim.once_new) {
+            let at_end = self.vim.once.take() == Some(true);
+            if self.vim.mode == Mode::Normal && !self.buf().special() {
+                let (rope, head) = (&self.buf().rope, self.view().sel.head);
+                let (l, col) = line_col(rope, head);
+                self.enter_insert((at_end && col + 1 == line_len(rope, l)).then_some(head + 1));
+            }
+        }
         if self.idle() {
             self.vim.pending.clear(); // also when the keys opened a picker (`SPC f g`)
         }
         if self.palette.is_none()
             && self.idle()
             && self.vim.mode == Mode::Normal
+            && self.vim.once.is_none()
             && let Some((rec, buf, version)) = self.vim.rec.take()
             && self.buffers.get(buf).is_some_and(|b| b.version != version)
         {
@@ -1115,6 +1134,53 @@ impl Editor {
         }
     }
 
+    /// Insert mode's Ctrl+W (`word`) and Ctrl+U: deletes back to the word's start, or all that was
+    /// typed in the line, else its text up to the cursor. Neither goes past where typing began at once.
+    fn delete_back(&mut self, word: bool) {
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let (l, col) = line_col(rope, head);
+        let start = rope.line_to_char(l);
+        let began = self.mark('[').filter(|p| p.0 == l && p.1 < col).map(|p| start + p.1);
+        let text = motion::first_non_blank(rope, l);
+        let to = match (col, word) {
+            (0, _) => head.saturating_sub(1), // joins the line before
+            (_, true) => motion::word_prev(rope, head, false).max(start).max(began.unwrap_or(0)),
+            (_, false) => began.unwrap_or(if text < head { text } else { start }),
+        };
+        if to < head {
+            self.edit_at(to..head, "", to, None);
+        }
+    }
+
+    /// Insert mode's Ctrl+T and Ctrl+D: the line a step right or left, the cursor staying on its text.
+    fn shift_typed(&mut self, left: bool) {
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let l = rope.char_to_line(head);
+        let (start, old) = (rope.line_to_char(l), indent(rope, l));
+        let new = if left { step_left(&old).to_string() } else { format!("{old}{}", self.step_right(&old)) };
+        let (was, is) = (old.chars().count(), new.chars().count());
+        self.edit_at(start..start + was, &new, (head + is).saturating_sub(was).max(start), None);
+    }
+
+    /// One more step of indentation for a line indented by `ws`: a line without takes the file's, a
+    /// tab when its first indented line has one.
+    fn step_right(&self, ws: &str) -> &'static str {
+        let tabs = || self.buf().rope.lines().find_map(|l| l.get_char(0).filter(|c| matches!(c, ' ' | '\t'))) == Some('\t');
+        if ws.contains('\t') || (ws.is_empty() && tabs()) { "\t" } else { "    " }
+    }
+
+    /// Insert mode's Ctrl+R: types what is in register `c`.
+    fn insert_register(&mut self, c: char) {
+        let Some(reg) = self.read_register(c).filter(|r| !r.text.is_empty()) else {
+            return self.message = format!("register {c} is empty");
+        };
+        let head = self.view().sel.head;
+        self.vim.fresh_indent = false;
+        self.edit_at(head..head, &reg.text, head + reg.text.chars().count(), None);
+    }
+
     /// Enters Replace mode, or switches between Insert and Replace (the Insert key).
     fn replace_mode(&mut self, toggle: bool) {
         match self.vim.mode {
@@ -1242,8 +1308,6 @@ impl Editor {
         let rope = &self.buf().rope;
         let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
         let (from, to) = (rope.line_to_char(first), rope.line_to_char(last) + line_len(rope, last));
-        // A line without indentation takes the file's: a tab when its first indented line has one.
-        let tabs = rope.lines().find_map(|l| l.get_char(0).filter(|c| matches!(c, ' ' | '\t'))) == Some('\t');
         let text = rope.slice(from..to).to_string();
         let shift = |l: &str| -> String {
             let end = l.len() - l.trim_start().len();
@@ -1252,12 +1316,11 @@ impl Editor {
                 return l.into();
             }
             if !left {
-                let unit = if ws.contains('\t') || (ws.is_empty() && tabs) { "\t" } else { "    " };
-                return format!("{ws}{}{rest}", unit.repeat(steps));
+                return format!("{ws}{}{rest}", self.step_right(ws).repeat(steps));
             }
             let mut ws = ws;
             for _ in 0..steps {
-                ws = ws.strip_suffix('\t').unwrap_or_else(|| &ws[..ws.len() - ws.bytes().rev().take(4).take_while(|b| *b == b' ').count()]);
+                ws = step_left(ws);
             }
             format!("{ws}{rest}")
         };
@@ -1628,6 +1691,19 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
     let cmds: &[(&'static str, Command)] = &[
         ("mode.normal", Editor::escape),
         ("mode.insert", |e| e.enter_insert(None)),
+        ("mode.normal_once", |e| {
+            let bi = e.view().buf;
+            e.buffers[bi].seal();
+            let rope = &e.buf().rope;
+            let (l, col) = line_col(rope, e.view().sel.head);
+            let end = col > 0 && col == line_len(rope, l);
+            (e.vim.mode, e.vim.once, e.vim.once_new) = (Mode::Normal, Some(end), true);
+        }),
+        ("edit.delete_word_back", |e| e.delete_back(true)),
+        ("edit.delete_to_line_start", |e| e.delete_back(false)),
+        ("edit.indent_line", |e| e.shift_typed(false)),
+        ("edit.outdent_line", |e| e.shift_typed(true)),
+        ("edit.insert_register", |e| e.vim.wait_char(Editor::insert_register)),
         ("mode.append", |e| {
             let rope = &e.buf().rope;
             let (l, _) = line_col(rope, e.view().sel.head);
@@ -1984,6 +2060,28 @@ mod tests {
             ("jwvey<esc>G`<lt>iX<esc>", "ab cd\n  Xef gh\nij\nkl\n"),
             ("3G<C-o>x", "b cd\n  ef gh\nij\nkl\n"),
             ("G3G<C-o><C-o><C-i>x", "ab cd\n  ef gh\nij\nl\n"),
+        ]);
+        as_nvim("ab cd\n    ef gh\nij\n", &[
+            ("Afoo bar<C-w>x<esc>", "ab cdfoo x\n    ef gh\nij\n"),
+            ("Afoo<C-u>x<esc>", "ab cdx\n    ef gh\nij\n"),
+            ("A<C-u>x<esc>", "x\n    ef gh\nij\n"),
+            ("A<C-w>x<esc>", "ab x\n    ef gh\nij\n"),
+            ("Afoo<C-w><C-w>x<esc>", "ab x\n    ef gh\nij\n"),
+            ("jI<C-w>x<esc>", "ab cd\nxef gh\nij\n"),
+            ("jji<C-w>x<esc>", "ab cd\n    ef ghxij\n"),
+            ("ywA <C-r>\"!<esc>", "ab cd ab !\n    ef gh\nij\n"),
+            ("Ax<C-o>0y<esc>", "yab cdx\n    ef gh\nij\n"),
+            ("Ax<C-o>hy<esc>", "ab cydx\n    ef gh\nij\n"),
+            ("Ax<C-o>dby<esc>", "ab xy\n    ef gh\nij\n"),
+            ("Ax<C-o>zzy<esc>", "ab cdxy\n    ef gh\nij\n"),
+            ("Ax<C-o>:s/c/C/<cr>y<esc>", "yab Cdx\n    ef gh\nij\n"),
+            ("ix<C-o>u<esc>", "ab cd\n    ef gh\nij\n"),
+            ("Ax<C-o>vby<esc>", "ab cdx\n    ef gh\nij\n"),
+            ("A<C-t>x<esc>", "    ab cdx\n    ef gh\nij\n"),
+            ("jA<C-d>x<esc>", "ab cd\nef ghx\nij\n"),
+            ("jo<C-d>x<esc>", "ab cd\n    ef gh\nx\nij\n"),
+            ("A<C-h>x<C-[>x", "ab c\n    ef gh\nij\n"),
+            ("Afoo <C-w>x<esc>j.", "ab cdx\n    ef ghx\nij\n"),
         ]);
     }
 

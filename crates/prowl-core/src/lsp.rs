@@ -1381,7 +1381,7 @@ impl Editor {
         let d = if next { ds.iter().find(|d| d.start > head).or(ds.first()) } else { ds.iter().rev().find(|d| d.start < head).or(ds.last()) };
         match d.cloned() {
             Some(d) => {
-                self.set_sel(Sel::at(d.start));
+                self.jump(|e| e.set_sel(Sel::at(d.start)));
                 self.clamp_cursor();
                 self.message = d.message.lines().next().unwrap_or_default().to_string();
             }

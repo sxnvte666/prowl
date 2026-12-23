@@ -58,6 +58,9 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 |---|---|
 | `Ctrl+Space` | suggest completions |
 | `Tab` | take the suggestion, or indent |
+| `Ctrl+W` / `Ctrl+U` | delete the word before / what you typed in this line |
+| `Ctrl+R` then 0 | type what was last copied (or another register) |
+| `Ctrl+O` | run one Normal mode command, then go on typing |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste, shared with other programs |
 

@@ -11,3 +11,5 @@
   column); `5dd` near the end deletes what is there; `dw` on an empty line deletes nothing; `3Rab` types once.
 - **Ctrl+O and Ctrl+I are the jump list's** in Normal mode (owner); Ctrl+O still opens a file from other modes and
   buffers. One list for all panes, kept in memory (`jump.rs`). Places are (line, column), as Vim's.
+- **Insert mode has Vim's Ctrl+W, U, H, T, D, R, O** (owner), so the window prefix does not work while typing. Ctrl+Y,
+  Ctrl+V, Ctrl+C and Ctrl+A stay redo, paste, copy and select all; no Ctrl+K digraphs, Ctrl+E, Ctrl+J.

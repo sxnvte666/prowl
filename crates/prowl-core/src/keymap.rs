@@ -520,6 +520,14 @@ impl Default for Keymaps {
             ("C-c", "edit.copy"),
             ("C-v", "edit.paste"),
             ("C-space", "completion.open"),
+            ("C-w", "edit.delete_word_back"),
+            ("C-u", "edit.delete_to_line_start"),
+            ("C-h", "edit.backspace"),
+            ("C-r", "edit.insert_register"),
+            ("C-o", "mode.normal_once"),
+            ("C-t", "edit.indent_line"),
+            ("C-d", "edit.outdent_line"),
+            ("C-[", "mode.normal"),
         ]);
         bind("completion", &[
             ("down", "completion.next"),
@@ -718,6 +726,7 @@ impl Default for Keymaps {
             ("C-o", "jump.back"),
             ("C-i", "jump.forward"),
             ("tab", "jump.forward"),
+            ("C-[", "mode.normal"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
@@ -832,6 +841,7 @@ impl Default for Keymaps {
             ("C-e", "view.scroll_down"),
             ("C-y", "view.scroll_up"),
             ("m", "mark.set"),
+            ("C-[", "mode.normal"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),
@@ -856,6 +866,7 @@ impl Default for Keymaps {
             ("S-backspace", "palette.backspace"),
             ("A-backspace", "palette.delete_word"),
             ("A-delete", "palette.delete_word"),
+            ("C-[", "palette.close"),
         ]);
         bind("question", &[
             ("y", "palette.accept"),
