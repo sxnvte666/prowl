@@ -169,7 +169,7 @@ impl Editor {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         self.select_line(l);
-        self.put(Reg { text, linewise: true }, 1, above);
+        self.put(Reg { text, linewise: true, ..Reg::default() }, 1, above);
         self.select_line(if above { l } else { l + 1 } + n - 1);
         Ok(())
     }

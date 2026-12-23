@@ -445,7 +445,7 @@ mod tests {
                                 _ if chain.contains(&"text.operator") => start,
                                 "op.comment" => &["text.comment", "text.operator", "text.motion"],
                                 "op.delete" | "op.change" | "op.yank" | "op.indent" | "op.outdent" | "op.reindent" => &["text.operator", "text.motion"],
-                                "mode.visual" | "mode.visual_line" => visual,
+                                "mode.visual" | "mode.visual_line" | "mode.visual_block" => visual,
                                 _ => chain,
                             };
                             skip = ["motion.find_next", "motion.till_next", "edit.replace_char", "macro.record", "macro.play"].contains(&c) as usize;

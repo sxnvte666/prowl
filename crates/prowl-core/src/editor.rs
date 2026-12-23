@@ -259,6 +259,7 @@ impl Registry {
         crate::project::commands(&mut m);
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
+        crate::block::commands(&mut m);
         crate::mc::commands(&mut m);
         crate::number::commands(&mut m);
         crate::build::commands(&mut m);
@@ -678,6 +679,14 @@ impl Editor {
             r = rope.line_to_char(line)..rope.line_to_char((line + 1).min(rope.len_lines()));
         }
         let text: String = rope.slice(r.clone()).into();
+        if let Some(b) = self.block() {
+            self.clipboard.set(self.block_text(b));
+            if cut {
+                self.vim.register = Some('_');
+                self.operator(crate::modal::Op::Delete);
+            }
+            return;
+        }
         self.clipboard.set(text);
         if cut {
             self.views[self.focus].sel = Sel { anchor: r.start, head: r.end };

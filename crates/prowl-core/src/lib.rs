@@ -7,6 +7,7 @@ pub mod ai;
 pub mod anim;
 pub mod api;
 pub mod archive;
+pub mod block;
 pub mod buffer;
 pub mod build;
 pub mod cloc;

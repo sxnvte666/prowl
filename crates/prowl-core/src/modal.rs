@@ -21,6 +21,8 @@ pub enum Mode {
     Insert,
     Visual,
     VisualLine,
+    /// A rectangle (block.rs).
+    VisualBlock,
     /// Typing overwrites; Backspace restores what was overwritten.
     Replace,
 }
@@ -32,7 +34,7 @@ impl Mode {
     }
 
     pub fn is_visual(self) -> bool {
-        matches!(self, Mode::Visual | Mode::VisualLine)
+        matches!(self, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)
     }
 }
 
@@ -52,7 +54,7 @@ pub enum Op {
 
 impl Op {
     /// `gu`, `gU`, `g~`: `text` in the other case; None for the other operators.
-    fn cased(self, text: &str) -> Option<String> {
+    pub(crate) fn cased(self, text: &str) -> Option<String> {
         match self {
             Op::Lower => Some(text.to_lowercase()),
             Op::Upper => Some(text.to_uppercase()),
@@ -73,6 +75,8 @@ pub(crate) enum Kind {
 pub struct Reg {
     pub text: String,
     pub linewise: bool,
+    /// Lines of a Visual block: `p` puts them side by side with the text.
+    pub block: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,11 +90,12 @@ pub(crate) enum Input {
 /// The size of a Visual selection: its lines, and the chars on its last one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Extent {
-    mode: Mode,
-    lines: usize,
-    chars: usize,
+    pub mode: Mode,
+    pub lines: usize,
+    /// Cells in a block.
+    pub chars: usize,
     /// To the line's end (`$`).
-    to_end: bool,
+    pub to_end: bool,
 }
 
 /// Key presses as `Editor::key` gets them: the key and the text it types.
@@ -154,6 +159,9 @@ pub struct Vim {
     pub(crate) mc_step: usize,
     pub(crate) mc_fresh: bool,
     pub(crate) mc_replaying: bool,
+    /// Visual block (block.rs): typing on all its lines, and the cells `.` selects.
+    pub(crate) typing: Option<crate::block::Typing>,
+    pub(crate) block_cells: Option<(usize, usize)>,
 }
 
 impl Vim {
@@ -335,9 +343,9 @@ impl Editor {
             Mode::Insert | Mode::Replace if msg => &["git.message", "text.insert", "text"],
             Mode::Insert | Mode::Replace if names => &["files.names", "text.insert", "text"],
             Mode::Insert | Mode::Replace => &["text.insert", "text"],
-            Mode::Visual | Mode::VisualLine if msg => &["git.message", "text.visual", "text.motion", "text"],
-            Mode::Visual | Mode::VisualLine if names => &["files.names", "text.visual", "text.motion", "text"],
-            Mode::Visual | Mode::VisualLine => &["text.visual", "text.motion", "text"],
+            _ if msg => &["git.message", "text.visual", "text.motion", "text"],
+            _ if names => &["files.names", "text.visual", "text.motion", "text"],
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => &["text.visual", "text.motion", "text"],
         }
     }
 
@@ -429,7 +437,7 @@ impl Editor {
                 self.vim.rec = Some((Vec::new(), self.view().buf, self.buf().version));
             }
             // Keys a macro or `.` replays are repeated at the cursors as the `@a` or `.` they came from.
-            let mc = !self.buf().cursors.is_empty() && !self.vim.mc_replaying && !self.vim.replaying && self.vim.macro_depth == 0;
+            let mc = !self.buf().cursors.is_empty() && !self.vim.mc_replaying && (self.vim.typing.is_some() || !self.vim.replaying && self.vim.macro_depth == 0);
             if mc && self.vim.mc_keys.is_empty() {
                 (self.vim.mc_mode, self.vim.mc_buf, self.vim.mc_step, self.vim.mc_local, self.vim.mc_fresh) = (self.vim.mode, self.view().buf, self.buf().step(), false, self.vim.fresh_indent);
             }
@@ -619,6 +627,9 @@ impl Editor {
     }
 
     fn extent(&self) -> Extent {
+        if let Some(b) = self.block() {
+            return self.block_extent(b);
+        }
         let r = self.view().sel.range();
         let rope = &self.buf().rope;
         let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end));
@@ -628,6 +639,9 @@ impl Editor {
 
     /// Selects as much from the cursor on as `x` says, as far as the text goes.
     fn select_extent(&mut self, x: Extent) {
+        if x.mode == Mode::VisualBlock {
+            return self.select_block(x);
+        }
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
         let l = (rope.char_to_line(head) + x.lines).min(motion::last_line(rope));
@@ -804,7 +818,11 @@ impl Editor {
             return self.apply_op(op, r, linewise);
         }
         if !self.vim.mode.is_typing() && !r.is_empty() {
-            self.vim.mode = if linewise { Mode::VisualLine } else { Mode::Visual };
+            self.vim.mode = match self.vim.mode {
+                _ if linewise => Mode::VisualLine,
+                Mode::VisualBlock => Mode::VisualBlock,
+                _ => Mode::Visual,
+            };
             self.set_sel(Sel { anchor: r.start, head: r.end - 1 });
         }
     }
@@ -845,6 +863,12 @@ impl Editor {
         }
     }
 
+    pub(crate) fn swap_ends(&mut self) {
+        let s = self.view().sel;
+        self.views[self.focus].want_col = None;
+        self.set_sel(Sel { anchor: s.head, head: s.anchor });
+    }
+
     /// `gv`: selects what was selected last in this buffer.
     fn reselect(&mut self) {
         let Some((sel, mode, to_end)) = self.buf().visual else {
@@ -853,18 +877,34 @@ impl Editor {
         };
         let len = self.buf().rope.len_chars();
         self.vim.mode = mode;
+        self.vim.block_cells = None;
         self.set_sel(Sel { anchor: sel.anchor.min(len), head: sel.head.min(len) });
         self.views[self.focus].want_col = to_end.then_some(usize::MAX);
     }
 
-    /// Visual `D`, `C`, `Y`: the operator on whole lines.
+    /// Visual `X`, `S`, `R`, `Y`: the operator on whole lines; `X` and `Y` take only a block.
     fn visual_lines(&mut self, op: Op) {
+        if self.vim.mode == Mode::VisualBlock && op != Op::Change {
+            return self.operator(op);
+        }
         self.vim.mode = Mode::VisualLine;
+        self.operator(op);
+    }
+
+    /// Visual `D` and `C`: whole lines; in a block from its left side to the lines' ends.
+    pub(crate) fn visual_to_end(&mut self, op: Op) {
+        if self.vim.mode != Mode::VisualBlock {
+            return self.visual_lines(op);
+        }
+        self.views[self.focus].want_col = Some(usize::MAX);
         self.operator(op);
     }
 
     /// Visual `I` and `A`: types before the selection, or after its last char.
     fn visual_insert(&mut self, after: bool) {
+        if let Some(b) = self.block() {
+            return self.block_insert(b, after);
+        }
         let r = self.view().sel.range();
         let rope = &self.buf().rope;
         let (l, _) = line_col(rope, if after { r.end } else { r.start });
@@ -892,7 +932,10 @@ impl Editor {
         if vi == self.focus && self.vim.mode.is_visual() { self.visual_range().0 } else { self.views[vi].sel.range() }
     }
 
-    fn operator(&mut self, op: Op) {
+    pub(crate) fn operator(&mut self, op: Op) {
+        if let Some(b) = self.block() {
+            return self.block_op(b, op);
+        }
         if self.vim.mode.is_visual() {
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
@@ -997,14 +1040,21 @@ impl Editor {
     /// Writes a yank or delete to the chosen register, as Vim does: `"0` yanks, `"1`-`"9` line
     /// deletes, `"-` small deletes, `"A` appends to `"a`, `"+` is the system clipboard, `"_` drops it.
     pub(crate) fn store(&mut self, op: Op, text: String, linewise: bool) {
-        let reg = Reg { text, linewise };
+        self.store_reg(op, Reg { text, linewise, block: false });
+    }
+
+    pub(crate) fn store_reg(&mut self, op: Op, reg: Reg) {
         let regs = &mut self.vim.registers;
         let unnamed = match self.vim.register.take() {
             Some('_') => return,
             Some(c @ 'A'..='Z') => {
                 let r = regs.entry(c.to_ascii_lowercase()).or_default();
+                if reg.block && !r.text.is_empty() {
+                    r.text.push('\n');
+                }
                 r.text.push_str(&reg.text);
                 r.linewise |= reg.linewise;
+                r.block |= reg.block;
                 r.clone()
             }
             Some('+' | '*') => {
@@ -1019,7 +1069,7 @@ impl Editor {
                 regs.insert('0', reg.clone());
                 reg
             }
-            None if linewise || reg.text.contains('\n') => {
+            None if reg.linewise || reg.text.contains('\n') => {
                 for i in (b'1'..b'9').rev() {
                     if let Some(r) = regs.remove(&(i as char)) {
                         regs.insert((i + 1) as char, r);
@@ -1038,7 +1088,7 @@ impl Editor {
 
     pub(crate) fn read_register(&mut self, c: char) -> Option<Reg> {
         match c {
-            '+' | '*' => self.clipboard.get().map(|t| Reg { linewise: t.ends_with('\n'), text: t }),
+            '+' | '*' => self.clipboard.get().map(|t| Reg { linewise: t.ends_with('\n'), text: t, block: false }),
             c => self.vim.registers.get(&c.to_ascii_lowercase()).cloned(),
         }
     }
@@ -1046,7 +1096,7 @@ impl Editor {
     pub(crate) fn paste(&mut self, before: bool) {
         let name = self.vim.register.take().unwrap_or('"');
         let n = self.vim.count.take().unwrap_or(1);
-        let Some(reg) = self.read_register(name).filter(|r| !r.text.is_empty()) else {
+        let Some(mut reg) = self.read_register(name).filter(|r| !r.text.is_empty()) else {
             self.message = format!("register {name} is empty");
             self.vim.failed = true;
             return;
@@ -1054,6 +1104,12 @@ impl Editor {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         if self.vim.mode.is_visual() {
+            if reg.block && self.vim.mode == Mode::VisualLine {
+                reg = Reg { text: reg.text + "\n", linewise: true, block: false };
+            }
+            if reg.block || self.vim.mode == Mode::VisualBlock {
+                return self.paste_over(reg, n, before);
+            }
             // Replace the selection; what it held goes to the registers like a delete, except with `P`.
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
@@ -1075,6 +1131,9 @@ impl Editor {
 
     /// `reg` `n` times at the cursor.
     pub(crate) fn put(&mut self, reg: Reg, n: usize, before: bool) {
+        if reg.block {
+            return self.put_block(&reg.text, n, before);
+        }
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
         let (l, _) = line_col(rope, head);
@@ -1102,6 +1161,7 @@ impl Editor {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         self.vim.mode = Mode::Insert;
+        self.vim.typing = None;
         let to = to.unwrap_or(self.view().sel.head);
         self.set_sel(Sel::at(to));
         self.mark_change(to, to);
@@ -1133,6 +1193,7 @@ impl Editor {
         let (_, col) = line_col(&self.buf().rope, head);
         self.views[self.focus].want_col = None;
         self.set_sel(Sel::at(if was.is_typing() && col > 0 { head - 1 } else { head }));
+        self.block_typed();
     }
 
     /// Takes away the indentation of a line left with nothing typed on it.
@@ -1240,7 +1301,8 @@ impl Editor {
         }
     }
 
-    fn visual(&mut self, mode: Mode) {
+    pub(crate) fn visual(&mut self, mode: Mode) {
+        self.vim.block_cells = None;
         if self.vim.mode == mode {
             self.vim.mode = Mode::Normal;
             let head = self.view().sel.head;
@@ -1279,6 +1341,9 @@ impl Editor {
         let n = self.vim.count.take().unwrap_or(1);
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
+        if let Some(b) = self.block() {
+            return self.block_replace(b, c);
+        }
         if self.vim.mode.is_visual() {
             let r = self.visual_range().0;
             let new: String = rope.slice(r.clone()).chars().map(|old| if old == '\n' { old } else { c }).collect();
@@ -1298,6 +1363,9 @@ impl Editor {
 
     /// `~`: toggles the case of `count` chars (or the Visual selection) and moves past them.
     fn toggle_case(&mut self) {
+        if self.vim.mode == Mode::VisualBlock {
+            return self.operator(Op::ToggleCase);
+        }
         let n = self.vim.count.take().unwrap_or(1);
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
@@ -1319,27 +1387,11 @@ impl Editor {
     /// `>` and `<`: moves the lines of `r` `steps` steps right, or left as far as they go; the cursor
     /// goes to the first one's text. Blank lines stay.
     pub(crate) fn shift_lines(&mut self, r: Range<usize>, left: bool, steps: usize) {
-        let steps = steps.min(20); // a mistyped count is no reason to fill the memory
         let rope = &self.buf().rope;
         let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
         let (from, to) = (rope.line_to_char(first), rope.line_to_char(last) + line_len(rope, last));
         let text = rope.slice(from..to).to_string();
-        let shift = |l: &str| -> String {
-            let end = l.len() - l.trim_start().len();
-            let (ws, rest) = l.split_at(end);
-            if rest.is_empty() {
-                return l.into();
-            }
-            if !left {
-                return format!("{ws}{}{rest}", self.step_right(ws).repeat(steps));
-            }
-            let mut ws = ws;
-            for _ in 0..steps {
-                ws = step_left(ws);
-            }
-            format!("{ws}{rest}")
-        };
-        let new: Vec<String> = text.split('\n').map(shift).collect();
+        let new: Vec<String> = text.split('\n').map(|l| self.shifted(l, left, steps)).collect();
         let cursor = from + new[0].chars().take_while(|c| matches!(c, ' ' | '\t')).count();
         let new = new.join("\n");
         if new == text {
@@ -1350,6 +1402,23 @@ impl Editor {
         self.buffers[bi].seal();
         self.edit_at(from..to, &new, cursor, None);
         self.clamp_cursor();
+    }
+
+    /// `l` `steps` steps to the right or left; a blank one as it is.
+    pub(crate) fn shifted(&self, l: &str, left: bool, steps: usize) -> String {
+        let end = l.len() - l.trim_start().len();
+        let (mut ws, rest) = l.split_at(end);
+        if rest.is_empty() {
+            return l.into();
+        }
+        let steps = steps.min(20); // a mistyped count is no reason to fill the memory
+        if !left {
+            return format!("{ws}{}{rest}", self.step_right(ws).repeat(steps));
+        }
+        for _ in 0..steps {
+            ws = step_left(ws);
+        }
+        format!("{ws}{rest}")
     }
 
     /// `J`: joins `count` lines (at least two), or the selected ones, with single spaces.
@@ -1702,6 +1771,7 @@ impl Editor {
             Mode::Replace => "REPLACE",
             Mode::Visual => "VISUAL",
             Mode::VisualLine => "V-LINE",
+            Mode::VisualBlock => "V-BLOCK",
         }
     }
 }
@@ -1743,11 +1813,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("mode.toggle_replace", |e| e.replace_mode(true)),
         ("mode.visual", |e| e.visual(Mode::Visual)),
         ("mode.visual_line", |e| e.visual(Mode::VisualLine)),
-        ("visual.swap_ends", |e| {
-            let s = e.view().sel;
-            e.views[e.focus].want_col = None;
-            e.set_sel(Sel { anchor: s.head, head: s.anchor });
-        }),
+        ("visual.swap_ends", Editor::swap_ends),
         ("edit.open_below", |e| e.open_line(true)),
         ("edit.open_above", |e| e.open_line(false)),
         ("op.delete", |e| e.operator(Op::Delete)),
@@ -1807,6 +1873,8 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("edit.repeat", |e| {
             e.vim.rec = None;
             e.vim.repeat = Some(e.vim.count.take());
+            // A block ends the other cursors: only at the view's.
+            e.vim.mc_local |= e.vim.dot.iter().any(|i| matches!(i, Input::Select(x) if x.mode == Mode::VisualBlock));
         }),
         ("motion.left", |e| e.go(|c| if c.op.is_none() && c.col == 0 { None } else { ex(c.head.saturating_sub(c.n).max(c.rope.line_to_char(c.line))) })),
         ("motion.right", |e| e.go(|c| if c.op.is_none() && c.head + 1 >= c.line_end(c.line) { None } else { ex((c.head + c.n).min(c.line_end(c.line))) })),
@@ -2151,6 +2219,40 @@ mod tests {
             ("jo<C-d>x<esc>", "ab cd\n    ef gh\nx\nij\n"),
             ("A<C-h>x<C-[>x", "ab c\n    ef gh\nij\n"),
             ("Afoo <C-w>x<esc>j.", "ab cdx\n    ef ghx\nij\n"),
+        ]);
+        as_nvim("abcdef\nabcdef\nab\nabcdef\n", &[
+            ("l<C-v>jld", "adef\nadef\nab\nabcdef\n"),
+            ("ll<C-v>3jd", "abdef\nabdef\nab\nabdef\n"),
+            ("l<C-v>jlyjj$p", "abcdef\nabcdef\nabbc\nabbccdef\n"),
+            ("l<C-v>jl2yG$p", "abcdef\nabcdef\nab\nabcdefbc\n      bc\n"),
+            ("ll<C-v>3jlyP", "abcdcdef\nabcdcdef\nab\nabcdcdef\n"),
+            ("l<C-v>jly2p", "abbcbccdef\nabbcbccdef\nab\nabcdef\n"),
+            ("ll<C-v>3jIXY<esc>", "abXYcdef\nabXYcdef\nabXY\nabXYcdef\n"),
+            ("ll<C-v>3jAXY<esc>", "abcXYdef\nabcXYdef\nab XY\nabcXYdef\n"),
+            ("ll<C-v>3j$AXY<esc>", "abcdefXY\nabcdefXY\nabXY\nabcdefXY\n"),
+            ("ll<C-v>3jcXY<esc>iQ<esc>", "abXQYdef\nabXYdef\nabXY\nabXYdef\n"),
+            ("l<C-v>jlD", "a\na\nab\nabcdef\n"),
+            ("l<C-v>jlCxy<esc>", "axy\naxy\nab\nabcdef\n"),
+            ("l<C-v>jlX", "adef\nadef\nab\nabcdef\n"),
+            ("l<C-v>jlSxy<esc>", "xy\nab\nabcdef\n"),
+            ("l<C-v>jlYP", "abcbcdef\nabcbcdef\nab\nabcdef\n"),
+            ("l<C-v>jlrz", "azzdef\nazzdef\nab\nabcdef\n"),
+            ("l<C-v>jl~", "aBCdef\naBCdef\nab\nabcdef\n"),
+            ("l<C-v>jl2>", "a        bcdef\na        bcdef\nab\nabcdef\n"),
+            ("l<C-v>jlohd", "def\ndef\nab\nabcdef\n"),
+            ("l<C-v>jlOhd", "def\ndef\nab\nabcdef\n"),
+            ("l<C-v>jld2j.", "adef\nadef\na\nadef\n"),
+            ("l<C-v>jAxy<esc>2j.", "abxycdef\nabxycdef\nabxy\nabxycdef\n"),
+            ("l<C-v>jcxy<esc>2ju", "abcdef\nabcdef\nab\nabcdef\n"),
+            ("yl<C-v>jlp", "acdef\nacdef\nab\nabcdef\n"),
+            ("yy<C-v>jlp", "cdef\ncdef\nabcdef\nab\nabcdef\n"),
+            ("l<C-v>jlyggVp", "bc\nbc\nabcdef\nab\nabcdef\n"),
+            ("l<C-v>jly<C-v>jlp", "abcdef\nabcdef\nab\nabcdef\n"),
+            ("l<C-v>jld<esc>gvd", "af\naf\nab\nabcdef\n"),
+            ("l<C-v>jl<C-v>x", "abcdef\nabdef\nab\nabcdef\n"),
+            ("l<C-v>jiwd", "a\na\nab\nabcdef\n"),
+            ("yiwll<C-v>jjp", "ababcdefdef\nababcdefdef\nababcdef\nabcdef\n"),
+            ("qal<C-v>jIx<esc>q@a", "axxbcdef\naxxbcdef\nab\nabcdef\n"),
         ]);
         as_nvim("c 3\n  a 10\nb 2\na 1\nb 2\ne x\n", &[
             (":2,3d<cr>p", "c 3\na 1\n  a 10\nb 2\nb 2\ne x\n"),
@@ -2901,7 +3003,7 @@ mod tests {
         keys(&mut e, "fbdaa");
         assert_eq!(text(&e), "fn add(q: i8) -> u32 {\n    a + b\n}\n\nstruct P { x: i32 }\n", "aa takes the comma too");
         keys(&mut e, "3Gyac");
-        assert_eq!(e.vim.registers[&'0'], Reg { text: "struct P { x: i32 }\n".into(), linewise: true }, "looks ahead to the next one");
+        assert_eq!(e.vim.registers[&'0'], Reg { text: "struct P { x: i32 }\n".into(), linewise: true, block: false }, "looks ahead to the next one");
         keys(&mut e, "ggvic");
         assert_eq!(e.vim.mode, Mode::Visual, "the next class from the top: P's fields");
         keys(&mut e, "<esc>Gdif");
@@ -2978,5 +3080,58 @@ mod tests {
         let mut e = ed("x\n");
         keys(&mut e, "A (");
         assert_eq!(text(&e), "x (\n", "no pairs without a language");
+    }
+
+    #[test]
+    fn a_block_goes_by_cells_not_chars() {
+        let mut e = ed("\tab\n    cd\n日本x\n");
+        keys(&mut e, "l<C-v>");
+        assert_eq!(e.mode_name(), "V-BLOCK");
+        e.key("j", None);
+        for _ in 0..3 {
+            e.key("l", None);
+        }
+        let b = e.block().unwrap();
+        assert_eq!([b.row(&e.buf().rope, 0), b.row(&e.buf().rope, 1), b.row(&e.buf().rope, 2)], [1..2, 8..9, 11..11], "a tab is four cells, other lines have none");
+        keys(&mut e, "d");
+        assert_eq!(text(&e), "\tb\n    d\n日本x\n");
+        let mut e = ed("abc\nabc\n");
+        keys(&mut e, "l<C-v>jl>gv");
+        assert_eq!(text(&e), "a    bc\na    bc\n");
+        e.key("<", None);
+        assert_eq!(text(&e), "abc\nabc\n", "back again");
+    }
+
+    #[test]
+    fn a_block_types_on_every_line_as_one_step() {
+        let mut e = ed("ab\n\nab\nab\nab\nab\n");
+        keys(&mut e, "l<C-v>jjIxy<esc>");
+        assert_eq!(text(&e), "axyb\n\naxyb\nab\nab\nab\n", "not on the empty line");
+        assert!(e.buf().cursors.is_empty() && e.block().is_none());
+        keys(&mut e, "jjj.");
+        assert_eq!(text(&e), "axyb\n\naxyb\naxyb\naxyb\naxyb\n", "as many lines again");
+        keys(&mut e, "uu");
+        assert_eq!(text(&e), "ab\n\nab\nab\nab\nab\n", "one undo step each");
+    }
+
+    #[test]
+    fn repeating_a_block_reaches_past_a_short_last_line() {
+        let mut e = ed("abcd\nabcd\nabcd\na\n");
+        keys(&mut e, "l<C-v>jlldjjl.");
+        assert_eq!(text(&e), "a\na\na\na\n");
+    }
+
+    #[test]
+    fn a_block_with_other_cursors_or_the_clipboard() {
+        let mut e = ed("abc\nabc\nabc\n");
+        keys(&mut e, "gzj<C-v>jd");
+        assert!(e.buf().cursors.is_empty());
+        assert_eq!(text(&e), "abc\nbc\nbc\n", "it drops the cursors that were there");
+        keys(&mut e, "gg<C-v>jl<C-C>");
+        assert_eq!(e.clipboard.get().as_deref(), Some("ab\nbc"));
+        // `.` of a block's typing, at a cursor that has others beside it.
+        let mut e = ed("abc\nabc\nabc\nabc\n");
+        keys(&mut e, "<C-v>jIx<esc>jjgzj.");
+        assert_eq!(text(&e), "xabc\nxabc\nabc\nxabc\n");
     }
 }

@@ -52,12 +52,12 @@ impl Editor {
             self.buffers[bi].seal();
             return self.edit_at(at..at + r.len(), &new, at + new.len() - 1, None);
         }
-        let r = self.visual_range().0;
+        let (r, block) = (self.visual_range().0, self.block());
         let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
         let (mut new, mut done, mut nth, mut first) = (String::new(), r.start, 0i64, r.start);
         for l in a..=b {
             let start = rope.line_to_char(l);
-            let row = start.max(r.start)..(start + line_len(rope, l)).min(r.end);
+            let row = block.map_or(start.max(r.start)..(start + line_len(rope, l)).min(r.end), |b| b.row(rope, l));
             if l == a {
                 first = row.start;
                 done = row.start;

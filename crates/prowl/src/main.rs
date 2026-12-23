@@ -1462,7 +1462,7 @@ impl ApplicationHandler<Wake> for App {
                 let mode = st.editor.mode_name();
                 let mode_color = match mode {
                     "INSERT" | "TERMINAL" => self.theme.mode_insert,
-                    "VISUAL" | "V-LINE" => self.theme.mode_visual,
+                    "VISUAL" | "V-LINE" | "V-BLOCK" => self.theme.mode_visual,
                     "COMMAND" | "RESIZE" => self.theme.mode_command,
                     "REPLACE" => self.theme.mode_replace,
                     _ => self.theme.mode_normal,

@@ -533,6 +533,7 @@ impl TextRenderer {
             }
             let start = self.instances.len() as u32;
             let sel = editor.sel_range(vi);
+            let blocked = editor.block().filter(|_| focused);
             let shape = match editor.vim.mode {
                 Mode::Insert => theme.cursor_insert,
                 Mode::Replace => theme.cursor_replace,
@@ -714,6 +715,7 @@ impl TextRenderer {
                             let nl = if e > leb { cw } else { 0.0 };
                             self.instances.push(solid([ox + xa, y, xb - xa + nl, lh], if s == current { theme.search_current } else { theme.search_match }));
                         }
+                        let sel = blocked.map_or(sel.clone(), |b| b.row(rope, l));
                         if sel.start <= le && sel.end > ls && !sel.is_empty() {
                             let b = |c: usize| rope.char_to_byte(c) - lb;
                             let xa = shaped.x_at(b(sel.start.max(ls)));

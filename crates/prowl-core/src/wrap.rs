@@ -11,7 +11,7 @@ const TAB: usize = 4;
 
 /// Cells a char takes: two for wide (East Asian, emoji) ones.
 // shortcut: wide chars by Unicode block ranges, not the full East Asian Width table; use the unicode-width crate if some script wraps wrong.
-fn cells(c: char, col: usize) -> usize {
+pub(crate) fn cells(c: char, col: usize) -> usize {
     match c as u32 {
         0x09 => TAB - col % TAB,
         0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD => 2,

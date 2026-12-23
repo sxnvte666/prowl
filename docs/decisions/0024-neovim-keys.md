@@ -11,6 +11,9 @@
   column); `5dd` near the end deletes what is there; `dw` on an empty line deletes nothing; `3Rab` types once.
 - **Ctrl+O and Ctrl+I are the jump list's** in Normal mode (owner); Ctrl+O still opens a file from other modes and
   buffers. One list for all panes, kept in memory (`jump.rs`). Places are (line, column), as Vim's.
+- **Visual block is its own file** (`block.rs`) and its own commit, so it can be taken out again (owner). It types through
+  the multiple cursors, so every line changes at once, Enter and arrows too, and a count (`3I`) types once. A tab half
+  in the block is in it whole; Neovim splits it into spaces.
 - **`:g`, `:v` and `:normal` are in** (`exlines.rs`), which decision 0004 had left for later. `:g` runs a command line at a
   time, so its lines are followed through each edit like marks (`Splice::line_kept`). Still out: `|`, `/pat/` ranges, `:sort /pat/`.
 - **`=` uses the tree Enter indents by,** never `equalprg`: over Prowl's own sources it changes 4 lines in 1000, nearly all

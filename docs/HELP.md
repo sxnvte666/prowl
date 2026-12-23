@@ -118,6 +118,7 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 |---|---|
 | `v` | start selecting |
 | `V` | select whole lines |
+| `Ctrl+V` | select a rectangle |
 | `viw` | select the word |
 | `vi(` | select what is in the brackets |
 | `vaf` | select the whole function |
@@ -133,6 +134,7 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `o` | jump to its other end, to grow it there |
 | `~` / `u` / `U` | swap case / lower case / upper case |
 | `J` | join the lines into one |
+| `I` / `A` | type before / after it; in a rectangle on every line |
 | `Esc` | drop it |
 
 ## Copy and paste
