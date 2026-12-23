@@ -67,7 +67,7 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 |---|---|
 | `h` `j` `k` `l` | left, down, up, right (the arrows work too) |
 | `w` / `b` | next / previous word |
-| `e` | end of the word |
+| `e` / `ge` | end of the word / of the one before |
 | `0` / `^` / `$` | start of the line / first letter / end |
 | `gg` / `G` | first / last line |
 | `42G` | line 42 |
@@ -76,7 +76,9 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `fx` / `tx` | onto / just before the next `x` in the line |
 | `;` / `,` | that again, forward / back |
 | `Ctrl+D` / `Ctrl+U` | half a page down / up |
-| `zz` | bring the cursor's line to the middle |
+| `H` / `M` / `L` | top / middle / bottom of the window |
+| `zz` / `zt` / `zb` | bring the cursor's line to the middle / top / bottom |
+| `Ctrl+E` / `Ctrl+Y` | scroll a line down / up |
 
 ## Change text
 

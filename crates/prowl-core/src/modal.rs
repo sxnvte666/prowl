@@ -177,13 +177,26 @@ impl Ctx<'_> {
     /// `delta` screen rows up or down: a closed fold counts as one row.
     pub(crate) fn vertical(&self, delta: isize) -> Target {
         let last = self.buf.row_of(motion::last_line(self.rope));
-        let l = self.buf.line_of((self.buf.row_of(self.line) as isize + delta).clamp(0, last as isize) as usize);
+        self.vertical_to(self.buf.line_of((self.buf.row_of(self.line) as isize + delta).clamp(0, last as isize) as usize))
+    }
+
+    /// The same column on line `l`.
+    pub(crate) fn vertical_to(&self, l: usize) -> Target {
+        let l = l.min(motion::last_line(self.rope));
         let c = self.want.unwrap_or(self.col);
         Some((self.rope.line_to_char(l) + c.min(line_len(self.rope, l)), Some(c), Kind::Linewise))
     }
 
     fn goto(&self, l: usize) -> Target {
         Some((motion::first_non_blank(self.rope, l.min(motion::last_line(self.rope))), None, Kind::Linewise))
+    }
+
+    /// The first and last line in view `top` rows down.
+    fn screen(&self, top: usize) -> (usize, usize) {
+        let (a, seg) = self.buf.sline_of(top);
+        let last = motion::last_line(self.rope);
+        let b = self.buf.sline_of(top + self.rows - 1).0.min(last);
+        ((a + (seg > 0) as usize).min(b), b)
     }
 
     fn repeat(&self, f: impl Fn(usize) -> usize) -> usize {
@@ -1682,6 +1695,32 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.big_word_end", |e| e.go(|c| Some((c.repeat(|i| motion::word_end(c.rope, i, true)), None, Inclusive)))),
         ("motion.word_prev", |e| e.go(|c| ex(c.repeat(|i| motion::word_prev(c.rope, i, false))))),
         ("motion.big_word_prev", |e| e.go(|c| ex(c.repeat(|i| motion::word_prev(c.rope, i, true))))),
+        ("motion.word_end_prev", |e| e.go(|c| Some((c.repeat(|i| motion::word_end_prev(c.rope, i, false)), None, Inclusive)))),
+        ("motion.big_word_end_prev", |e| e.go(|c| Some((c.repeat(|i| motion::word_end_prev(c.rope, i, true)), None, Inclusive)))),
+        ("motion.back", |e| e.go(|c| ex(c.head.saturating_sub(c.n)))),
+        ("motion.column", |e| e.go(|c| ex((c.rope.line_to_char(c.line) + c.n - 1).min(c.line_end(c.line))))),
+        ("motion.last_non_blank", |e| {
+            e.go(|c| {
+                let l = (c.line + c.n - 1).min(motion::last_line(c.rope));
+                let blanks = (c.rope.line_to_char(l)..c.line_end(l)).rev().take_while(|&i| c.rope.char(i).is_whitespace()).count();
+                Some(((c.line_end(l) - blanks).saturating_sub(1).max(c.rope.line_to_char(l)), None, Inclusive))
+            })
+        }),
+        ("motion.line_first_non_blank", |e| e.go(|c| c.goto(c.line + c.n - 1))),
+        ("motion.next_line", |e| e.go(|c| if c.line >= motion::last_line(c.rope) { None } else { c.goto(c.line + c.n) })),
+        ("motion.prev_line", |e| e.go(|c| if c.line == 0 { None } else { c.goto(c.line.saturating_sub(c.n)) })),
+        ("motion.screen_top", |e| {
+            let top = e.view().scroll_y.target as usize;
+            e.go(|c| c.goto((c.screen(top).0 + c.n - 1).min(c.screen(top).1)));
+        }),
+        ("motion.screen_middle", |e| {
+            let top = e.view().scroll_y.target as usize;
+            e.go(|c| c.goto((c.screen(top).0 + c.screen(top).1) / 2));
+        }),
+        ("motion.screen_bottom", |e| {
+            let top = e.view().scroll_y.target as usize;
+            e.go(|c| c.goto((c.screen(top).1 + 1).saturating_sub(c.n).max(c.screen(top).0)));
+        }),
         ("motion.line_start", |e| e.go(|c| ex(c.rope.line_to_char(c.line)))),
         ("motion.first_non_blank", |e| e.go(|c| ex(motion::first_non_blank(c.rope, c.line)))),
         ("motion.line_end", |e| {
@@ -1694,15 +1733,16 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.last_line", |e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { usize::MAX }))),
         ("motion.paragraph_next", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, true))))),
         ("motion.paragraph_prev", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, false))))),
-        ("motion.half_page_down", |e| e.go(|c| c.vertical((c.rows / 2).max(1) as isize))),
-        ("motion.half_page_up", |e| e.go(|c| c.vertical(-((c.rows / 2).max(1) as isize)))),
+        ("motion.half_page_down", |e| e.go(|c| c.vertical(if c.explicit { c.n } else { (c.rows / 2).max(1) } as isize))),
+        ("motion.half_page_up", |e| e.go(|c| c.vertical(-(if c.explicit { c.n } else { (c.rows / 2).max(1) } as isize)))),
         ("motion.page_down", |e| e.go(|c| c.vertical((c.rows * c.n) as isize))),
         ("motion.page_up", |e| e.go(|c| c.vertical(-((c.rows * c.n) as isize)))),
         ("motion.find_next", |e| e.vim.want_char = Some(|e, ch| e.find(ch, true, false, false))),
         ("motion.till_next", |e| e.vim.want_char = Some(|e, ch| e.find(ch, true, true, false))),
         ("motion.find_prev", |e| e.vim.want_char = Some(|e, ch| e.find(ch, false, false, false))),
         ("motion.till_prev", |e| e.vim.want_char = Some(|e, ch| e.find(ch, false, true, false))),
-        ("motion.match_pair", |e| e.go(|c| motion::match_pair(c.rope, c.head).map(|i| (i, None, Inclusive)))),
+        // `50%`: that far down the file.
+        ("motion.match_pair", |e| e.go(|c| if c.explicit { c.goto(((c.n.min(100) * (motion::last_line(c.rope) + 1)).div_ceil(100)).max(1) - 1) } else { motion::match_pair(c.rope, c.head).map(|i| (i, None, Inclusive)) })),
         ("motion.repeat_find", |e| e.repeat_find(false)),
         ("motion.repeat_find_back", |e| e.repeat_find(true)),
         ("textobj.inner_word", |e| e.word_obj(false, false)),
@@ -1896,6 +1936,44 @@ mod tests {
             ("Vj>gv>", "          ab cd\n          ef gh\n\nij kl\n"),
             ("wve<esc>jgvd", "   cd\n  ef gh\n\nij kl\n"),
         ]);
+        as_nvim("ab cd ef\n  gh  \nij\n", &[
+            ("$gex", "ab c ef\n  gh  \nij\n"),
+            ("$dge", "ab c\n  gh  \nij\n"),
+            ("wdgE", "ad ef\n  gh  \nij\n"),
+            ("jg_x", "ab cd ef\n  g  \nij\n"),
+            ("4|x", "ab d ef\n  gh  \nij\n"),
+            ("d+", "ij\n"),
+            ("jd-", "ij\n"),
+            ("d2_", "ij\n"),
+            ("d<cr>", "ij\n"),
+            ("<cr>x", "ab cd ef\n  h  \nij\n"),
+            ("2+-x", "ab cd ef\n  h  \nij\n"),
+            ("wd2<bs>", "acd ef\n  gh  \nij\n"),
+            ("67%x", "ab cd ef\n  gh  \nj\n"),
+            ("Lx", "ab cd ef\n  gh  \nj\n"),
+            ("M^x", "ab cd ef\n  h  \nij\n"),
+        ]);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_cursor_in_view() {
+        let mut e = ed(&"x\n".repeat(50)); // ten rows are shown
+        let mut at = |k: &str| {
+            keys(&mut e, k);
+            (e.view().scroll_y.target as usize, cursor(&e).0)
+        };
+        assert_eq!(at("20Gzt"), (19, 19));
+        assert_eq!(at("zb"), (10, 19));
+        assert_eq!(at("<C-e>"), (11, 19));
+        assert_eq!(at("12<C-e>"), (23, 23), "the cursor goes along at the top");
+        assert_eq!(at("5<C-y>"), (18, 23));
+        assert_eq!(at("9<C-y>"), (9, 18), "and at the bottom");
+        assert_eq!(at("H"), (9, 9));
+        assert_eq!(at("3H"), (9, 11));
+        assert_eq!(at("L"), (9, 18));
+        assert_eq!(at("M"), (9, 13));
+        assert_eq!(at("3<C-d>"), (9, 16));
+        assert_eq!(at("99<C-e>"), (49, 49), "up to the last line");
     }
 
     #[test]

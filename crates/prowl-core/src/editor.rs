@@ -193,7 +193,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 40] = [
+        let cmds: [(&'static str, Command); 44] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -221,6 +221,10 @@ impl Registry {
             ("window.close", Editor::close_window),
             ("window.maximize", Editor::maximize),
             ("view.center", Editor::center),
+            ("view.top", |e| e.scroll_cursor_to(false)),
+            ("view.bottom", |e| e.scroll_cursor_to(true)),
+            ("view.scroll_down", |e| e.scroll_rows(true)),
+            ("view.scroll_up", |e| e.scroll_rows(false)),
             ("window.focus_next", |e| e.cycle_focus(1)),
             ("window.focus_prev", |e| e.cycle_focus(e.views.len() - 1)),
             ("window.focus_left", |e| e.focus_toward(-1.0, 0.0)),
@@ -702,6 +706,33 @@ impl Editor {
         let b = &self.buffers[v.buf];
         let row = b.srow_at(v.sel.head);
         v.scroll_y.target = row.saturating_sub(v.rows.max(1) / 2) as f32;
+    }
+
+    /// `zt` and `zb`: scrolls so the cursor's line is at the top or the bottom of the view.
+    fn scroll_cursor_to(&mut self, bottom: bool) {
+        let v = &mut self.views[self.focus];
+        let row = self.buffers[v.buf].srow_at(v.sel.head);
+        v.scroll_y.target = if bottom { (row + 1).saturating_sub(v.rows.max(1)) } else { row } as f32;
+    }
+
+    /// Ctrl+E and Ctrl+Y: scrolls by count rows; the cursor stays on its line while that is in view.
+    fn scroll_rows(&mut self, down: bool) {
+        let n = self.vim.count.take().unwrap_or(1);
+        let v = &self.views[self.focus];
+        let b = &self.buffers[v.buf];
+        let last = b.srow_of(motion::last_line(&b.rope));
+        let top = v.scroll_y.target.max(0.0) as usize;
+        let top = if down { top.saturating_add(n).min(last) } else { top.saturating_sub(n) };
+        let row = b.srow_at(v.sel.head);
+        let to = row.clamp(top, top + v.rows.max(1) - 1);
+        self.views[self.focus].scroll_y.target = top as f32;
+        if to != row {
+            let (line, seg) = b.sline_of(to);
+            // A line that begins above the view: the next one.
+            let line = if to > row && seg > 0 { line + 1 } else { line };
+            self.go(|c| c.vertical_to(line));
+            self.clamp_cursor();
+        }
     }
 
     /// Reloads open files changed on disk (by an agent, git, a formatter) that have no unsaved

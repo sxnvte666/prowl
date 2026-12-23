@@ -577,6 +577,18 @@ impl Default for Keymaps {
             ("N", "search.prev"),
             ("*", "search.word_next"),
             ("#", "search.word_prev"),
+            ("g e", "motion.word_end_prev"),
+            ("g E", "motion.big_word_end_prev"),
+            ("g _", "motion.last_non_blank"),
+            ("_", "motion.line_first_non_blank"),
+            ("+", "motion.next_line"),
+            ("enter", "motion.next_line"),
+            ("-", "motion.prev_line"),
+            ("|", "motion.column"),
+            ("backspace", "motion.back"),
+            ("H", "motion.screen_top"),
+            ("M", "motion.screen_middle"),
+            ("L", "motion.screen_bottom"),
         ]);
         bind("text.normal", &[
             ("g j", "cursor.row_down"),
@@ -696,6 +708,10 @@ impl Default for Keymaps {
             ("g U", "op.uppercase"),
             ("g ~", "op.toggle_case"),
             ("g v", "visual.reselect"),
+            ("z t", "view.top"),
+            ("z b", "view.bottom"),
+            ("C-e", "view.scroll_down"),
+            ("C-y", "view.scroll_up"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
@@ -804,6 +820,11 @@ impl Default for Keymaps {
             ("Y", "visual.yank_lines"),
             ("I", "visual.insert"),
             ("A", "visual.append"),
+            ("z z", "view.center"),
+            ("z t", "view.top"),
+            ("z b", "view.bottom"),
+            ("C-e", "view.scroll_down"),
+            ("C-y", "view.scroll_up"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),
