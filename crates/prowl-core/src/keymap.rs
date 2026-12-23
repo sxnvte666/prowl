@@ -728,6 +728,8 @@ impl Default for Keymaps {
             ("tab", "jump.forward"),
             ("C-[", "mode.normal"),
             ("=", "op.reindent"),
+            ("C-a", "edit.increment"),
+            ("C-x", "edit.decrement"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
@@ -844,6 +846,10 @@ impl Default for Keymaps {
             ("m", "mark.set"),
             ("C-[", "mode.normal"),
             ("=", "op.reindent"),
+            ("C-a", "edit.increment"),
+            ("C-x", "edit.decrement"),
+            ("g C-a", "visual.increment_each"),
+            ("g C-x", "visual.decrement_each"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),

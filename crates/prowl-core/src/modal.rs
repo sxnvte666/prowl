@@ -2199,6 +2199,43 @@ mod tests {
             ("/b<cr>:g//d<cr>", "c 3\n  a 10\na 1\ne x\n"),
             (":g/b/m0<cr>u", "c 3\n  a 10\nb 2\na 1\nb 2\ne x\n"),
         ]);
+        as_nvim("a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n", &[
+            ("<C-a>", "a 10 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("20<C-x>", "a -11 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("w<C-a><C-a>.", "a 12 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("4w<C-a>", "a 9 b -4 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("$<C-a>", "a 9 b -5 c 0x0f 008\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("f0<C-a>", "a 9 b -5 c 0x10 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("f0<C-x><C-x>", "a 9 b -5 c 0x0d 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("jl<C-a>", "a 9 b -5 c 0x0f 007\nx2y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("5j<C-a>x", "a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\none\n-3-4 v1.2\n"),
+            ("6j<C-a>", "a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-2-4 v1.2\n"),
+            ("6jll<C-a>", "a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-3 v1.2\n"),
+            ("jjVjj<C-a>", "a 9 b -5 c 0x0f 007\nx1y 9\n  11\n  11\n  11\nnone\n-3-4 v1.2\n"),
+            ("jjVjj2g<C-a>", "a 9 b -5 c 0x0f 007\nx1y 9\n  12\n  14\n  16\nnone\n-3-4 v1.2\n"),
+            ("jjVjjg<C-x>", "a 9 b -5 c 0x0f 007\nx1y 9\n  9\n  8\n  7\nnone\n-3-4 v1.2\n"),
+            ("jjVjj<C-a>.", "a 9 b -5 c 0x0f 007\nx1y 9\n  12\n  12\n  12\nnone\n-3-4 v1.2\n"),
+            ("wwlvl<C-a>", "a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("VGg<C-a>", "a 10 b -5 c 0x0f 007\nx3y 9\n  13\n  14\n  15\nnone\n3-4 v1.2\n"),
+            ("w<C-a>u", "a 9 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+            ("w5<C-a>3.", "a 17 b -5 c 0x0f 007\nx1y 9\n  10\n  10\n  10\nnone\n-3-4 v1.2\n"),
+        ]);
+        as_nvim("0xff 0xFF 0b101 0b1 0o17 #ff\n", &[
+            ("<C-a>", "0x100 0xFF 0b101 0b1 0o17 #ff\n"),
+            ("w<C-a>", "0xff 0x100 0b101 0b1 0o17 #ff\n"),
+            ("2w3<C-a>", "0xff 0xFF 0b1000 0b1 0o17 #ff\n"),
+            ("4w<C-a>", "0xff 0xFF 0b101 0b1 1o17 #ff\n"),
+            ("f#<C-a>", "0xff 0xFF 0b101 0b1 0o17 #ff\n"),
+        ]);
+        as_nvim("-1\n099 010 -010 2026-12-23 1.5\n", &[
+            ("<C-a>", "0\n099 010 -010 2026-12-23 1.5\n"),
+            ("2<C-a>", "1\n099 010 -010 2026-12-23 1.5\n"),
+            ("j<C-a>", "-1\n100 010 -010 2026-12-23 1.5\n"),
+            ("jw<C-x>", "-1\n099 009 -010 2026-12-23 1.5\n"),
+            ("j2w<C-a>", "-1\n099 010 -009 2026-12-23 1.5\n"),
+            ("j$2b<C-a>", "-1\n099 010 -010 2026-12-23 2.5\n"),
+            ("j$<C-a>", "-1\n099 010 -010 2026-12-23 1.6\n"),
+        ]);
     }
 
     #[test]

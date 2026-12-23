@@ -260,6 +260,7 @@ impl Registry {
         crate::find::commands(&mut m);
         crate::fm::commands(&mut m);
         crate::mc::commands(&mut m);
+        crate::number::commands(&mut m);
         crate::build::commands(&mut m);
         crate::cmdline::commands(&mut m);
         crate::vcs::commands(&mut m);

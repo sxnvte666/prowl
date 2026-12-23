@@ -13,5 +13,7 @@
   buffers. One list for all panes, kept in memory (`jump.rs`). Places are (line, column), as Vim's.
 - **`:g`, `:v` and `:normal` are in** (`exlines.rs`), which decision 0004 had left for later. `:g` runs a command line at a
   time, so its lines are followed through each edit like marks (`Splice::line_kept`). Still out: `|`, `/pat/` ranges, `:sort /pat/`.
+- **`=` uses the tree Enter indents by,** never `equalprg`: over Prowl's own sources it changes 4 lines in 1000, nearly all
+  `&& let`. What starts inside a string or a comment stays, whatever the grammar's indent queries say.
 - **Insert mode has Vim's Ctrl+W, U, H, T, D, R, O** (owner), so the window prefix does not work while typing. Ctrl+Y,
   Ctrl+V, Ctrl+C and Ctrl+A stay redo, paste, copy and select all; no Ctrl+K digraphs, Ctrl+E, Ctrl+J.

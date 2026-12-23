@@ -37,6 +37,7 @@ pub mod mc;
 pub mod modal;
 pub mod motion;
 pub mod names;
+pub mod number;
 pub mod palette;
 pub mod picture;
 pub mod plugin;
