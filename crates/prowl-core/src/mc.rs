@@ -139,7 +139,7 @@ impl Editor {
         let fi = self.focus;
         // The view's cursor and its per-cursor state, put back after.
         let (main, want) = (self.views[fi].sel, self.views[fi].want_col);
-        let mode = self.vim.mode;
+        let (mode, fresh) = (self.vim.mode, self.vim.fresh_indent);
         let insert = self.vim.insert.take();
         let replaced = std::mem::take(&mut self.vim.replaced);
         let rec = self.vim.rec.take();
@@ -151,6 +151,7 @@ impl Editor {
             let c = self.buffers[bi].cursors[i];
             (self.views[fi].sel, self.views[fi].want_col) = (c.sel, c.want);
             self.vim.mode = self.vim.mc_mode;
+            self.vim.fresh_indent = self.vim.mc_fresh;
             for (k, t) in &keys {
                 self.key(k, t.as_deref());
             }
@@ -161,7 +162,7 @@ impl Editor {
         }
         self.vim.mc_replaying = false;
         let main = self.buffers[bi].cursors.pop().map_or(main, |c| c.sel);
-        (self.vim.mode, self.vim.insert, self.vim.replaced, self.vim.rec) = (mode, insert, replaced, rec);
+        (self.vim.mode, self.vim.insert, self.vim.replaced, self.vim.rec, self.vim.fresh_indent) = (mode, insert, replaced, rec, fresh);
         self.buffers[bi].join_since(self.vim.mc_step);
         self.mc_tidy(main);
         self.views[fi].want_col = want;

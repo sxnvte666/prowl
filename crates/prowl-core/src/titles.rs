@@ -159,6 +159,7 @@ const TITLES: &[(&str, &str)] = &[
     ("edit.toggle_case", "Toggle Case"),
     ("edit.undo", "Undo"),
     ("edit.yank_line", "Yank (Copy) Line"),
+    ("edit.yank_to_line_end", "Yank (Copy) to End of Line"),
     ("editor.noop", "Do Nothing"),
     ("editor.quit", "Quit Prowl"),
     ("files.bottom", "File Manager: Last Entry"),

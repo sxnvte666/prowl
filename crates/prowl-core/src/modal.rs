@@ -59,6 +59,18 @@ pub struct Reg {
 pub(crate) enum Input {
     Key(String),
     Text(String),
+    /// What was selected when a Visual command ran: `.` runs it on as much text from the cursor on.
+    Select(Extent),
+}
+
+/// The size of a Visual selection: its lines, and the chars on its last one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Extent {
+    mode: Mode,
+    lines: usize,
+    chars: usize,
+    /// To the line's end (`$`).
+    to_end: bool,
 }
 
 /// Key presses as `Editor::key` gets them: the key and the text it types.
@@ -74,6 +86,10 @@ pub struct Vim {
     reg_prefix: bool,
     pub(crate) register: Option<char>,
     want_char: Option<fn(&mut Editor, char)>,
+    /// The last motion went nowhere, or found nothing: a macro stops there, as in Vim.
+    pub(crate) failed: bool,
+    /// Insert mode just indented a line nothing is typed on yet: leaving it takes the blanks away.
+    pub(crate) fresh_indent: bool,
     pub registers: HashMap<char, Reg>,
     last_find: Option<(char, bool, bool)>,
     /// Inputs since the last idle Normal state, with the buffer and its version when it started.
@@ -85,6 +101,8 @@ pub struct Vim {
     /// Insert with a count (`3ix`): times, where the typed text starts, and whether each copy
     /// goes on its own line (`3O`).
     pub(crate) insert: Option<(usize, usize, bool)>,
+    /// In Visual mode: how many inputs `rec` had before the command in progress, and the selection then.
+    visual_at: Option<(usize, Extent)>,
     /// Keys of an unfinished command (`"a2d`), for the status line.
     pub pending: String,
     /// Replace mode: where each char was typed and the char it overwrote (None: appended).
@@ -107,6 +125,7 @@ pub struct Vim {
     pub(crate) mc_mode: Mode,
     pub(crate) mc_buf: usize,
     pub(crate) mc_step: usize,
+    pub(crate) mc_fresh: bool,
     pub(crate) mc_replaying: bool,
 }
 
@@ -135,6 +154,13 @@ impl Ctx<'_> {
         self.rope.line_to_char(l) + line_len(self.rope, l)
     }
 
+    /// `j` and `k`: as `vertical`, but they fail at the buffer's edge (`dk` on the first line deletes nothing).
+    fn lines(&self, delta: isize) -> Target {
+        let (row, last) = (self.buf.row_of(self.line) as isize, self.buf.row_of(motion::last_line(self.rope)) as isize);
+        let room = if delta < 0 { row } else { last - row };
+        if room <= 0 { None } else { self.vertical(delta) }
+    }
+
     /// `delta` screen rows up or down: a closed fold counts as one row.
     pub(crate) fn vertical(&self, delta: isize) -> Target {
         let last = self.buf.row_of(motion::last_line(self.rope));
@@ -154,7 +180,8 @@ impl Ctx<'_> {
     fn word_next(&self, big: bool) -> Target {
         // `cw` on a word changes to its end, like `ce`.
         if self.op == Some(Op::Change) && self.rope.get_char(self.head).is_some_and(|c| !c.is_whitespace()) {
-            return Some((self.repeat(|i| motion::word_end(self.rope, i, big)), None, Kind::Inclusive));
+            let first = motion::change_end(self.rope, self.head, big);
+            return Some(((1..self.n).fold(first, |i, _| motion::word_end(self.rope, i, big)), None, Kind::Inclusive));
         }
         let (mut i, mut prev) = (self.head, self.head);
         for _ in 0..self.n {
@@ -348,9 +375,18 @@ impl Editor {
             // Keys a macro or `.` replays are repeated at the cursors as the `@a` or `.` they came from.
             let mc = !self.buf().cursors.is_empty() && !self.vim.mc_replaying && !self.vim.replaying && self.vim.macro_depth == 0;
             if mc && self.vim.mc_keys.is_empty() {
-                (self.vim.mc_mode, self.vim.mc_buf, self.vim.mc_step, self.vim.mc_local) = (self.vim.mode, self.view().buf, self.buf().step(), false);
+                (self.vim.mc_mode, self.vim.mc_buf, self.vim.mc_step, self.vim.mc_local, self.vim.mc_fresh) = (self.vim.mode, self.view().buf, self.buf().step(), false, self.vim.fresh_indent);
+            }
+            if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && self.idle() {
+                self.vim.visual_at = Some((self.vim.rec.as_ref().map_or(0, |r| r.0.len()), self.extent()));
             }
             self.dispatch(key, text);
+            if !matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)
+                && let Some((at, extent)) = self.vim.visual_at.take()
+                && let Some((rec, ..)) = &mut self.vim.rec
+            {
+                rec.splice(..at.min(rec.len()), [Input::Select(extent)]);
+            }
             if mc {
                 self.mc_after(key, text);
             }
@@ -490,9 +526,11 @@ impl Editor {
         let v = self.view();
         let rope = &self.buf().rope;
         let (l, col) = line_col(rope, v.sel.head);
+        let last = motion::last_line(rope);
+        let (l, col) = if l > last { (last, usize::MAX) } else { (l, col) }; // what follows the last line break is no line
         let n = line_len(rope, l);
-        if n > 0 && col >= n {
-            let head = rope.line_to_char(l) + n - 1;
+        if col >= n.max(1) {
+            let head = rope.line_to_char(l) + n.saturating_sub(1);
             let anchor = if self.vim.mode == Mode::Normal { head } else { v.sel.anchor };
             self.views[self.focus].sel = Sel { anchor, head };
         }
@@ -509,9 +547,31 @@ impl Editor {
             match i {
                 Input::Key(k) => self.key(&k, None),
                 Input::Text(t) => self.key("", Some(&t)),
+                Input::Select(x) => self.select_extent(x),
             }
         }
         self.vim.replaying = false;
+    }
+
+    fn extent(&self) -> Extent {
+        let r = self.view().sel.range();
+        let rope = &self.buf().rope;
+        let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end));
+        let from = if a == b { r.start } else { rope.line_to_char(b) };
+        Extent { mode: self.vim.mode, lines: b - a, chars: r.end - from, to_end: self.view().want_col == Some(usize::MAX) }
+    }
+
+    /// Selects as much from the cursor on as `x` says, as far as the text goes.
+    fn select_extent(&mut self, x: Extent) {
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let l = (rope.char_to_line(head) + x.lines).min(motion::last_line(rope));
+        let from = if x.lines == 0 { head } else { rope.line_to_char(l) };
+        let end = rope.line_to_char(l) + line_len(rope, l).saturating_sub(1);
+        let to = if x.to_end { end } else { (from + x.chars).min(end) };
+        self.vim.mode = x.mode;
+        self.set_sel(Sel { anchor: head, head: to.max(from.min(end)) });
+        self.views[self.focus].want_col = x.to_end.then_some(usize::MAX);
     }
 
     /// `q` then a register: a-z or 0-9; A-Z appends to a-z.
@@ -529,19 +589,25 @@ impl Editor {
     fn play_macro(&mut self, c: char) {
         let r = if c == '@' { self.vim.last_macro } else { Some(c.to_ascii_lowercase()) };
         let Some(keys) = r.and_then(|r| self.vim.macros.get(&r)).cloned() else {
+            self.vim.failed = true;
             return self.message = format!("no macro in @{c}");
         };
-        // A macro that plays itself would never end: nothing here fails the way Vim's motions do.
+        // One that plays itself ends when a motion fails; without a motion it never would.
         if self.vim.macro_depth >= 100 {
+            self.vim.failed = true;
             return self.message = "macros nested over 100 deep: stopped".into();
         }
         let n = self.vim.count.take().unwrap_or(1);
         self.vim.last_macro = r;
         self.vim.rec = None; // `.` repeats the macro's last change, not the macro
         self.vim.macro_depth += 1;
-        for _ in 0..n {
+        'plays: for _ in 0..n {
             for (k, t) in &keys {
+                self.vim.failed = false;
                 self.key(k, t.as_deref());
+                if self.vim.failed {
+                    break 'plays;
+                }
             }
         }
         self.vim.macro_depth -= 1;
@@ -561,7 +627,7 @@ impl Editor {
         let rope = &self.buf().rope;
         let (line, col) = line_col(rope, v.sel.head);
         let ctx = Ctx { rope, buf: self.buf(), head: v.sel.head, line, col, want: v.want_col, n, explicit, rows: v.rows.max(1), op: op.map(|o| o.0) };
-        let Some((to, want, kind)) = f(&ctx) else { return };
+        let Some((to, want, kind)) = f(&ctx) else { return self.vim.failed = true };
         let head = ctx.head;
         let len = rope.len_chars();
         match op {
@@ -602,13 +668,68 @@ impl Editor {
     fn repeat_find(&mut self, reverse: bool) {
         match self.vim.last_find {
             Some((ch, fwd, till)) => self.find(ch, fwd != reverse, till, true),
-            None => self.cancel(),
+            None => self.fail(),
         }
     }
 
+    /// Gives the command up, and stops a macro.
+    pub(crate) fn fail(&mut self) {
+        self.cancel();
+        self.vim.failed = true;
+    }
+
     fn textobj(&mut self, f: fn(&Rope, usize) -> Option<Range<usize>>) {
-        let Some(r) = f(&self.buf().rope, self.view().sel.head) else { return self.cancel() };
+        let Some(r) = f(&self.buf().rope, self.view().sel.head) else { return self.fail() };
         self.use_object(r, false);
+    }
+
+    /// A Visual selection that a text object grows (more than the char it starts with).
+    fn grown(&self) -> Option<Sel> {
+        Some(self.view().sel).filter(|s| self.vim.op.is_none() && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && s.head > s.anchor)
+    }
+
+    /// `iw` `aw` `iW` `aW`, count of them; in Visual mode the next ones after the selection.
+    fn word_obj(&mut self, around: bool, big: bool) {
+        let n = self.take_count().0;
+        let rope = &self.buf().rope;
+        let sel = self.grown();
+        let Some(r) = motion::word_object(rope, sel.map_or(self.view().sel.head, |s| s.head + 1).min(rope.len_chars()), around, big, n) else { return self.fail() };
+        self.use_object(sel.map_or(r.start, |s| s.anchor)..r.end, false);
+    }
+
+    /// `i(` and friends, the `count`th pair around; in Visual mode the next one out of the selected.
+    /// What is inside braces on lines of their own is those lines, so `ci{` leaves the braces there.
+    fn pair_obj(&mut self, open: char, close: char, around: bool) {
+        let n = self.take_count().0;
+        let rope = &self.buf().rope;
+        let sel = self.grown();
+        let inside = |p: &Range<usize>| {
+            let (mut a, b) = (p.start + 1, p.end - 1);
+            let first = rope.char(a) == '\n';
+            let ls = rope.line_to_char(rope.char_to_line(b));
+            let own = ls > a && rope.slice(ls..b).chars().all(|c| c == ' ' || c == '\t');
+            a += (first && own) as usize;
+            match own {
+                true if a >= ls => (p.start + 1..b, false), // nothing between them
+                true if first => (a..ls, true),
+                true => (a..ls - 1, false),
+                false => (a..b, false),
+            }
+        };
+        let object = |p: &Range<usize>| if around { (p.clone(), false) } else { inside(p) };
+        let mut pair = motion::pair_object(rope, sel.map_or(self.view().sel.head, |s| s.anchor), open, close, true);
+        let mut left = n - 1;
+        while let Some(p) = &pair {
+            let r = object(p).0;
+            let taken = sel.is_some_and(|s| s.anchor <= r.start && r.end <= s.head + 1);
+            if !taken && left == 0 {
+                break;
+            }
+            left -= !taken as usize;
+            pair = motion::pair_around(rope, p, open, close);
+        }
+        let Some((r, lines)) = pair.map(|p| object(&p)) else { return self.fail() };
+        self.use_object(r, lines);
     }
 
     /// Applies the pending operator to a text object, or selects it in Visual mode.
@@ -634,7 +755,7 @@ impl Editor {
         });
         let Some(r) = r.filter(|r| !r.is_empty()) else {
             self.message = format!("no {} here", name.split('.').next().unwrap_or(name));
-            return self.cancel();
+            return self.fail();
         };
         let rope = &self.buf().rope;
         let (first, last) = (rope.char_to_line(r.start), rope.char_to_line(r.end - 1));
@@ -653,7 +774,9 @@ impl Editor {
         if self.vim.mode == Mode::VisualLine {
             (line_range(rope, rope.char_to_line(r.start), rope.char_to_line(r.end)), true)
         } else {
-            (r.start..(r.end + 1).min(rope.len_chars()), false)
+            // After `$` with the line break.
+            let nl = self.view().want_col == Some(usize::MAX) && line_len(rope, rope.char_to_line(r.end)) == line_col(rope, r.end).1 + 1;
+            (r.start..(r.end + 1 + nl as usize).min(rope.len_chars()), false)
         }
     }
 
@@ -746,6 +869,7 @@ impl Editor {
                     r.end -= 1;
                 }
                 self.vim.mode = Mode::Insert;
+                self.vim.fresh_indent = linewise;
                 let at = r.start + fill.chars().count();
                 self.edit_at(r, &fill, at, None);
             }
@@ -806,21 +930,24 @@ impl Editor {
         let n = self.vim.count.take().unwrap_or(1);
         let Some(reg) = self.read_register(name).filter(|r| !r.text.is_empty()) else {
             self.message = format!("register {name} is empty");
+            self.vim.failed = true;
             return;
         };
         let bi = self.view().buf;
         self.buffers[bi].seal();
         if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
-            // Replace the selection; what it held goes to the registers like a delete.
+            // Replace the selection; what it held goes to the registers like a delete, except with `P`.
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
             let old: String = self.buf().rope.slice(r.clone()).into();
-            self.store(Op::Delete, old, linewise);
+            if !before {
+                self.store(Op::Delete, old, linewise);
+            }
             let mut text = reg.text.repeat(n);
             if linewise && !reg.linewise {
                 text.push('\n');
             } else if !linewise && reg.linewise {
-                text.pop();
+                text.insert(0, '\n'); // lines stay lines
             }
             let at = r.start;
             return self.edit_at(r, &text, at, None);
@@ -869,6 +996,7 @@ impl Editor {
             }
         }
         let was = self.vim.mode;
+        self.drop_fresh_indent();
         if was == Mode::Normal && self.idle() {
             self.mc_clear();
         }
@@ -881,6 +1009,20 @@ impl Editor {
         let (_, col) = line_col(&self.buf().rope, head);
         self.views[self.focus].want_col = None;
         self.set_sel(Sel::at(if was.is_typing() && col > 0 { head - 1 } else { head }));
+    }
+
+    /// Takes away the indentation of a line left with nothing typed on it.
+    pub(crate) fn drop_fresh_indent(&mut self) {
+        if !std::mem::take(&mut self.vim.fresh_indent) {
+            return;
+        }
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let l = rope.char_to_line(head);
+        let (start, end) = (rope.line_to_char(l), rope.line_to_char(l) + line_len(rope, l));
+        if head == end && start < end && motion::first_non_blank(rope, l) == end {
+            self.edit_at(start..end, "", start, None);
+        }
     }
 
     /// Enters Replace mode, or switches between Insert and Replace (the Insert key).
@@ -949,6 +1091,7 @@ impl Editor {
             let ind = self.indent_for(end, l + 1, false, &base);
             self.enter_insert(Some(end));
             self.edit_at(end..end, &format!("\n{ind}"), end + 1 + ind.chars().count(), None);
+            self.vim.fresh_indent = true;
         } else {
             let start = rope.line_to_char(l);
             let ind = self.indent_for(motion::first_non_blank(rope, l), l, false, &base);
@@ -957,6 +1100,7 @@ impl Editor {
                 i.2 = true;
             }
             self.edit_at(start..start, &format!("{ind}\n"), start + ind.chars().count(), None);
+            self.vim.fresh_indent = true;
         }
     }
 
@@ -1403,6 +1547,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("mode.visual_line", |e| e.visual(Mode::VisualLine)),
         ("visual.swap_ends", |e| {
             let s = e.view().sel;
+            e.views[e.focus].want_col = None;
             e.set_sel(Sel { anchor: s.head, head: s.anchor });
         }),
         ("edit.open_below", |e| e.open_line(true)),
@@ -1422,6 +1567,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             e.vim.op = Some((Op::Yank, e.vim.count.take()));
             e.operator(Op::Yank);
         }),
+        ("edit.yank_to_line_end", |e| e.op_motion(Op::Yank, "motion.line_end")),
         ("edit.substitute_line", |e| {
             e.vim.op = Some((Op::Change, e.vim.count.take()));
             e.operator(Op::Change);
@@ -1444,10 +1590,10 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             e.vim.rec = None;
             e.vim.repeat = Some(e.vim.count.take());
         }),
-        ("motion.left", |e| e.go(|c| ex(c.head.saturating_sub(c.n).max(c.rope.line_to_char(c.line))))),
-        ("motion.right", |e| e.go(|c| ex((c.head + c.n).min(c.line_end(c.line))))),
-        ("motion.down", |e| e.go(|c| c.vertical(c.n as isize))),
-        ("motion.up", |e| e.go(|c| c.vertical(-(c.n as isize)))),
+        ("motion.left", |e| e.go(|c| if c.op.is_none() && c.col == 0 { None } else { ex(c.head.saturating_sub(c.n).max(c.rope.line_to_char(c.line))) })),
+        ("motion.right", |e| e.go(|c| if c.op.is_none() && c.head + 1 >= c.line_end(c.line) { None } else { ex((c.head + c.n).min(c.line_end(c.line))) })),
+        ("motion.down", |e| e.go(|c| c.lines(c.n as isize))),
+        ("motion.up", |e| e.go(|c| c.lines(-(c.n as isize)))),
         ("motion.word_next", |e| e.go(|c| c.word_next(false))),
         ("motion.big_word_next", |e| e.go(|c| c.word_next(true))),
         ("motion.word_end", |e| e.go(|c| Some((c.repeat(|i| motion::word_end(c.rope, i, false)), None, Inclusive)))),
@@ -1477,31 +1623,35 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.match_pair", |e| e.go(|c| motion::match_pair(c.rope, c.head).map(|i| (i, None, Inclusive)))),
         ("motion.repeat_find", |e| e.repeat_find(false)),
         ("motion.repeat_find_back", |e| e.repeat_find(true)),
-        ("textobj.inner_word", |e| e.textobj(|r, i| motion::word_object(r, i, false, false))),
-        ("textobj.a_word", |e| e.textobj(|r, i| motion::word_object(r, i, true, false))),
-        ("textobj.inner_big_word", |e| e.textobj(|r, i| motion::word_object(r, i, false, true))),
-        ("textobj.a_big_word", |e| e.textobj(|r, i| motion::word_object(r, i, true, true))),
+        ("textobj.inner_word", |e| e.word_obj(false, false)),
+        ("textobj.a_word", |e| e.word_obj(true, false)),
+        ("textobj.inner_big_word", |e| e.word_obj(false, true)),
+        ("textobj.a_big_word", |e| e.word_obj(true, true)),
         ("textobj.inner_double_quote", |e| e.textobj(|r, i| motion::quote_object(r, i, '"', false))),
         ("textobj.a_double_quote", |e| e.textobj(|r, i| motion::quote_object(r, i, '"', true))),
         ("textobj.inner_single_quote", |e| e.textobj(|r, i| motion::quote_object(r, i, '\'', false))),
         ("textobj.a_single_quote", |e| e.textobj(|r, i| motion::quote_object(r, i, '\'', true))),
         ("textobj.inner_backtick", |e| e.textobj(|r, i| motion::quote_object(r, i, '`', false))),
         ("textobj.a_backtick", |e| e.textobj(|r, i| motion::quote_object(r, i, '`', true))),
-        ("textobj.inner_paren", |e| e.textobj(|r, i| motion::pair_object(r, i, '(', ')', false))),
-        ("textobj.a_paren", |e| e.textobj(|r, i| motion::pair_object(r, i, '(', ')', true))),
-        ("textobj.inner_bracket", |e| e.textobj(|r, i| motion::pair_object(r, i, '[', ']', false))),
-        ("textobj.a_bracket", |e| e.textobj(|r, i| motion::pair_object(r, i, '[', ']', true))),
-        ("textobj.inner_brace", |e| e.textobj(|r, i| motion::pair_object(r, i, '{', '}', false))),
-        ("textobj.a_brace", |e| e.textobj(|r, i| motion::pair_object(r, i, '{', '}', true))),
-        ("textobj.inner_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', false))),
-        ("textobj.a_angle", |e| e.textobj(|r, i| motion::pair_object(r, i, '<', '>', true))),
+        ("textobj.inner_paren", |e| e.pair_obj('(', ')', false)),
+        ("textobj.a_paren", |e| e.pair_obj('(', ')', true)),
+        ("textobj.inner_bracket", |e| e.pair_obj('[', ']', false)),
+        ("textobj.a_bracket", |e| e.pair_obj('[', ']', true)),
+        ("textobj.inner_brace", |e| e.pair_obj('{', '}', false)),
+        ("textobj.a_brace", |e| e.pair_obj('{', '}', true)),
+        ("textobj.inner_angle", |e| e.pair_obj('<', '>', false)),
+        ("textobj.a_angle", |e| e.pair_obj('<', '>', true)),
         ("textobj.a_function", |e| e.ts_object("function.outer")),
         ("textobj.inner_function", |e| e.ts_object("function.inner")),
         ("textobj.a_class", |e| e.ts_object("class.outer")),
         ("textobj.inner_class", |e| e.ts_object("class.inner")),
         ("textobj.a_parameter", |e| e.ts_object("parameter.outer")),
         ("textobj.inner_parameter", |e| e.ts_object("parameter.inner")),
-        ("command.line", |e| e.command_line("")),
+        ("command.line", |e| match e.vim.count.take() {
+            Some(n) if n > 1 => e.command_line(&format!(".,.+{}", n - 1)),
+            Some(_) => e.command_line("."),
+            None => e.command_line(""),
+        }),
         ("palette.open", |e| e.open_palette(PaletteKind::Commands)),
         ("help.keymap", |e| {
             // The keys in effect here: the file manager's, or the chain of the buffer and mode it was opened from.
@@ -1594,6 +1744,55 @@ mod tests {
 
     fn cursor(e: &Editor) -> (usize, usize) {
         line_col(&e.buf().rope, e.view().sel.head)
+    }
+
+    /// Types `keys` into `src`; what is left matches what `nvim --clean` leaves.
+    fn as_nvim(src: &str, cases: &[(&str, &str)]) {
+        for (k, want) in cases {
+            let mut e = ed(src);
+            keys(&mut e, k);
+            assert_eq!(text(&e), *want, "{k}");
+        }
+    }
+
+    #[test]
+    fn keys_do_what_they_do_in_neovim() {
+        as_nvim("i = 0\nb c d\n", &[
+            ("cwX<esc>", "X = 0\nb c d\n"),
+            ("j2cwX<esc>", "i = 0\nX d\n"),
+            ("dk", "i = 0\nb c d\n"),
+            ("jdj", "i = 0\nb c d\n"),
+            ("d9j", ""),
+            ("xxx3u", "i = 0\nb c d\n"),
+            ("xxx3u2<C-r>", "= 0\nb c d\n"),
+            ("}iX<esc>", "i = 0\nb c Xd\n"),
+            ("jd2aw", "i = 0\nd\n"),
+            ("jd3iw", "i = 0\n d\n"),
+            ("jviwiwd", "i = 0\n c d\n"),
+            ("jvawawd", "i = 0\nd\n"),
+            ("yiwjviwPwviwP", "i = 0\ni i d\n"),
+            ("yyjviwp", "i = 0\n\ni = 0\n c d\n"),
+            ("v$d", "b c d\n"),
+            ("vlxj0.", "= 0\nc d\n"),
+            ("2:s/$/;/<cr>", "i = 0;\nb c d;\n"),
+        ]);
+        as_nvim("f() {\n    a;\n    b;\n}\n", &[
+            ("jci{X<esc>", "f() {\n    X\n}\n"),
+            ("jdi{", "f() {\n}\n"),
+            ("j>i{", "f() {\n        a;\n        b;\n}\n"),
+            ("jo<esc>", "f() {\n    a;\n\n    b;\n}\n"),
+            ("jA<cr><cr>x<esc>", "f() {\n    a;\n\n    x\n    b;\n}\n"),
+            ("jcc<esc>", "f() {\n\n    b;\n}\n"),
+            ("qaA!<esc>jq9@a", "f() {!\n    a;!\n    b;!\n}!\n"),
+            ("jYP", "f() {\n    a;    a;\n    b;\n}\n"),
+            ("2/;<cr>x", "f() {\n    a;\n    b\n}\n"),
+        ]);
+        as_nvim("(a (b) [c, [d]])\nx = \"s t\" + 1\n", &[
+            ("fbd2i(", "()\nx = \"s t\" + 1\n"),
+            ("fbva(i(d", "()\nx = \"s t\" + 1\n"),
+            ("fdd2a[", "(a (b) )\nx = \"s t\" + 1\n"),
+            ("jfsda\"", "(a (b) [c, [d]])\nx = + 1\n"),
+        ]);
     }
 
     #[test]

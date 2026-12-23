@@ -202,8 +202,8 @@ impl Registry {
             ("edit.delete", |e| e.delete(true)),
             ("edit.newline", Editor::newline),
             ("edit.indent", Editor::indent),
-            ("edit.undo", |e| e.undo(false)),
-            ("edit.redo", |e| e.undo(true)),
+            ("edit.undo", |e| (0..e.vim.count.take().unwrap_or(1)).for_each(|_| e.undo(false))),
+            ("edit.redo", |e| (0..e.vim.count.take().unwrap_or(1)).for_each(|_| e.undo(true))),
             ("edit.copy", |e| e.copy(false)),
             ("edit.cut", |e| e.copy(true)),
             ("edit.paste", Editor::paste_clipboard),
@@ -350,6 +350,7 @@ impl Editor {
     pub fn type_text(&mut self, text: &str) {
         self.message.clear();
         self.armed = None;
+        self.vim.fresh_indent = false;
         if self.vim.mode == Mode::Insert && self.autopair(text) {
             return self.completion_typed(text);
         }
@@ -552,7 +553,7 @@ impl Editor {
     /// Newline indented for the code around it (`indent_for`); spaces after the cursor go. Between
     /// a bracket pair (`{|}`) the pair opens onto its own lines with the cursor indented inside.
     fn newline(&mut self) {
-        let r = self.view().sel.range();
+        let mut r = self.view().sel.range();
         let rope = &self.buf().rope;
         let (line, col) = motion::line_col(rope, r.start);
         let base: String = rope.line(line).chars().take(col).take_while(|c| *c == ' ' || *c == '\t').collect();
@@ -565,6 +566,9 @@ impl Editor {
         let unit = if base.contains('\t') || indent.contains('\t') { "\t" } else { "    " };
         let first = if pair { format!("{indent}{unit}") } else { indent.clone() };
         let text = if pair { format!("\n{first}\n{indent}") } else { format!("\n{first}") };
+        if std::mem::replace(&mut self.vim.fresh_indent, true) && base.chars().count() == col {
+            r.start -= col; // nothing typed on this line: its indentation goes
+        }
         self.edit_at(r.start..at, &text, r.start + 1 + first.chars().count(), None);
     }
 

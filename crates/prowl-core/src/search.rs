@@ -20,6 +20,8 @@ pub struct Search {
     /// The last pattern as typed, and whether `n` goes backward (`?`, `#`).
     last: Option<String>,
     backward: bool,
+    /// The count typed before the `/` or `?` being typed (`2/foo`).
+    count: Option<usize>,
     /// The last pattern compiled; its matches are highlighted while `highlight` is set.
     pub regex: Option<Regex>,
     pub highlight: bool,
@@ -179,6 +181,7 @@ impl Editor {
             return self.cancel();
         }
         self.search.backward = !forward;
+        self.vim.count = self.search.count.take();
         if let Some(p) = self.preview() {
             p.find = None; // a new search starts at what is in view
         }
@@ -191,7 +194,7 @@ impl Editor {
     fn search_go(&mut self, reverse: bool, from: Option<usize>) {
         let Some(re) = self.search.regex.clone() else {
             self.message = "no previous pattern".into();
-            return self.cancel();
+            return self.fail();
         };
         self.search.highlight = true;
         let forward = self.search.backward == reverse;
@@ -242,7 +245,7 @@ impl Editor {
         let rope = &self.buf().rope;
         let Some(std::ops::Range { start: s, end: e }) = word_at(rope, self.view().sel.head) else {
             self.message = "no identifier under cursor".into();
-            return self.cancel();
+            return self.fail();
         };
         let pat = format!(r"\<{}\>", rope.slice(s..e));
         if !self.set_pattern(&pat, false) {
@@ -481,8 +484,14 @@ impl Editor {
 pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
     use crate::palette::Kind as P;
     let cmds: &[(&'static str, crate::editor::Command)] = &[
-        ("search.forward", |e| e.open_palette(P::Search)),
-        ("search.backward", |e| e.open_palette(P::SearchBack)),
+        ("search.forward", |e| {
+            e.search.count = e.vim.count.take();
+            e.open_palette(P::Search);
+        }),
+        ("search.backward", |e| {
+            e.search.count = e.vim.count.take();
+            e.open_palette(P::SearchBack);
+        }),
         ("search.next", |e| e.search_go(false, None)),
         ("search.prev", |e| e.search_go(true, None)),
         ("search.word_next", |e| e.search_word(true)),

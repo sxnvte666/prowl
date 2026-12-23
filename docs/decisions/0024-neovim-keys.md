@@ -1,0 +1,11 @@
+# 0024: Keys after Neovim
+
+2026-12-23. The owner's answers to a comparison of 820 key sequences typed into Prowl and into `nvim --clean` (0.12).
+
+- **Where Vim and Neovim differ, Neovim:** `Y` yanks to the line's end, Visual `P` keeps the register.
+- **A failed motion stops a macro,** which replaces decision 0008's "nothing fails mid-macro": `Vim::failed`, set by
+  `Editor::go`, text objects, searches and empty registers, read only by `play_macro`.
+- **`.` after a Visual command** acts on as much text as was selected (`Input::Select`), not on the same motions.
+- **`as_nvim` tables in modal.rs** hold what Neovim leaves; each row was run through it. Check new rows the same way.
+- **Kept as they are:** `gg`, `G`, `>>` and Ctrl+D go to the first non-blank (Vim's `startofline`; Neovim keeps the
+  column); `5dd` near the end deletes what is there; `dw` on an empty line deletes nothing; `3Rab` types once.

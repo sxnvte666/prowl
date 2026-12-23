@@ -148,6 +148,11 @@ pub fn word_end(rope: &Rope, i: usize, big: bool) -> usize {
     i
 }
 
+/// Where `cw` ends: as `e`, but the last char of a word is its own end.
+pub fn change_end(rope: &Rope, i: usize, big: bool) -> usize {
+    if rope.get_char(i + 1).is_none_or(|c| vclass(c, big) != vclass(rope.char(i), big)) { i } else { word_end(rope, i, big) }
+}
+
 /// `b`: start of the current or previous word; an empty line counts as a word.
 pub fn word_prev(rope: &Rope, i: usize, big: bool) -> usize {
     if i == 0 {
@@ -229,30 +234,44 @@ pub fn match_pair(rope: &Rope, i: usize) -> Option<usize> {
     Some(if ch == open { r.end - 1 } else { r.start })
 }
 
-/// `iw` / `aw`: the run of same-class chars at `i`; `around` adds trailing (else leading) blanks.
-pub fn word_object(rope: &Rope, i: usize, around: bool, big: bool) -> Option<std::ops::Range<usize>> {
+/// `iw` / `aw`, `n` of them: runs of same-class chars from the one at `i` on, on its line. `around`
+/// takes a word with the blanks after it (else before it), or from blanks on, them with the word after.
+pub fn word_object(rope: &Rope, i: usize, around: bool, big: bool, n: usize) -> Option<std::ops::Range<usize>> {
     let (line, _) = line_col(rope, i);
     let (start, end) = (rope.line_to_char(line), rope.line_to_char(line) + line_len(rope, line));
     if i >= end {
         return None;
     }
-    let k = vclass(rope.char(i), big);
-    let (mut a, mut b) = (i, i + 1);
-    while a > start && vclass(rope.char(a - 1), big) == k {
-        a -= 1;
-    }
-    while b < end && vclass(rope.char(b), big) == k {
-        b += 1;
-    }
-    if around && k != 0 {
-        let b0 = b;
-        while b < end && vclass(rope.char(b), big) == 0 {
+    let at = |i: usize| vclass(rope.char(i), big);
+    let run = |mut b: usize| {
+        let k = (b < end).then(|| at(b));
+        while b < end && Some(at(b)) == k {
             b += 1;
         }
-        if b == b0 {
-            while a > start && vclass(rope.char(a - 1), big) == 0 {
-                a -= 1;
+        b
+    };
+    let k = at(i);
+    let mut a = i;
+    while a > start && at(a - 1) == k {
+        a -= 1;
+    }
+    let mut b = i;
+    let mut blanks = false; // taken after the last word
+    for _ in 0..n {
+        if b >= end {
+            break;
+        }
+        b = run(b);
+        if around {
+            blanks = k == 0 || (b < end && at(b) == 0);
+            if blanks {
+                b = run(b);
             }
+        }
+    }
+    if around && !blanks {
+        while a > start && at(a - 1) == 0 {
+            a -= 1;
         }
     }
     Some(a..b)
@@ -267,6 +286,19 @@ pub fn pair_object(rope: &Rope, i: usize, open: char, close: char, around: bool)
         let next = (i..end).find(|&j| rope.char(j) == open)?;
         enclosing_pair(rope, next, open, close, around)
     })
+}
+
+/// The pair around the pair `p` (its brackets included).
+pub fn pair_around(rope: &Rope, p: &std::ops::Range<usize>, open: char, close: char) -> Option<std::ops::Range<usize>> {
+    let mut i = p.start;
+    loop {
+        // From a closing bracket this finds the pair it closes, which is beside `p`: go on before it.
+        let q = enclosing_pair(rope, i.checked_sub(1)?, open, close, true)?;
+        if q.end >= p.end {
+            return Some(q);
+        }
+        i = q.start;
+    }
 }
 
 fn enclosing_pair(rope: &Rope, i: usize, open: char, close: char, around: bool) -> Option<std::ops::Range<usize>> {
@@ -320,7 +352,15 @@ pub fn quote_object(rope: &Rope, i: usize, q: char, around: bool) -> Option<std:
         escaped = c == '\\' && !escaped;
     }
     let (a, b) = quotes.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).find(|&(a, b)| col <= b || a > col)?;
-    Some(if around { start + a..start + b + 1 } else { start + a + 1..start + b })
+    if !around {
+        return Some(start + a + 1..start + b);
+    }
+    // With the blanks after it, else those before it.
+    let blank = |i: usize| matches!(rope.char(i), ' ' | '\t');
+    let end = start + line_len(rope, line);
+    let after = (start + b + 1..end).take_while(|&i| blank(i)).count();
+    let before = if after == 0 { (start..start + a).rev().take_while(|&i| blank(i)).count() } else { 0 };
+    Some(start + a - before..start + b + 1 + after)
 }
 
 #[cfg(test)]
@@ -399,7 +439,7 @@ mod tests {
     fn text_objects() {
         let r = Rope::from_str("f(a, (b)) \"x \\\" y\" z");
         let s = |o: Option<std::ops::Range<usize>>| o.map(|o| r.slice(o).to_string());
-        assert_eq!(s(word_object(&r, 0, false, false)), Some("f".into()));
+        assert_eq!(s(word_object(&r, 0, false, false, 1)), Some("f".into()));
         assert_eq!(s(pair_object(&r, 2, '(', ')', false)), Some("a, (b)".into()));
         assert_eq!(s(pair_object(&r, 6, '(', ')', true)), Some("(b)".into()));
         assert_eq!(s(pair_object(&r, 8, '(', ')', false)), Some("a, (b)".into()), "on the closing paren");
@@ -407,9 +447,9 @@ mod tests {
         let r2 = Rope::from_str("x = [1]\n[2]");
         assert_eq!(pair_object(&r2, 7, '[', ']', false), None, "not past the line end");
         assert_eq!(s(quote_object(&r, 0, '"', false)), Some("x \\\" y".into()), "next string, escapes skipped");
-        assert_eq!(s(quote_object(&r, 12, '"', true)), Some("\"x \\\" y\"".into()));
+        assert_eq!(s(quote_object(&r, 12, '"', true)), Some("\"x \\\" y\" ".into()), "with the blank after it");
         let r = Rope::from_str("foo  bar");
-        assert_eq!(word_object(&r, 0, true, false), Some(0..5));
-        assert_eq!(word_object(&r, 6, true, false), Some(3..8), "no trailing blank: take leading");
+        assert_eq!(word_object(&r, 0, true, false, 1), Some(0..5));
+        assert_eq!(word_object(&r, 6, true, false, 1), Some(3..8), "no trailing blank: take leading");
     }
 }

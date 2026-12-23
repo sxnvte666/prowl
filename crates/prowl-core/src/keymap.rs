@@ -605,7 +605,7 @@ impl Default for Keymaps {
             ("X", "edit.delete_char_back"),
             ("D", "edit.delete_to_line_end"),
             ("C", "edit.change_to_line_end"),
-            ("Y", "edit.yank_line"),
+            ("Y", "edit.yank_to_line_end"),
             ("s", "edit.substitute_char"),
             ("S", "edit.substitute_line"),
             ("r", "edit.replace_char"),
@@ -779,7 +779,7 @@ impl Default for Keymaps {
             (">", "op.indent"),
             ("<", "op.outdent"),
             ("p", "edit.paste_after"),
-            ("P", "edit.paste_after"),
+            ("P", "edit.paste_before"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),
