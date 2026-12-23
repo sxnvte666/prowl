@@ -242,7 +242,11 @@ Tab bar: each pane's own tabs, scrolled with the wheel or a sideways swipe over 
 Line numbers: `ui.line_numbers = "relative"` (the default: the cursor line's number, distances
 elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`; git marks
 `gutter.diff.add`, `gutter.diff.change`, `gutter.diff.delete`.
-Corners: `ui.radius` (default 6) for popups, panels, chips and key caps; `ui.rounded = false` makes
+What floats (palette, popups, file manager) is a sheet: `ui.sheet_radius` (18), its selected row
+`ui.row_radius` (10), a soft shadow of `popup.shadow` with `ui.shadow_size` (blur, 40),
+`ui.shadow_y` (14) and `ui.shadow_opacity` (0.45; 0: none). It rises in for `anim.popup_ms` (160)
+and sinks out for `anim.popup_out_ms` (240).
+Corners: `ui.radius` (default 6) for panels, chips and key caps; `ui.rounded = false` makes
 every corner square, the gutter's git marks included.
 Terminal: `terminal.black` … `terminal.white` and `terminal.bright_black` … `terminal.bright_white`
 (the 16 colors programs pick from; bright ones fall back to the plain ones), `terminal.fg`,

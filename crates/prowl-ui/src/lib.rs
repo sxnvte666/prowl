@@ -509,7 +509,7 @@ impl StatusBar {
                 }
                 None => self.fade.target = 0.0,
             }
-            animating |= self.fade.step(dt, theme.popup_anim_ms); // not `=`: that dropped the tab bar's glide
+            animating |= self.fade.step(dt, theme.fade_ms(&self.fade)); // not `=`: that dropped the tab bar's glide
             let open = self.fade.target == 1.0;
             let hover = self.shown.as_ref().map(|(h, line)| {
                 let mut fp = p.clone();
@@ -534,14 +534,14 @@ impl StatusBar {
                     self.fm_dir = Some(fm.dir.clone());
                     self.fm.snap = true; // another directory: its selection does not glide from the last one's
                 }
-                let mut fp = p.with_clip_rect(room); // it rises from under the status line
+                let mut fp = p.clone();
                 fp.multiply_opacity(self.fm.fade.value);
                 let room = room.translate(Vec2::new(0.0, (1.0 - self.fm.fade.value) * theme.padding / 2.0));
                 animating |= draw_files(&fp, room, theme, &font, fm, files_menu, &mut self.fm, &mut self.fm_hits, &mut self.fm_image, dt);
                 if files.is_none() {
                     self.fm_hits = Hits::default();
                 }
-                animating |= self.fm.fade.step(dt, theme.popup_anim_ms);
+                animating |= self.fm.fade.step(dt, theme.fade_ms(&self.fm.fade));
             } else {
                 (self.fm_dir, self.fm_hits) = (None, Hits::default());
             }
@@ -555,7 +555,7 @@ impl StatusBar {
                 if palette.is_none() {
                     self.pal_hits = Hits::default();
                 }
-                animating |= self.pal.fade.step(dt, theme.popup_anim_ms);
+                animating |= self.pal.fade.step(dt, theme.fade_ms(&self.pal.fade));
             } else {
                 self.pal_hits = Hits::default();
             }
@@ -568,7 +568,7 @@ impl StatusBar {
                     let ppp = ui.ctx().pixels_per_point();
                     let at = Pos2::new(m.at[0], m.at[1]) / ppp + Vec2::new(0.0, (1.0 - self.ctx_menu.fade.value) * theme.padding / 2.0);
                     animating |= draw_menu(&fp, room, at, theme, &font, m, &mut self.ctx_menu, &mut self.menu_hits, dt);
-                    animating |= self.ctx_menu.fade.step(dt, theme.popup_anim_ms);
+                    animating |= self.ctx_menu.fade.step(dt, theme.fade_ms(&self.ctx_menu.fade));
                     if menu.is_none() {
                         self.menu_hits = Hits::default();
                     }
@@ -621,9 +621,19 @@ fn place(room: Rect, line: Rect, size: Vec2) -> Rect {
     Rect::from_min_size(Pos2::new(x, y), size)
 }
 
-fn frame(p: &egui::Painter, r: Rect, theme: &Theme) {
-    p.rect_filled(r, theme.radius, color(theme.popup_bg));
-    p.rect_stroke(r, theme.radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+/// What floats over the text: a rounded sheet on a soft shadow.
+fn sheet(p: &egui::Painter, r: Rect, theme: &Theme) {
+    if theme.shadow_opacity > 0.0 {
+        let shadow = egui::Shadow { offset: [0, theme.shadow_y as i8], blur: theme.shadow_size as u8, spread: 0, color: color(theme.popup_shadow).gamma_multiply(theme.shadow_opacity) };
+        p.add(shadow.as_shape(r, theme.sheet_radius));
+    }
+    p.rect_filled(r, theme.sheet_radius, color(theme.popup_bg));
+    p.rect_stroke(r, theme.sheet_radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+}
+
+/// The highlight of the selected row `r` of a sheet, off its edges.
+fn selected_row(p: &egui::Painter, r: Rect, theme: &Theme) {
+    p.rect_filled(r.shrink2(Vec2::new(theme.padding / 2.0, 0.0)), theme.row_radius, color(theme.popup_selected));
 }
 
 /// One line of text cut to `width` with an ellipsis.
@@ -663,8 +673,8 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
         if g.fade.value == 0.0 || g.snap {
             width.value = w;
         }
-        moving = g.to(rh * rows as f32, first, c.menu.selected, dt, theme) | width.step(dt, theme.popup_anim_ms);
-        (shown.line, shown.size, shown.first) = (Some(line), Vec2::new(w, rh * rows as f32), (g.scroll.value as usize).min(n - 1));
+        moving = g.to(rh * rows as f32 + pad, first, c.menu.selected, dt, theme) | width.step(dt, theme.popup_anim_ms);
+        (shown.line, shown.size, shown.first) = (Some(line), Vec2::new(w, rh * rows as f32 + pad), (g.scroll.value as usize).min(n - 1));
         shown.rows.clear();
         shown.rows.extend(c.menu.matches[shown.first..].iter().take(rows + 1).map(|(i, matched)| {
             let item = &c.items[*i];
@@ -684,7 +694,7 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
     } else {
         g.fade.target = 0.0;
     }
-    moving |= g.fade.step(dt, theme.popup_anim_ms);
+    moving |= g.fade.step(dt, theme.fade_ms(&g.fade));
     let Some(line) = shown.line else { return moving };
     if g.fade.value == 0.0 && c.is_none() {
         *shown = CompletionRows::default();
@@ -699,14 +709,16 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
     let r = r.translate(Vec2::new(0.0, (1.0 - g.fade.value) * pad / 2.0));
     let mut p = p.clone();
     p.multiply_opacity(g.fade.value);
-    frame(&p, r, theme);
+    sheet(&p, r, theme);
     let p = p.with_clip_rect(r.shrink(theme.border_width).intersect(p.clip_rect()));
-    let row_y = |i: f32| r.top() + rh * (i - g.scroll.value);
+    let list = r.shrink2(Vec2::new(0.0, pad / 2.0));
+    let p = p.with_clip_rect(list.intersect(p.clip_rect()));
+    let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
     if c.is_some() {
-        let rows = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(shown.size.y)));
+        let rows = Rect::from_min_size(list.min, Vec2::new(r.width(), list.height().min(shown.size.y - pad)));
         hits.rows = Some((rows, rh, row_y(0.0)));
     }
-    p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), row_y(g.sel.value)), Vec2::new(r.width(), rh)).shrink(theme.border_width), theme.radius, color(theme.popup_selected));
+    selected_row(&p, Rect::from_min_size(Pos2::new(r.left(), row_y(g.sel.value)), Vec2::new(r.width(), rh)), theme);
     for (k, (label, detail)) in shown.rows.iter().enumerate() {
         let cy = row_y((shown.first + k) as f32) + rh / 2.0;
         p.galley(Pos2::new(r.left() + pad, cy - label.size().y / 2.0), label.clone(), color(theme.popup_text));
@@ -754,7 +766,7 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
     let height = 2.5 * pad + blocks.iter().map(|b| b.as_ref().map_or(rule_h, |g| g.size().y)).sum::<f32>();
     let space = (room.bottom() - line.bottom()).max(line.top() - room.top()) - pad / 2.0;
     let r = place(room, line, Vec2::new(w, height.min(space)));
-    frame(p, r, theme);
+    sheet(p, r, theme);
     scroll.target = scroll.target.clamp(0.0, (height - r.height()).max(0.0));
     let moving = scroll.step(dt, theme.scroll_anim_ms);
     let p = p.with_clip_rect(r.shrink(theme.border_width));
@@ -795,7 +807,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let up = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
     let top = Pos2::new(screen.center().x - w / 2.0, screen.top() + theme.padding + g.pose.room(theme));
     let hints_h = if pal.hints.is_empty() { 0.0 } else { rh };
-    let foot = if rows > 0 { theme.padding / 4.0 } else { 0.0 } + hints_h; // keeps the last row off the rounded corners
+    let foot = if rows > 0 { theme.padding / 2.0 } else { 0.0 } + hints_h; // keeps the last row off the rounded corners
     let prompt = p.layout_no_wrap(pal.prompt().into(), font.clone(), color(theme.popup_muted));
     let input_x = top.x + theme.padding + prompt.size().x + theme.padding / 2.0;
     let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, top.x + w - theme.padding - input_x));
@@ -808,8 +820,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let moving = g.to(g.head.target + rh * rows as f32 + foot, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
     let frame = Rect::from_min_size(top, Vec2::new(w, g.height.value));
     let poked = g.pose.draw(p, frame, theme, dt);
-    p.rect_filled(frame, theme.radius, color(theme.popup_bg));
-    p.rect_stroke(frame, theme.radius, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
+    sheet(p, frame, theme);
     g.pose.draw_paws(p, frame, theme);
 
     let y = top.y + rh / 2.0;
@@ -850,7 +861,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     });
     hits.bar = bar;
     if !pal.matches.is_empty() {
-        p.rect_filled(Rect::from_min_size(Pos2::new(top.x, row_y(g.sel.value)), Vec2::new(w, rh)), 0.0, color(theme.popup_selected));
+        selected_row(&p, Rect::from_min_size(Pos2::new(top.x, row_y(g.sel.value)), Vec2::new(w, rh)), theme);
     }
     let first = g.scroll.value.floor() as usize;
     for (i, (item, matched)) in pal.matches.iter().enumerate().skip(first).take(rows + 1) {
@@ -937,16 +948,16 @@ fn draw_menu(p: &egui::Painter, room: Rect, at: Pos2, theme: &Theme, font: &Font
     let width = |t: &str, f: &FontId| p.layout_no_wrap(t.to_string(), f.clone(), Color32::PLACEHOLDER).size().x;
     let label_w = m.items.iter().map(|i| width(i.0, font)).fold(0.0, f32::max);
     let keys_w = m.items.iter().map(|i| width(&i.2, &mono)).fold(0.0, f32::max);
-    let size = Vec2::new(label_w + keys_w + 3.0 * pad, rh * m.items.len() as f32 + pad / 2.0);
+    let size = Vec2::new(label_w + keys_w + 3.0 * pad, rh * m.items.len() as f32 + pad);
     let x = if at.x + size.x > room.right() { at.x - size.x } else { at.x };
     let y = if at.y + size.y > room.bottom() { at.y - size.y } else { at.y };
     let r = Rect::from_min_size(Pos2::new(x.max(room.left()), y.max(room.top())), size);
-    frame(p, r, theme);
+    sheet(p, r, theme);
     let moving = g.to(size.y, 0, m.selected, dt, theme);
-    let top = r.top() + pad / 4.0;
+    let top = r.top() + pad / 2.0;
     *hits = Hits { card: Some(r), rows: Some((r, rh, top)), ..Hits::default() };
     let p = p.with_clip_rect(r.shrink(theme.border_width).intersect(p.clip_rect()));
-    p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), top + rh * g.sel.value), Vec2::new(r.width(), rh)), 0.0, color(theme.popup_selected));
+    selected_row(&p, Rect::from_min_size(Pos2::new(r.left(), top + rh * g.sel.value), Vec2::new(r.width(), rh)), theme);
     for (i, (label, _, keys)) in m.items.iter().enumerate() {
         let cy = top + rh * (i as f32 + 0.5);
         p.text(Pos2::new(r.left() + pad, cy), Align2::LEFT_CENTER, *label, font.clone(), color(theme.popup_text));
@@ -983,7 +994,7 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
     let moving = g.to(h, pal.selected.saturating_sub(rows - 1), pal.selected, dt, theme);
     // The list takes what the gliding height leaves between the header and the strip and hints.
     let r = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, screen.top() + pad), Vec2::new(w, g.height.value));
-    frame(p, r, theme);
+    sheet(p, r, theme);
     let p = &p.with_clip_rect(r.shrink(bw));
     let rule = |y: f32| p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(w, bw)), 0.0, color(theme.popup_border));
 
@@ -1062,8 +1073,7 @@ fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pa
     (hits.card, hits.rows) = (Some(r), Some((Rect::from_x_y_ranges(r.x_range(), top..=list_bottom), rh, row_y(0.0))));
     if !pal.matches.is_empty() {
         let bar = Rect::from_min_size(Pos2::new(r.left(), row_y(g.sel.value)), Vec2::new(w, rh));
-        p.rect_filled(bar, 0.0, color(theme.popup_selected));
-        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(theme.cursor_width, rh)), 0.0, color(theme.popup_accent));
+        selected_row(p, bar, theme);
     }
     let first = g.scroll.value.floor() as usize;
     for (i, (item, matched)) in pal.matches.iter().enumerate().skip(first).take(rows + 1) {
@@ -1164,7 +1174,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     let mono = FontId::monospace(theme.ui_font_size);
     let mut r = room.shrink(2.0 * pad);
     r.min.y = room.top() + theme.tabbar_height + pad; // under the tabs, not across them
-    frame(p, r, theme);
+    sheet(p, r, theme);
     let p = &p.with_clip_rect(r.shrink(bw).intersect(p.clip_rect()));
     let rule_h = |y: f32| p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), bw)), 0.0, color(theme.popup_border));
 
@@ -1265,7 +1275,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     for (i, e) in fm.parent.iter().enumerate().skip(pf).take(rows + 1) {
         let row_top = top + rh * (i - pf) as f32;
         if Some(i) == fm.parent_sel {
-            pc.rect_filled(Rect::from_min_size(Pos2::new(cols[0].left(), row_top), Vec2::new(cols[0].width(), rh)), 0.0, color(theme.popup_chip));
+            pc.rect_filled(Rect::from_min_size(Pos2::new(cols[0].left(), row_top), Vec2::new(cols[0].width(), rh)).shrink2(Vec2::new(pad / 2.0, 0.0)), theme.row_radius, color(theme.popup_chip));
         }
         entry(pc, cols[0], row_top, e, Detail::None);
     }
@@ -1278,8 +1288,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     (hits.card, hits.rows, hits.cols) = (Some(r), Some((cols[1], rh, row_y(0.0))), Some([cols[0], cols[1], cols[2]]));
     if !fm.entries.is_empty() {
         let bar = Rect::from_min_size(Pos2::new(cols[1].left() + bw, row_y(g.sel.value)), Vec2::new(cols[1].width() - bw, rh));
-        cc.rect_filled(bar, 0.0, color(theme.popup_selected));
-        cc.rect_filled(Rect::from_min_size(bar.min, Vec2::new(theme.cursor_width, rh)), 0.0, color(theme.popup_accent));
+        selected_row(cc, bar, theme);
     }
     let cf = g.scroll.value.floor().max(0.0) as usize;
     for (i, e) in fm.entries.iter().enumerate().skip(cf).take(rows + 2) {

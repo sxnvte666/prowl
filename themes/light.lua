@@ -1,5 +1,5 @@
--- Prowl default light theme: colors only; sizes, fonts and animation come from the dark theme
--- underneath. Copy to ~/.config/prowl/themes/<name>.lua to make your own.
+-- Prowl default light theme: colors and a lighter shadow; sizes, fonts and animation come from the
+-- dark theme underneath. Copy to ~/.config/prowl/themes/<name>.lua to make your own.
 return {
   -- base palette
   bg = "#F7F5F0",
@@ -24,8 +24,9 @@ return {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "#FBFAF7", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C",
+  popup = { bg = "#FBFAF7", border = "line", shadow = "#3A3428", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C",
     accent = "accent", chip = "surface", strip = "bg", key = "line" },
+  ui = { shadow_opacity = 0.18 },
   search = { match = "#F1E2C4", current = "#E6C48A" },
   debug = { line = "#F3E3CF" }, -- the line the program stopped at
   fold = "#E6E2D8",

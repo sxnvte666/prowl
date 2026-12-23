@@ -27,7 +27,7 @@ return {
     bg = "surface", text = "text_muted", accent = "accent",
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
-  popup = { bg = "surface", border = "line", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#B8B4AF",
+  popup = { bg = "surface", border = "line", shadow = "#000000", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#B8B4AF",
     -- picker: selected row bar, filter chips, preview strip, key caps in the hints
     accent = "accent", chip = "#232225", strip = "#1F1E21", key = "line" },
   files = { dir = "info" }, -- directory names in the file manager
@@ -121,6 +121,8 @@ return {
   font = { family = "JetBrainsMono Nerd Font", size = 15, line_height = 24 },
   ui = {
     font_family = "sans-serif", font_size = 13, padding = 12, statusline_height = 28, border_width = 1, radius = 6,
+    sheet_radius = 18, row_radius = 10, -- what floats (palette, popups, file manager), and its selected row
+    shadow_size = 40, shadow_y = 14, shadow_opacity = 0.45, -- under what floats: blur, how far down, strength (0: none)
     rounded = true, -- false: square corners everywhere (popups, panels, chips, gutter marks)
     cursor_width = 2, cursor_radius = 2, -- the block cursor's corners (0: square)
     cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
@@ -134,7 +136,7 @@ return {
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
     breakpoint = "●", -- in the gutter of a line with a debugger breakpoint
   },
-  anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 140,
+  anim = { cursor_ms = 80, scroll_ms = 120, popup_ms = 160, popup_out_ms = 240, -- popups rise in, sink out
     scrollbar_ms = 800, -- how long the scroll bar stays after the last turn of the wheel
   },
 }

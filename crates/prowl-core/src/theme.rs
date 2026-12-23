@@ -32,6 +32,7 @@ pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("cursor_text", "bg"),
     ("popup.bg", "surface"),
     ("popup.border", "line"),
+    ("popup.shadow", "bg"),
     ("popup.text", "text"),
     ("popup.muted", "text_muted"),
     ("popup.doc", "popup.text"),
@@ -196,6 +197,11 @@ pub struct Theme {
     pub cursor_text: Rgb,
     pub popup_bg: Rgb,
     pub popup_border: Rgb,
+    /// `popup.shadow`, and `ui.shadow_*`: the soft shadow under everything that floats.
+    pub popup_shadow: Rgb,
+    pub shadow_opacity: f32,
+    pub shadow_size: f32,
+    pub shadow_y: f32,
     pub popup_text: Rgb,
     pub popup_muted: Rgb,
     /// Body text of documentation (hover), a little softer than headings and code.
@@ -382,11 +388,15 @@ pub struct Theme {
     pub files_columns: [f32; 3],
     pub row_height: f32,
     pub radius: f32,
+    /// Corners of what floats (popups, the palette, the file manager), and of the selected row in it.
+    pub sheet_radius: f32,
+    pub row_radius: f32,
     /// `ui.rounded`: false makes every corner square (radius 0, gutter marks too).
     pub rounded: bool,
     pub cursor_anim_ms: f32,
-    /// Fade of the hover card, in and out.
+    /// How long what floats takes to rise in, and to sink out.
     pub popup_anim_ms: f32,
+    pub popup_out_ms: f32,
     pub scroll_anim_ms: f32,
     /// `icon.*` tokens: file icon colors by the name `fm::icon` gives (`rust`, `cpp`, `dir`).
     pub icons: HashMap<String, Rgb>,
@@ -456,6 +466,10 @@ impl Theme {
             cursor_text: color(t, "cursor_text")?,
             popup_bg: color(t, "popup.bg")?,
             popup_border: color(t, "popup.border")?,
+            popup_shadow: color(t, "popup.shadow")?,
+            shadow_opacity: num(t, "ui.shadow_opacity")?,
+            shadow_size: num(t, "ui.shadow_size")?,
+            shadow_y: num(t, "ui.shadow_y")?,
             popup_text: color(t, "popup.text")?,
             popup_muted: color(t, "popup.muted")?,
             popup_doc: color(t, "popup.doc")?,
@@ -626,13 +640,21 @@ impl Theme {
             files_columns: [num(t, "ui.files_parent")?, num(t, "ui.files_current")?, num(t, "ui.files_preview")?],
             row_height: num(t, "ui.row_height")?,
             radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.radius")? } else { 0.0 },
+            sheet_radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.sheet_radius")? } else { 0.0 },
+            row_radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.row_radius")? } else { 0.0 },
             rounded: num(t, "ui.rounded")? != 0.0,
             cursor_anim_ms: num(t, "anim.cursor_ms")?,
             popup_anim_ms: num(t, "anim.popup_ms")?,
+            popup_out_ms: num(t, "anim.popup_out_ms")?,
             scroll_anim_ms: num(t, "anim.scroll_ms")?,
             icons: t.keys().filter_map(|k| Some((k.strip_prefix("icon.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
             syntax: t.keys().filter_map(|k| Some((k.strip_prefix("syntax.")?.to_string(), color(t, k)))).map(|(k, c)| c.map(|c| (k, c))).collect::<Result<_, _>>()?,
         })
+    }
+
+    /// The duration of a popup's fade: in when it heads for 1, else out.
+    pub fn fade_ms(&self, fade: &crate::anim::Smooth) -> f32 {
+        if fade.target > 0.0 { self.popup_anim_ms } else { self.popup_out_ms }
     }
 
     /// Color of a tree-sitter capture: `function.method.call` falls back to `function.method`, then
