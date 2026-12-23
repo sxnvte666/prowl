@@ -206,8 +206,6 @@ pub struct Theme {
     /// Picker: the selected row's bar and active chip's underline, inactive filter chips, the
     /// preview strip under the list, and key caps in the hints.
     pub popup_accent: Rgb,
-    pub popup_chip: Rgb,
-    pub popup_key: Rgb,
     /// Directory names in the file manager.
     pub files_dir: Rgb,
     /// Behind a picture in an image buffer.
@@ -471,8 +469,6 @@ impl Theme {
             popup_selected: color(t, "popup.selected")?,
             popup_match: color(t, "popup.match")?,
             popup_accent: color(t, "popup.accent")?,
-            popup_chip: color(t, "popup.chip")?,
-            popup_key: color(t, "popup.key")?,
             files_dir: color(t, "files.dir")?,
             image_bg: color(t, "image.bg")?,
             tabbar_bg: color(t, "tabbar.bg")?,

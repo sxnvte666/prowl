@@ -382,7 +382,7 @@ impl Editor {
                 }
             }
         }
-        // shortcut: hints are read once per palette or file manager; one open while the keymap reloads keeps the old keys.
+        // shortcut: hints are read once per palette; one open while the keymap reloads keeps the old keys.
         let hints = |e: &Editor, chain: &[&str], spec: &[(&[&'static str], &'static str)]| -> Vec<crate::keymap::Hint> {
             spec.iter().filter_map(|(cmds, label)| Some((cmds.iter().map(|c| e.keymaps.hint_for(chain, c)).collect::<Option<Vec<_>>>()?.join(" "), *label, *cmds.first()?))).collect()
         };
@@ -393,26 +393,6 @@ impl Editor {
                 _ => hints(self, &["color", "palette"], &[(&["color.decrease", "color.increase"], "change"), (&["color.decrease_more", "color.increase_more"], "more"), (&["color.format"], "format"), (&["palette.accept"], "insert")]),
             };
             self.palette.as_mut().expect("checked").hints = h;
-        }
-        if self.files.as_ref().is_some_and(|fm| fm.hints.is_empty()) {
-            let layer = self.files.as_ref().expect("checked").layer();
-            let h = hints(self, &[layer], &[
-                (&["files.down", "files.up"], "move"),
-                (&["files.mark"], "mark"),
-                (&["files.find"], "find"),
-                (&["files.search"], if layer == "files" { "filter" } else { "search" }),
-                (&["files.parent"], "parent"),
-                (&["files.enter"], "open"),
-                (&["files.new"], "new"),
-                (&["files.rename"], "rename"),
-                (&["files.trash"], "trash"),
-                (&["files.copy", "files.cut"], "copy / cut"),
-                (&["files.paste"], "paste"),
-                (&["files.toggle_hidden"], "hidden"),
-                (&["help.keymap"], "keys"),
-                (&["files.close"], "close"),
-            ]);
-            self.files.as_mut().expect("checked").hints = h;
         }
     }
 

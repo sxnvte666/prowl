@@ -284,7 +284,7 @@ impl StatusBar {
 
     /// Rows the file manager's current column shows.
     pub fn files_rows(&self) -> Option<usize> {
-        self.fm_hits.rows.map(|(r, rh, _)| (r.height() / rh) as usize)
+        self.fm_hits.rows.map(|(r, rh, _)| (r.height() / rh).round() as usize)
     }
 
     /// The physical point (x, y) is on the open palette, file manager or menu: the text under it takes no mouse.
@@ -1011,11 +1011,14 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     moving
 }
 
+/// How high a previewed line of code is, in its text's heights.
+const CODE_LINE: f32 = 1.25;
+
 /// The code around a picker's selected row, that line on the selection's color, in the middle.
 fn draw_code(p: &egui::Painter, area: Rect, theme: &Theme, pal: &Palette) {
     let p = &p.with_clip_rect(area.expand2(Vec2::new(theme.padding, 0.0)).intersect(p.clip_rect()));
     let mono = FontId::monospace(theme.ui_font_size);
-    let line_h = p.layout_no_wrap(" ".into(), mono.clone(), Color32::PLACEHOLDER).size().y * 1.25;
+    let line_h = p.layout_no_wrap(" ".into(), mono.clone(), Color32::PLACEHOLDER).size().y * CODE_LINE;
     let n = ((area.height() / line_h) as usize).min(pal.preview.len());
     let first = pal.preview_line.map_or(0, |l| l.saturating_sub(n / 2).min(pal.preview.len() - n));
     for (i, line) in pal.preview[first..first + n].iter().enumerate() {
@@ -1090,130 +1093,98 @@ fn draw_menu(p: &egui::Painter, room: Rect, at: Pos2, theme: &Theme, font: &Font
     moving
 }
 
-/// A rounded key cap with `keys` in it, then `label`, from `x`; returns where it ended.
-fn hint(p: &egui::Painter, x: f32, y: f32, keys: &str, label: &str, theme: &Theme, font: &FontId) -> f32 {
-    let g = p.layout_no_wrap(keys.to_string(), FontId::monospace(theme.ui_font_size), color(theme.popup_text));
-    let cap = Rect::from_min_size(Pos2::new(x, y - g.size().y / 2.0), g.size() + Vec2::new(theme.padding / 2.0, 0.0));
-    p.rect_filled(cap, theme.radius / 2.0, color(theme.popup_key));
-    p.galley(cap.min + Vec2::new(theme.padding / 4.0, 0.0), g, color(theme.popup_text));
-    p.text(Pos2::new(cap.right() + theme.padding / 3.0, y), Align2::LEFT_CENTER, label, font.clone(), color(theme.popup_muted)).right()
-}
-
-/// Key hints across `xs` centred on `y`, the last one (close) at the right; those that do not fit
-/// before it are left out.
-fn hints_row(p: &egui::Painter, xs: egui::Rangef, y: f32, hints: &[prowl_core::keymap::Hint], theme: &Theme, font: &FontId, buttons: &mut Vec<(Rect, &'static str)>) {
-    let pad = theme.padding;
-    let Some(((esc_keys, esc_label, esc_cmd), hints)) = hints.split_last() else { return };
-    let ys = y - theme.row_height / 2.0..=y + theme.row_height / 2.0;
-    let mono = FontId::monospace(theme.ui_font_size);
-    let esc = p.layout_no_wrap(esc_label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + p.layout_no_wrap(esc_keys.clone(), mono.clone(), Color32::PLACEHOLDER).size().x + pad / 2.0 + pad / 3.0;
-    let esc_x = xs.max - pad - esc;
-    let end = hint(p, esc_x, y, esc_keys, esc_label, theme, font);
-    buttons.push((Rect::from_x_y_ranges(esc_x..=end, ys.clone()), esc_cmd));
-    let mut hx = xs.min + pad;
-    for (keys, label, cmd) in hints {
-        let width = p.layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + p.layout_no_wrap(keys.clone(), mono.clone(), Color32::PLACEHOLDER).size().x + pad / 2.0 + pad / 3.0;
-        if hx + width > esc_x - pad {
-            break;
-        }
-        let end = hint(p, hx, y, keys, label, theme, font);
-        buttons.push((Rect::from_x_y_ranges(hx..=end, ys.clone()), cmd));
-        hx = end + pad;
-    }
-}
-
-/// The file manager (yazi-style): over the whole editor with the path, then three columns
-/// (parent, current, preview), then key hints. The current column's selection and scroll glide.
+/// The file manager (yazi-style): a sheet with three columns (parent, current, preview), the folder
+/// and the find or filter under them. The current column's selection and scroll glide.
 #[allow(clippy::too_many_arguments)]
 fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &FileManager, g: &mut Glide, hits: &mut Hits, image: &mut Option<(usize, egui::TextureHandle, Smooth)>, dt: f32) -> bool {
-    hits.buttons.clear();
-    let (pad, rh, bw) = (theme.padding, theme.row_height, theme.border_width);
+    let (pad, rh, bw, side) = (theme.padding, theme.row_height, theme.border_width, 1.5 * theme.padding);
     let mono = FontId::monospace(theme.ui_font_size);
-    let mut r = room.shrink(2.0 * pad);
-    r.min.y = room.top() + theme.tabbar_height + pad; // under the tabs, not across them
+    let r = room.shrink(pill::margin(theme));
+    let rows = (theme.files_rows as usize).min(((r.height() - pad - theme.pill_height) / rh) as usize).max(1);
+    let size = Vec2::new(theme.files_width.min(r.width()), rh * rows as f32 + pad + theme.pill_height);
+    let r = Rect::from_min_size(Pos2::new(r.center().x - size.x / 2.0, r.bottom() - size.y), size);
     sheet(p, r, theme);
     let p = &p.with_clip_rect(r.shrink(bw).intersect(p.clip_rect()));
-    let rule_h = |y: f32| p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), bw)), 0.0, color(theme.popup_border));
 
-    // Header: the directory, and how many entries.
-    let y = r.top() + rh / 2.0;
+    // The foot: the folder, what is typed after it, and how many entries.
+    let foot = r.with_min_y(r.bottom() - theme.pill_height);
+    p.rect_filled(Rect::from_min_size(foot.min + Vec2::new(side, 0.0), Vec2::new(r.width() - 2.0 * side, bw)), 0.0, color(theme.popup_border));
+    let y = foot.center().y;
+    let mut notes = vec![format!("{} items", fm.entries.len())];
+    if fm.entries.len() == 1 {
+        notes[0].pop();
+    }
+    notes.extend(fm.hidden.then(|| "hidden shown".into()));
+    notes.extend((!fm.marked.is_empty()).then(|| format!("{} marked", fm.marked.len())));
+    notes.extend((!fm.task.is_empty()).then(|| fm.task.clone()));
+    let mut right = foot.right() - side;
+    for n in notes {
+        right = p.text(Pos2::new(right, y), Align2::RIGHT_CENTER, n, font.clone(), color(theme.popup_muted)).left() - pad;
+    }
     let dir = prowl_core::palette::tilde(&fm.dir);
-    let right = p.text(Pos2::new(r.right() - pad, y), Align2::RIGHT_CENTER, format!("{}{}{}{}", if fm.task.is_empty() { String::new() } else { format!("{}  ", fm.task) }, if fm.marked.is_empty() { String::new() } else { format!("{} marked  ", fm.marked.len()) }, fm.entries.len(), if fm.hidden { "  hidden shown" } else { "" }), mono.clone(), color(theme.popup_muted)).left();
-    let head = p.layout_job(clipped(&dir, font, theme.popup_text, (right - r.left() - 3.0 * pad).max(0.0)));
-    let head_right = r.left() + pad + head.size().x;
-    p.galley(Pos2::new(r.left() + pad, y - head.size().y / 2.0), head, color(theme.popup_text));
-    // The find or filter, after the path, with a cursor while it is typed.
+    let name = dir.rfind('/').map_or(0, |i| i + 1);
+    let mut job = clipped(&dir[..name], font, theme.popup_muted, (right - r.left() - side).max(0.0));
+    job.append(&dir[name..], 0.0, TextFormat::simple(font.clone(), color(theme.popup_text)));
+    let g_dir = p.layout_job(job);
+    let x = r.left() + side + g_dir.size().x + pad;
+    p.galley(Pos2::new(r.left() + side, y - g_dir.size().y / 2.0), g_dir, Color32::PLACEHOLDER);
     let query = fm.query();
     if let Some((what, text)) = query {
-        let s = p.text(Pos2::new(head_right + pad, y), Align2::LEFT_CENTER, format!("{what}{text}"), font.clone(), color(theme.popup_match));
+        let s = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, format!("{what}{text}"), font.clone(), color(theme.popup_match));
         if fm.typing {
             p.rect_filled(Rect::from_min_size(Pos2::new(s.right(), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
         }
     }
-    rule_h(r.top() + rh);
-    let foot = r.bottom() - rh;
-    rule_h(foot);
-    hints_row(p, r.x_range(), foot + rh / 2.0, &fm.hints, theme, font, &mut hits.buttons);
 
     // Columns.
-    let body = Rect::from_x_y_ranges(r.x_range(), r.top() + rh + bw..=foot);
+    let body = Rect::from_min_max(r.min + Vec2::new(0.0, pad / 2.0), Pos2::new(r.right(), foot.top() - pad / 2.0));
     let parts: f32 = theme.files_columns.iter().map(|c| c.max(0.0)).sum::<f32>().max(1.0);
     let mut x = body.left();
-    let cols: Vec<Rect> = theme
-        .files_columns
-        .iter()
-        .map(|c| {
-            let w = body.width() * c.max(0.0) / parts;
-            let col = Rect::from_x_y_ranges(x..=x + w, body.y_range());
-            x += w;
-            col
-        })
-        .collect();
+    let cols = theme.files_columns.map(|c| {
+        let col = Rect::from_x_y_ranges(x..=x + body.width() * c.max(0.0) / parts, body.y_range());
+        x = col.right();
+        col
+    });
     for c in &cols[1..] {
-        p.rect_filled(Rect::from_min_size(Pos2::new(c.left(), body.top()), Vec2::new(bw, body.height())), 0.0, color(theme.popup_border));
+        faded(p, c.min, c.height(), true, &[(0.0, 0.0), (0.14, 1.0), (0.86, 1.0), (1.0, 0.0)], color(theme.popup_border), theme);
     }
-    let rows = ((body.height() - pad / 2.0) / rh).floor().max(1.0) as usize;
     // What is shown of each entry fades in when it changes; the git signs keep their own place.
     if g.detail.1 != fm.look.detail {
         g.detail = (Smooth { target: 1.0, ..Smooth::default() }, fm.look.detail);
     }
     let fading = g.detail.0.step(dt, theme.popup_anim_ms);
     let shown = g.detail.0.value;
-    let sign_w = p.layout_no_wrap("M".into(), mono.clone(), Color32::PLACEHOLDER).size().x + pad;
     // The selected row stays near the middle once the list is longer than the column.
     let first = |sel: usize, n: usize| sel.saturating_sub(rows / 2).min(n.saturating_sub(rows));
-    let entry = |p: &egui::Painter, col: Rect, top: f32, e: &prowl_core::fm::Entry, detail: Detail| {
-        let c = e.git.color(theme).unwrap_or(if e.dir { theme.files_dir } else { theme.popup_text });
-        // Marked (Space): the name in the accent color, a bar at the column's right edge.
-        let marked = col == cols[1] && !fm.marked.is_empty() && fm.marked.contains(&fm.dir.join(&e.name));
-        let c = if marked {
-            p.rect_filled(Rect::from_min_size(Pos2::new(col.right() - theme.cursor_width, top), Vec2::new(theme.cursor_width, rh)), 0.0, color(theme.popup_accent));
-            theme.popup_accent
-        } else {
-            c
-        };
-        let x = draw_icon(p, Pos2::new(col.left() + pad, top + rh / 2.0), &e.name, e.dir, theme, font);
-        // Its git sign, at the right.
-        let sign = if col == cols[1] && !fm.legacy { e.git.sign() } else { "" };
-        let mut right = col.right() - pad;
-        if !sign.is_empty() {
-            right = p.text(Pos2::new(right, top + rh / 2.0), Align2::RIGHT_CENTER, sign, mono.clone(), color(e.git.color(theme).unwrap_or(c))).left() - pad;
+    // `here`: the current folder's column; `base`: the name's color.
+    let entry = |p: &egui::Painter, col: Rect, top: f32, e: &prowl_core::fm::Entry, detail: Detail, base: Rgb| {
+        let here = col == cols[1];
+        let cy = top + rh / 2.0;
+        // Marked (Space): the name in the accent color, a dot before it.
+        let marked = here && fm.marked.contains(&fm.dir.join(&e.name));
+        let sign = if fm.legacy || !here { "" } else { e.git.sign() };
+        let c = if marked { theme.popup_accent } else if sign == "!" { e.git.color(theme).unwrap_or(base) } else { base };
+        if marked {
+            p.circle_filled(Pos2::new(col.left() + pad, cy), pad / 6.0, color(c));
         }
+        let x = draw_icon(p, Pos2::new(col.left() + side, cy), &e.name, e.dir, theme, font);
+        let sign = p.layout_no_wrap(sign.into(), font.clone(), color(e.git.color(theme).unwrap_or(c)));
+        let sign_w = if sign.size().x > 0.0 { sign.size().x + pad } else { 0.0 };
+        let mut right = col.right() - side;
         let text = e.detail(detail);
         if !text.is_empty() {
-            let edge = if col == cols[1] { right.min(col.right() - pad - sign_w) } else { right };
-            let faint = if col == cols[1] { color(theme.popup_muted).gamma_multiply(shown) } else { color(theme.popup_muted) };
-            let d = p.layout_no_wrap(text, mono.clone(), faint);
+            let faint = color(theme.popup_muted).gamma_multiply(if here { shown } else { 1.0 });
+            let d = p.layout_no_wrap(text, font.clone(), faint);
             // Too narrow for both: the name matters more.
-            if d.size().x < (edge - x) / 2.0 {
-                right = edge - d.size().x;
-                p.galley(Pos2::new(right, top + (rh - d.size().y) / 2.0), d, faint);
+            if d.size().x < (right - x) / 2.0 {
+                right -= d.size().x;
+                p.galley(Pos2::new(right, cy - d.size().y / 2.0), d, faint);
                 right -= pad;
             }
         }
         // The query's match in the current column in the match color.
-        let mut job = clipped(&e.name, font, c, (right - x).max(0.0));
-        if let Some(m) = query.filter(|q| col == cols[1] && !q.1.is_empty()).and_then(|q| prowl_core::fm::filter_match(&e.name, q.1)) {
+        let mut job = clipped(&e.name, font, c, (right - x - sign_w).max(0.0));
+        if let Some(m) = query.filter(|q| here && !q.1.is_empty()).and_then(|q| prowl_core::fm::filter_match(&e.name, q.1)) {
             let wrap = job.wrap;
             job = LayoutJob::default();
             for (range, sc) in [(0..m.start, c), (m.clone(), theme.popup_match), (m.end..e.name.len(), c)] {
@@ -1222,19 +1193,18 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
             job.wrap = wrap;
         }
         let g = p.layout_job(job);
-        p.galley(Pos2::new(x, top + (rh - g.size().y) / 2.0), g, color(c));
+        p.galley(Pos2::new(x + g.size().x + pad, cy - sign.size().y / 2.0), sign, Color32::PLACEHOLDER);
+        p.galley(Pos2::new(x, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
     };
-    let top = body.top() + pad / 4.0;
+    let base = |e: &prowl_core::fm::Entry| if e.dir { theme.files_dir } else { theme.popup_text };
+    let top = body.top();
 
-    // Parent, with the current directory marked.
+    // Parent, muted but for the current directory.
     let pc = &p.with_clip_rect(cols[0].intersect(p.clip_rect()));
     let pf = first(fm.parent_sel.unwrap_or(0), fm.parent.len());
     for (i, e) in fm.parent.iter().enumerate().skip(pf).take(rows + 1) {
         let row_top = top + rh * (i - pf) as f32;
-        if Some(i) == fm.parent_sel {
-            pc.rect_filled(Rect::from_min_size(Pos2::new(cols[0].left(), row_top), Vec2::new(cols[0].width(), rh)).shrink2(Vec2::new(pad / 2.0, 0.0)), theme.row_radius, color(theme.popup_chip));
-        }
-        entry(pc, cols[0], row_top, e, Detail::None);
+        entry(pc, cols[0], row_top, e, Detail::None, if Some(i) == fm.parent_sel { theme.popup_text } else { theme.popup_muted });
     }
 
     // Current, the selection and scroll gliding.
@@ -1242,17 +1212,17 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     let mut moving = fading | g.to(0.0, first(fm.selected, fm.entries.len()), fm.selected, dt, theme);
     let cc = &p.with_clip_rect(cols[1].intersect(p.clip_rect()));
     let row_y = |i: f32| top + rh * (i - g.scroll.value);
-    (hits.card, hits.rows, hits.cols) = (Some(r), Some((cols[1], rh, row_y(0.0))), Some([cols[0], cols[1], cols[2]]));
+    *hits = Hits { card: Some(r), rows: Some((cols[1], rh, row_y(0.0))), cols: Some(cols), ..Hits::default() };
     if !fm.entries.is_empty() {
         let bar = Rect::from_min_size(Pos2::new(cols[1].left() + bw, row_y(g.sel.value)), Vec2::new(cols[1].width() - bw, rh));
         selected_row(cc, bar, theme);
     }
     let cf = g.scroll.value.floor().max(0.0) as usize;
     for (i, e) in fm.entries.iter().enumerate().skip(cf).take(rows + 2) {
-        entry(cc, cols[1], row_y(i as f32), e, fm.look.detail);
+        entry(cc, cols[1], row_y(i as f32), e, fm.look.detail, base(e));
     }
     if fm.entries.is_empty() {
-        cc.text(Pos2::new(cols[1].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, "empty", font.clone(), color(theme.popup_muted));
+        cc.text(Pos2::new(cols[1].left() + side, top + rh / 2.0), Align2::LEFT_CENTER, "empty", font.clone(), color(theme.popup_muted));
     }
 
     // Preview.
@@ -1267,7 +1237,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
     match &fm.preview {
         Preview::Dir(es) => {
             for (i, e) in es.iter().enumerate().skip(vf).take(rows + 2) {
-                entry(vc, cols[2], top + rh * (i as f32 - from), e, Detail::None);
+                entry(vc, cols[2], top + rh * (i as f32 - from), e, Detail::None, base(e));
             }
         }
         Preview::Text(lines) => {
@@ -1276,36 +1246,36 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
                 if y > body.bottom() {
                     break;
                 }
-                let g = vc.layout_job(code_line(l, fm.preview_hl.as_ref().map(|h| (h, i)), &mono, theme.popup_doc, theme, (cols[2].width() - 2.0 * pad).max(0.0)));
-                let gh = g.size().y;
+                let g = vc.layout_job(code_line(l, fm.preview_hl.as_ref().map(|h| (h, i)), &mono, theme.popup_doc, theme, (cols[2].width() - 2.0 * side).max(0.0)));
+                let gh = g.size().y * CODE_LINE;
                 if i == vf {
                     y -= gh * from.fract();
                 }
-                vc.galley(Pos2::new(cols[2].left() + pad, y), g, color(theme.popup_doc));
+                vc.galley(Pos2::new(cols[2].left() + side, y), g, color(theme.popup_doc));
                 y += gh;
             }
         }
         Preview::Note(n) => {
-            vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, n, font.clone(), color(theme.popup_muted));
+            vc.text(Pos2::new(cols[2].left() + side, top + rh / 2.0), Align2::LEFT_CENTER, n, font.clone(), color(theme.popup_muted));
         }
         Preview::Archive(listing) => match listing.found.get() {
             Some(Ok(es)) => {
                 for (i, (depth, e)) in es.iter().enumerate().skip(vf).take(rows + 2) {
                     let col = cols[2].with_min_x(cols[2].left() + pad * *depth as f32);
-                    entry(vc, col, top + rh * (i as f32 - from), e, Detail::Size);
+                    entry(vc, col, top + rh * (i as f32 - from), e, Detail::Size, base(e));
                 }
             }
             found => {
                 let note = found.and_then(|r| r.as_ref().err()).map_or("loading…", |e| e);
-                vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, note, font.clone(), color(theme.popup_muted));
+                vc.text(Pos2::new(cols[2].left() + side, top + rh / 2.0), Align2::LEFT_CENTER, note, font.clone(), color(theme.popup_muted));
             }
         },
         Preview::Image(cell) => match cell.get() {
             None => {
-                vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, "loading…", font.clone(), color(theme.popup_muted));
+                vc.text(Pos2::new(cols[2].left() + side, top + rh / 2.0), Align2::LEFT_CENTER, "loading…", font.clone(), color(theme.popup_muted));
             }
             Some(Err(e)) => {
-                vc.text(Pos2::new(cols[2].left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, e, font.clone(), color(theme.popup_muted));
+                vc.text(Pos2::new(cols[2].left() + side, top + rh / 2.0), Align2::LEFT_CENTER, e, font.clone(), color(theme.popup_muted));
             }
             Some(Ok(img)) => {
                 // Uploaded once per picture, then it fades in.
@@ -1319,7 +1289,7 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
                     fade.target = 1.0;
                     moving |= fade.step(dt, theme.popup_anim_ms);
                     // Fitted to the column, never past its own pixels.
-                    let area = Rect::from_min_max(Pos2::new(cols[2].left() + pad, top + pad / 2.0), Pos2::new(cols[2].right() - pad, body.bottom() - pad / 2.0));
+                    let area = Rect::from_min_max(Pos2::new(cols[2].left() + side, top + pad / 2.0), Pos2::new(cols[2].right() - side, body.bottom() - pad / 2.0));
                     let size = Vec2::new(img.width() as f32, img.height() as f32) / vc.ctx().pixels_per_point();
                     let s = (area.width() / size.x).min(area.height() / size.y).clamp(0.0, 1.0);
                     let rect = Rect::from_min_size(Pos2::new(area.center().x - size.x * s / 2.0, area.top()), size * s);

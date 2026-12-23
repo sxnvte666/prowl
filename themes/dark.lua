@@ -129,7 +129,7 @@ return {
     cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
     popup_width = 640, popup_rows = 12, row_height = 26,
     files_width = 1120, files_rows = 14, -- the file manager, and the pickers that show the code beside their rows
-    files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
+    files_parent = 3, files_current = 7, files_preview = 10, -- file manager column widths, in parts
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
     emoji_font = "Color Emoji", -- emoji in the chrome and the Markdown preview, likewise
     scrollbar_width = 6, scrollbar_opacity = 0.5, -- width 0: no scroll bar

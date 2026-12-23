@@ -253,8 +253,6 @@ pub struct FileManager {
     pub hl_stale: bool,
     /// Lines the preview is scrolled down.
     pub scroll: usize,
-    /// Key hints for the bottom row, from the keymap (filled by the editor).
-    pub hints: Vec<crate::keymap::Hint>,
     pub hidden: bool,
     /// How it is sorted and what it shows of each entry.
     pub look: Look,
@@ -443,7 +441,7 @@ fn text(path: &Path, lines: usize) -> Preview {
 impl FileManager {
     /// Opens at `dir` with the entry named `select` selected (when there is one).
     pub fn new(dir: PathBuf, select: Option<&str>, look: Look, wake: Wake) -> std::io::Result<Self> {
-        let mut fm = Self { wake, dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, scroll: 0, hints: Vec::new(), hidden: false, look, marked: BTreeSet::new(), range: None, back: Vec::new(), forward: Vec::new(), filter: String::new(), typing: false, finding: false, find: String::new(), find_back: false, find_from: 0, legacy: false, task: String::new(), rows: 20, seq: String::new(), repo: None, reading: None, sizes: HashMap::new(), counting: None, remembered: HashMap::new() };
+        let mut fm = Self { wake, dir, entries: Vec::new(), selected: 0, parent: Vec::new(), parent_sel: None, preview: Preview::Note(String::new()), preview_hl: None, hl_stale: false, scroll: 0, hidden: false, look, marked: BTreeSet::new(), range: None, back: Vec::new(), forward: Vec::new(), filter: String::new(), typing: false, finding: false, find: String::new(), find_back: false, find_from: 0, legacy: false, task: String::new(), rows: 20, seq: String::new(), repo: None, reading: None, sizes: HashMap::new(), counting: None, remembered: HashMap::new() };
         fm.load(select)?;
         fm.read_states();
         Ok(fm)
