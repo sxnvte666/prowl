@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{editor::Editor, palette::Kind};
+use crate::{editor::Editor, keymap::{Hint, KeyMenu}, palette::Kind};
 
 /// How long the keys of an unfinished command wait before they show: `dw` typed at once never does.
 const PENDING: Duration = Duration::from_millis(400);
@@ -36,6 +36,8 @@ pub struct Pill {
     pub progress: Option<f32>,
     /// The debugger's buttons, and whether the program runs (the first one pauses it).
     pub debugger: Option<bool>,
+    /// A buffer's own keys, and what they run ("" for one that opens a menu: only its key does).
+    pub keys: Vec<Hint>,
 }
 
 impl Pill {
@@ -49,6 +51,9 @@ impl Pill {
     }
 }
 
+/// A key or command and what it is called.
+type Named = (&'static str, &'static str);
+
 enum Said {
     Message(String),
     Mode,
@@ -58,6 +63,8 @@ enum Said {
 pub struct Status {
     /// `status.show`: everything, until the next key.
     pub all: bool,
+    /// `help.keys`: the menu of this buffer's keys, until the next key.
+    pub keys: bool,
     /// The message shown last; cleared when a command starts, so the same one again is news.
     pub(crate) seen: String,
     /// The newest of a message and a change of mode, and until when it shows.
@@ -122,7 +129,7 @@ impl Editor {
 
     fn pill_now(&self, now: Instant, edge: bool, error: Option<&str>, position: &str, typed: bool) -> Option<Pill> {
         // A prompt or a key menu takes the pill's place.
-        if self.palette.as_ref().is_some_and(|p| matches!(p.kind, Kind::Ex | Kind::Search | Kind::SearchBack)) || self.git_menu().is_some() || self.files_keys().is_some() {
+        if self.palette.as_ref().is_some_and(|p| matches!(p.kind, Kind::Ex | Kind::Search | Kind::SearchBack)) || self.key_menu().is_some() || self.files_keys().is_some() {
             return None;
         }
         let covered = self.palette.is_some() || self.files.is_some();
@@ -173,11 +180,65 @@ impl Editor {
         if let Some(s) = &self.debug.session {
             // `paused · breakpoint` says why too; the panes do that.
             let state = capital(s.state.split(" · ").next().unwrap_or_default());
-            return Some(Pill { debugger: Some(!s.stopped), ..Pill::new(if s.stopped { Tone::Warn } else { Tone::Ok }, state) });
+            let keys = if self.buf().debug.is_some() { self.keys(&[("help.keys", "more")]) } else { Vec::new() };
+            return Some(Pill { debugger: Some(!s.stopped), keys, ..Pill::new(if s.stopped { Tone::Warn } else { Tone::Ok }, state) });
+        }
+        if let Some(p) = self.pill_buffer() {
+            return Some(p);
         }
         // shortcut: the start page's keys, until it is redrawn with them on the page (step 7 of decision 0025).
         let hints = self.buf().dashboard.as_ref().map(|d| d.hints.clone()).filter(|h| !h.is_empty())?;
         Some(Pill { parts: vec![(Tone::Muted, hints)], ..Pill::default() })
+    }
+
+    /// The layer of a buffer that is no text, its name, the menus its keys open and what their titles start with.
+    fn own_keys(&self) -> Option<(&'static str, &'static str, &'static [Named], &'static str)> {
+        let b = self.buf();
+        match &b.debug {
+            Some(p) => Some((if p.console { "debug.console" } else { "debug" }, "Debugger", &[], "Debug: ")),
+            None if b.git.is_some() => Some(("git", "Git", &crate::git::MENUS, "Git: ")),
+            None if b.build.is_some() => Some(("build", "Build", &[], "Build: ")),
+            None => None,
+        }
+    }
+
+    /// The key menu to show: all keys of this buffer (`help.keys`), or those that can follow the one
+    /// typed (magit's transient).
+    pub fn key_menu(&self) -> Option<KeyMenu> {
+        let (layer, title, menus, group) = self.own_keys()?;
+        if self.status.keys {
+            return Some(self.keymaps.overview(layer, title, menus, group));
+        }
+        self.keymaps.menu(layer, &self.vim.seq, menus, group)
+    }
+
+    fn keys(&self, commands: &[Named]) -> Vec<Hint> {
+        let layer = self.own_keys().map_or("text", |k| k.0);
+        let hint = |(cmd, what): &Named| {
+            let key = self.keymaps.hint_for(&[layer, "text"], cmd)?;
+            Some(match key.split_once(' ') {
+                Some((first, _)) => (first.into(), *what, ""),
+                None => (key, *what, *cmd),
+            })
+        };
+        commands.iter().filter_map(hint).collect()
+    }
+
+    /// What a git, build or debugger buffer says while nothing else does.
+    fn pill_buffer(&self) -> Option<Pill> {
+        let b = self.buf();
+        if b.git.is_some() {
+            return Some(Pill { keys: self.keys(&[("git.stage", "stage"), ("git.commit", "commit"), ("git.push", "push"), ("help.keys", "more")]), ..Pill::new(Tone::Accent, "Git") });
+        }
+        if let Some(b) = &b.build {
+            let errors = b.problems.iter().filter(|p| p.error).count();
+            let (n, what, tone) = if errors > 0 { (errors, "error", Tone::Error) } else { (b.problems.len(), "warning", Tone::Warn) };
+            let p = if n > 0 { Pill::new(tone, format!("{n} {what}{}", if n == 1 { "" } else { "s" })) } else { Pill::new(Tone::Accent, "Build") };
+            let first = if n > 0 { ("build.next_problem", "next") } else { ("build.configure", "configure") };
+            return Some(Pill { keys: self.keys(&[first, ("build.build", "build"), ("build.test", "test"), ("build.run", "run"), ("help.keys", "more")]), ..p });
+        }
+        b.debug.as_ref()?;
+        Some(Pill { keys: self.keys(&[("debug.continue", "start"), ("debug.panes", "close"), ("help.keys", "more")]), ..Pill::new(Tone::Muted, "No session") })
     }
 
     fn pill_mode(&self) -> Pill {

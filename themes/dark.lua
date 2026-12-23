@@ -59,28 +59,26 @@ return {
     note = "info", tip = "ok", important = "syntax.keyword", warning = "warn", caution = "error",
     font_size = 15, h1 = 30, h2 = 23, h3 = 19, h4 = 15, h5 = 13, h6 = 13, max_width = 880,
   },
-  -- build buffer: background, panels, borders, key caps, text, dim text, accent and text on it,
-  -- paths, passed/warning/failed, a problem's background, target kinds
+  -- build buffer: background, hairlines, text, dim text, accent, paths, passed/warning/failed, a problem's background, target kinds
   build = {
-    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted",
-    accent = "accent", on_accent = "bg", link = "info", ok = "ok", warn = "warn", error = "error",
+    bg = "bg", border = "line", text = "text", muted = "text_muted",
+    accent = "accent", link = "info", ok = "ok", warn = "warn", error = "error",
     problem_bg = "diagnostic.error_bg", executable = "syntax.property", library = "syntax.keyword", test = "warn",
   },
-  -- git buffer: background, panels, borders, key caps, text, dim text, accent, the selected file's row, the key
-  -- menu, staged and unstaged status letters, added and removed diff lines, commit hashes; in code buffers:
-  -- the cursor line's blame, and tab names and file manager entries by state (staged as above; ignored greyed out)
+  -- git buffer: background, hairlines, text, dim text, accent, the selected row, staged and unstaged status letters, added and removed diff lines, commit hashes; in code buffers:
+  -- the cursor line's blame, and file manager entries by state (staged as above; ignored greyed out)
   git = {
-    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
+    bg = "bg", border = "line", text = "text", muted = "text_muted", accent = "accent",
     selected = "surface_alt", staged = "ok", unstaged = "warn", added = "ok", removed = "error",
     hash = "syntax.property", blame = "text_muted", modified = "warn", untracked = "info", ignored = "text_muted",
   },
   -- gutter marks of lines added, changed and removed since the git index
   gutter = { diff = { add = "ok", change = "warn", delete = "error" } },
-  -- debugger: pane background, panels, borders, key caps, text, dim text, accent, the selected
+  -- debugger: pane background, hairlines, text, dim text, accent, the selected
   -- row, the line the program stopped at, breakpoints and conditional ones (gutter and list),
   -- variable names, values and types, errors, the continue button
   debug = {
-    bg = "bg", panel = "surface", border = "line", key_bg = "line", text = "text", muted = "text_muted", accent = "accent",
+    bg = "bg", border = "line", text = "text", muted = "text_muted", accent = "accent",
     selected = "surface_alt", line = "#2F251D", breakpoint = "error", condition = "warn", name = "info",
     value = "syntax.number", type = "text_muted", error = "error", go = "ok",
   },

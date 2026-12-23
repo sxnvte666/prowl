@@ -195,7 +195,7 @@ impl Registry {
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,
         }
-        let cmds: [(&'static str, Command); 45] = [
+        let cmds: [(&'static str, Command); 46] = [
             ("select.all", |e| {
                 let len = e.buf().rope.len_chars();
                 e.set_sel(Sel { anchor: 0, head: len });
@@ -219,6 +219,7 @@ impl Registry {
                 e.show_buffer(e.buffers.len() - 1);
             }),
             ("status.show", |e| e.status.all = true),
+            ("help.keys", |e| e.status.keys = true),
             ("window.split_right", |e| e.split(true)),
             ("window.split_down", |e| e.split(false)),
             ("window.close", Editor::close_window),

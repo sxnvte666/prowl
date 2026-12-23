@@ -40,7 +40,7 @@ impl System {
     }
 }
 
-/// The five steps, in the toolbar's order.
+/// The five steps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Configure,
@@ -75,8 +75,7 @@ impl Step {
     }
 }
 
-/// The toolbar's buttons after the steps (Config, then the system switch's two halves), by the
-/// command a click runs; then the build directory's chip. A click on button `k` is link
+/// What a click in the buffer runs: the steps, the build file, the other system, the build directories. A click on button `k` is link
 /// `BUTTON + k` in the UI's link list.
 pub const BUTTONS: [&str; 9] = ["build.configure", "build.build", "build.test", "build.run", "build.clean", "build.edit", "build.switch_system", "build.switch_system", "build.switch_dir"];
 pub const BUTTON: usize = 1 << 32;
@@ -744,7 +743,7 @@ impl Editor {
     }
 
     /// A click in build buffer `buf`: on problem `i`'s path, on file `i - FILE` of the output, or
-    /// on toolbar button `i - BUTTON`.
+    /// on `BUTTONS[i - BUTTON]`.
     pub fn build_click(&mut self, buf: usize, i: usize) {
         if let Some(k) = i.checked_sub(FILE) {
             let Some(f) = self.buffers[buf].build.as_ref().and_then(|b| b.files.get(k)).cloned() else { return };

@@ -30,10 +30,6 @@ pub const VARS: usize = 1;
 pub const WATCH: usize = 2;
 pub const BREAKPOINTS: usize = 3;
 
-/// The side pane's buttons, by the command a click runs (link `BUTTON + k`), and their labels.
-pub const BUTTONS: [(&str, &str); 6] = [("debug.continue", "Continue"), ("debug.next", "Over"), ("debug.step_in", "Into"), ("debug.step_out", "Out"), ("debug.restart", "Restart"), ("debug.stop", "Stop")];
-pub const BUTTON: usize = 1 << 32;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Breakpoint {
     /// From 0.
@@ -175,6 +171,11 @@ impl Debug {
             WATCH => self.watches.len(),
             _ => self.breakpoint_rows().count(),
         }
+    }
+
+    /// The program started last.
+    pub fn program(&self) -> Option<&str> {
+        self.last.as_ref()?.1.split_whitespace().next()
     }
 
     fn select(&mut self, by: isize) {
@@ -551,12 +552,8 @@ impl Editor {
         self.debug.select(0);
     }
 
-    /// A click in debug pane `buf`: a toolbar button, or row `link` (the panel in the bits above 20).
-    pub fn debug_click(&mut self, _buf: usize, link: usize) {
-        if let Some(&(name, _)) = link.checked_sub(BUTTON).and_then(|k| BUTTONS.get(k)) {
-            let cmd = self.registry.get(name).expect("builtin");
-            return self.run(cmd);
-        }
+    /// A click in a debug pane on row `link` (the panel in the bits above 20).
+    pub fn debug_click(&mut self, link: usize) {
         self.debug.panel = (link >> 20).min(BREAKPOINTS);
         self.debug.sel[self.debug.panel] = link & 0xfffff;
         self.debug_enter();
@@ -564,10 +561,8 @@ impl Editor {
 
     /// The wheel over row `link` of the side pane: that panel gets the focus, its selection moves a row.
     pub fn debug_wheel(&mut self, link: usize, down: bool) {
-        if link < BUTTON {
-            self.debug.panel = (link >> 20).min(BREAKPOINTS);
-            self.debug.select(if down { 1 } else { -1 });
-        }
+        self.debug.panel = (link >> 20).min(BREAKPOINTS);
+        self.debug.select(if down { 1 } else { -1 });
     }
 
     /// Handles what the adapter sent; true when anything shown may have changed. Run when its thread wakes the UI.

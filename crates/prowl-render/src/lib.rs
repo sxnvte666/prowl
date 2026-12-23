@@ -708,7 +708,7 @@ impl TextRenderer {
                     let swatches = &self.swatches;
                     if pass == 0 {
                         if stopped == Some(l) {
-                            self.instances.push(solid([r.x, y, r.w, lh], theme.debug_line));
+                            self.instances.push(rounded([r.x + pad / 2.0, y, r.w - pad, lh], theme.row_radius * lh / theme.line_height, theme.debug_line));
                         }
                         if b.closed_at(l).is_some() {
                             self.instances.push(solid([r.x, y, r.w, lh], theme.fold));
@@ -859,10 +859,8 @@ impl TextRenderer {
                     let y = oy + row as f32 * lh;
                     let breakpoint = breakpoints.iter().find(|bp| bp.line == l);
                     let color = if stopped == Some(l) {
-                        self.instances.push(solid([r.x, y, gw + pad, lh], theme.debug_line));
-                        if breakpoint.is_none() {
-                            self.instances.push(solid([r.x, y, 2.0 * thin, lh], theme.debug_accent)); // else under its mark
-                        }
+                        self.instances.push(rounded([r.x + pad / 2.0, y, gw + pad / 2.0, lh], theme.row_radius * lh / theme.line_height, theme.debug_line));
+                        self.instances.push(solid([r.x + gw, y, pad, lh], theme.debug_line)); // square where the text goes on
                         theme.debug_accent
                     } else if current {
                         theme.gutter_number_current

@@ -152,6 +152,8 @@ pub struct Git {
     pub fade: Smooth,
     /// Each panel's selected and first shown row, easing to their places (the UI's).
     pub glide: [[Smooth; 2]; 5],
+    /// How far each panel is unfolded (the UI's).
+    pub open: [Smooth; 5],
 }
 
 /// A commit message (or rebase todo) buffer: the repository, and what `git commit` gets besides
@@ -301,7 +303,7 @@ fn cut_hunk(h: &[String], pick: std::ops::Range<usize>, reverse: bool) -> Vec<St
 impl Git {
     pub fn new(root: PathBuf) -> Self {
         let git_dir = git(&root, &["rev-parse", "--absolute-git-dir"]).map(|d| PathBuf::from(d.trim_end())).unwrap_or_else(|_| root.join(".git"));
-        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), submodules: Vec::new(), panel: FILES, sel: [0; 5], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default(), glide: Default::default() };
+        let mut g = Self { root, branch: String::new(), upstream: String::new(), files: Vec::new(), branches: Vec::new(), stashes: Vec::new(), commits: Vec::new(), submodules: Vec::new(), panel: FILES, sel: [0; 5], diff: Vec::new(), header: Vec::new(), title: String::new(), side: "", staged: false, hunk: 0, lines: None, rebasing: false, git_dir: PathBuf::new(), job: None, scroll: Smooth::default(), height: 0.0, page: 0.0, line: 0.0, fade: Smooth::default(), glide: Default::default(), open: Default::default() };
         g.git_dir = git_dir;
         g.refresh();
         g
@@ -837,17 +839,10 @@ impl Editor {
             g.select(if down { 1 } else { -1 });
         }
     }
-
-    /// The key menu shown while a git buffer waits for the rest of a sequence (magit's
-    /// transient): its title and (key, what it does) for each way on.
-    pub fn git_menu(&self) -> Option<crate::keymap::KeyMenu> {
-        self.buf().git.as_ref()?;
-        self.keymaps.menu("git", &self.vim.seq, &MENUS, "Git: ")
-    }
 }
 
 /// The prefixes with a key menu, and its title.
-const MENUS: [(&str, &str); 8] = [("m", "Submodule"), ("c", "Commit"), ("d", "Hunk"), ("b", "Branch"), ("z", "Stash"), ("P", "Push"), ("F", "Pull"), ("R", "Rebase")];
+pub(crate) const MENUS: [(&str, &str); 8] = [("m", "Submodule"), ("c", "Commit"), ("d", "Hunk"), ("b", "Branch"), ("z", "Stash"), ("P", "Push"), ("F", "Pull"), ("R", "Rebase")];
 
 pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
     let cmds: &[(&'static str, crate::editor::Command)] = &[
@@ -1142,11 +1137,19 @@ mod tests {
         g.refresh();
         assert_eq!((g.files[0].x, g.side), ('A', "staged"));
         let mut e = editor(g);
+        // `?` lists every key, a menu's once; the pill has the most used.
+        let pill = e.pill(std::time::Instant::now(), false, None, "", std::time::Duration::ZERO).0.expect("the git pill");
+        assert_eq!(pill.keys.iter().map(|k| k.0.as_str()).collect::<String>(), "scP?");
+        e.key("?", Some("?"));
+        let (title, items) = e.key_menu().expect("all keys");
+        assert_eq!((title, items.iter().filter(|i| i.0.starts_with('c')).collect::<Vec<_>>()), ("Git", vec![&("c".to_string(), "Commit…".to_string())]));
+        e.key("escape", None);
+        assert!(e.key_menu().is_none());
         e.key("c", Some("c"));
-        let (title, items) = e.git_menu().expect("menu after c");
+        let (title, items) = e.key_menu().expect("menu after c");
         assert_eq!((title, items.iter().map(|i| i.0.as_str()).collect::<String>()), ("Commit", "aceFfsw".into()));
         e.key("escape", None);
-        assert!(e.git_menu().is_none());
+        assert!(e.key_menu().is_none());
 
         // `c c` opens the message buffer in Insert mode; typed lines and C-c C-c commit them.
         keys(&mut e, "c c");

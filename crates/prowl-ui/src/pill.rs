@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Stroke, Vec2};
+use egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Stroke, TextFormat, Vec2};
 use prowl_core::{
     anim::Smooth,
     keymap::KeyMenu,
@@ -102,6 +102,24 @@ impl Shown {
             texts.push((x, g));
             x += w + gap;
         }
+        // The keys: each a button for what it runs.
+        let mut keys = Vec::with_capacity(self.last.keys.len());
+        for (i, (key, what, cmd)) in self.last.keys.iter().enumerate() {
+            let mut job = clipped(key, font, theme.popup_text, most);
+            job.append(what, pad / 2.0, TextFormat::simple(font.clone(), color(theme.popup_muted)));
+            let g = p.layout_job(job);
+            if x + g.size().x > most - side {
+                break;
+            }
+            if i == 0 {
+                texts.push((x, None));
+                x += theme.border_width + gap;
+            }
+            let w = g.size().x;
+            keys.push((x, w, *cmd));
+            texts.push((x, Some(g)));
+            x += w + gap;
+        }
         let icon = h * 0.8;
         let buttons_x = x;
         let w = match self.last.debugger {
@@ -160,6 +178,9 @@ impl Shown {
                 }
                 self.hits.buttons.push((cell, cmd));
             }
+        }
+        for (x, w, cmd) in keys.into_iter().filter(|k| !k.2.is_empty()) {
+            self.hits.buttons.push((Rect::from_x_y_ranges(r.left() + x - gap / 2.0..=r.left() + x + w + gap / 2.0, r.y_range()), cmd));
         }
         if s.pill.is_some() {
             self.hits.card = Some(r);

@@ -116,6 +116,20 @@ impl Keymaps {
         Some((title, items))
     }
 
+    /// Every key of `layer`, a row per command; the prefixes in `menus` as the menus they open.
+    pub fn overview(&self, layer: &str, title: &'static str, menus: &[(&str, &'static str)], group: &str) -> KeyMenu {
+        let commands: std::collections::BTreeSet<&String> = self.0.get(layer).into_iter().flat_map(|m| m.values()).collect();
+        let mut items: Vec<(String, String)> = commands
+            .into_iter()
+            .filter(|c| *c != "help.keys")
+            .filter_map(|c| Some((self.hint_for(&[layer], c)?, crate::titles::title(c).trim_start_matches(group).to_string())))
+            .filter(|(k, _)| !menus.iter().any(|(p, _)| k.strip_prefix(p).is_some_and(|r| r.starts_with(' '))))
+            .collect();
+        items.extend(menus.iter().map(|(p, title)| (display(p), format!("{title}…"))));
+        items.sort_by_key(|(k, _)| (k.to_lowercase(), k.clone()));
+        (title, items)
+    }
+
     pub fn commands(&self) -> impl Iterator<Item = &str> {
         self.0.values().flat_map(|m| m.values().map(String::as_str))
     }
@@ -297,6 +311,7 @@ impl Default for Keymaps {
         ]);
         bind("debug", &[
             (":", "command.line"),
+            ("?", "help.keys"),
             ("j", "debug.down"),
             ("down", "debug.down"),
             ("k", "debug.up"),
@@ -317,6 +332,7 @@ impl Default for Keymaps {
         ]);
         bind("debug.console", &[
             (":", "command.line"),
+            ("?", "help.keys"),
             ("e", "debug.evaluate"),
             ("i", "debug.evaluate"),
             ("j", "debug.scroll_down"),
@@ -331,6 +347,7 @@ impl Default for Keymaps {
         ]);
         bind("git", &[
             (":", "command.line"),
+            ("?", "help.keys"),
             ("j", "git.next"),
             ("down", "git.next"),
             ("k", "git.previous"),
@@ -395,6 +412,7 @@ impl Default for Keymaps {
             ("C-c C-k", "git.commit_abort"),
         ]);
         bind("build", &[
+            ("?", "help.keys"),
             ("c", "build.configure"),
             ("b", "build.build"),
             ("t", "build.test"),

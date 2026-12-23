@@ -361,6 +361,9 @@ impl Editor {
     /// One key press. `text` is what the key types; insert mode and the palette use it.
     pub fn key(&mut self, key: &str, text: Option<&str>) {
         self.status.all = false;
+        if std::mem::take(&mut self.status.keys) && key == "escape" {
+            return; // closes the menu only
+        }
         self.lsp.hover = None;
         // Only typed keys: not those a macro or `.` replays.
         if self.vim.macro_depth == 0

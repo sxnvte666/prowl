@@ -1166,7 +1166,7 @@ impl ApplicationHandler<Wake> for App {
                             let b = &st.editor.buffers[pb];
                             match (b.build.is_some(), b.debug.is_some()) {
                                 (true, _) => st.editor.build_click(pb, link),
-                                (_, true) => st.editor.debug_click(pb, link),
+                                (_, true) => st.editor.debug_click(link),
                                 _ if b.dashboard.is_some() => st.editor.dashboard_click(link),
                                 _ => st.editor.git_click(pb, link),
                             }
@@ -1467,7 +1467,7 @@ impl ApplicationHandler<Wake> for App {
                 let thumb = if opacity > 0.0 { self.scroll_thumb(self.bar_view) } else { None };
                 let scrollbar = thumb.map(|(t, ..)| ([t.x, t.y, t.w, t.h], opacity));
                 let st = self.st.as_mut().unwrap();
-                let keys = st.editor.git_menu().or_else(|| st.editor.files_keys());
+                let keys = st.editor.key_menu().or_else(|| st.editor.files_keys());
                 let error = self.theme_error.as_deref().or(self.config_error.as_deref());
                 let hold = Duration::from_secs_f32(self.theme.status_ms.max(0.0) / 1000.0);
                 let (pill, due) = st.editor.pill(Instant::now(), self.pill_edge, error, &self.position, hold);
