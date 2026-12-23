@@ -2870,13 +2870,13 @@ mod tests {
     }
 
     #[test]
-    fn about_shows_version_commit_and_date_and_q_closes() {
+    fn about_shows_version_branch_commit_and_date_and_q_closes() {
         let mut e = ed("abc\n");
         e.ex("about");
         let p = e.palette.as_ref().expect(":about opened it");
         assert_eq!(p.kind, PaletteKind::About);
         let rows: Vec<_> = (0..p.matches.len()).map(|i| (p.item(i), p.ids[i].as_str())).collect();
-        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), ["Version", "Commit", "Built"]);
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), ["Version", "Branch", "Commit", "Built"]);
         assert!(rows.iter().all(|r| !r.1.is_empty() && r.1 != "unknown"), "{rows:?}");
         e.key("q", Some("q"));
         assert!(e.palette.is_none(), "q closes");

@@ -521,7 +521,7 @@ impl Palette {
 
     /// What `help.about` shows: labels, their values dimmed on the right.
     pub fn about() -> Self {
-        let rows = [("Version", env!("CARGO_PKG_VERSION")), ("Commit", env!("PROWL_COMMIT")), ("Built", env!("PROWL_BUILT"))];
+        let rows = [("Version", env!("CARGO_PKG_VERSION")), ("Branch", env!("PROWL_BRANCH")), ("Commit", env!("PROWL_COMMIT")), ("Built", env!("PROWL_BUILT"))];
         let mut p = Self::new(Kind::About, rows.iter().map(|r| r.0.to_string()).collect(), String::new());
         p.ids = rows.iter().map(|r| r.1.to_string()).collect();
         p.refresh();
