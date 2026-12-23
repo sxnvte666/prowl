@@ -132,7 +132,8 @@ return {
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
     emoji_font = "Color Emoji", -- emoji in the chrome and the Markdown preview, likewise
     scrollbar_width = 6, scrollbar_opacity = 0.5, -- width 0: no scroll bar
-    tabbar_height = 38, -- a tab per buffer over each pane; 0 hides it
+    tabbar_height = 42, -- a tab per buffer over each pane; 0 hides it
+    inactive_opacity = 0.6, -- panes without the focus are dimmed to this; 1: not at all
     line_numbers = "relative", -- "off", "absolute", or "relative" (the cursor line's number, distances elsewhere)
     fold_ellipsis = "…", -- a closed fold reads `fn f() {…}`, `if x then … end`
     breakpoint = "●", -- in the gutter of a line with a debugger breakpoint

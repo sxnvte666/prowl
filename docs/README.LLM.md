@@ -245,10 +245,9 @@ these apply while Prowl runs. Syntax colors are `syntax.<capture>` tokens (`synt
 `syntax["function.method"]`); a capture without its own token uses its parent's (`function`).
 To change a language's highlight or fold query, put your own in `~/.config/prowl/queries/<lang>/`
 (`highlights.scm`, `folds.scm`; start from [queries/](../queries/)). `font.family` is the code font (default `"JetBrainsMono Nerd Font"`, which has ligatures; one not installed falls back to the system's monospace).
-Tab bar: each pane's own tabs, scrolled with the wheel or a sideways swipe over it when they do not fit (a tab shown comes into view), every buffer shown in it with its file icon (click one to show it; on the tab under the pointer the file icon fades into a `×` that closes it, as `SPC b d` does, colors `tabbar.close` and `tabbar.close_hover`; `•` marks unsaved ones; a split starts with its pane's tabs);
-`ui.tabbar_height = 0` hides it; colors `tabbar.bg`, `tabbar.text`, `tabbar.active`,
-`tabbar.active_text`, `tabbar.accent` (the underline, which glides to the shown tab), `tabbar.unfocused`
-(the underline in panes without focus; it fades between the two when focus moves).
+Tab bar: each pane's own tabs, a buffer with its file icon each, the first over the text it names (click one to show it; a split starts with its pane's tabs). The shown one is on a pill that glides to it, a thin line stands between two that rest, a dot after the name marks unsaved changes, and the one under the pointer shows a `×` that closes it, as `SPC b d` does. Two files of one name show the folder that tells them apart (`prowl-ui/lib.rs`). Tabs that do not fit are behind "6 more" at the end, which opens the list of buffers (`SPC b l`); the shown one is always in view. `ui.tabbar_height = 0` hides the bar; colors `tabbar.bg`, `tabbar.text`, `tabbar.active` (the pill), `tabbar.active_text`, `tabbar.hover` (the tab under the pointer), `tabbar.accent` (the dot), `tabbar.close` and `tabbar.close_hover` (the `×` and the circle behind it).
+
+Splits: the panes without the focus are dimmed to `ui.inactive_opacity` (0.6; 1 turns it off), but not a Markdown preview beside its source, nor the debugger's panes and the code. The lines between panes and under tabs fade out at their end (`split.border`).
 Line numbers: `ui.line_numbers = "relative"` (the default: the cursor line's number, distances
 elsewhere), `"absolute"` or `"off"`; colors `gutter.number` and `gutter.number_current`; git marks
 `gutter.diff.add`, `gutter.diff.change`, `gutter.diff.delete`.

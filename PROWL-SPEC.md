@@ -152,7 +152,7 @@ Principle: a minimal, very fast core first. The editor should be usable as early
 
 - ~~Lua 5.4 or LuaJIT.~~ Lua 5.4 (decision 0002).
 - ~~UI toolkit.~~ Hybrid: egui for the chrome, own text view (decision 0001).
-- Layout: windows and splits only, or also tabs; bars and panels. Splits with a tab bar per pane and the status line so far (decision 0008); the layout stays as it is: the owner kept the current UI over both redesign proposals (decision 0009). Since 2026-12-23 the look is the calm redesign (decision 0025): no status bar, a pill at the bottom instead that shows when there is something to say.
+- Layout: windows and splits only, or also tabs; bars and panels. Splits with a tab bar per pane and the status line so far (decision 0008); the layout stays as it is: the owner kept the current UI over both redesign proposals (decision 0009). Since 2026-12-23 the look is the calm redesign (decision 0025): no status bar, a pill at the bottom instead that shows when there is something to say; panes without the focus are dimmed.
 - ~~Exact look and default theme.~~ The current UI with the colors and icon of redesign proposal A (decision 0009). Theme file format: Lua tables (decision 0002).
 - ~~Configuration location and format.~~ `~/.config/prowl/init.lua`, Lua (decision 0003). The theme override file is `~/.config/prowl/theme.lua`, own themes go in `~/.config/prowl/themes/` (decisions 0002, 0003).
 - ~~Git via `gix` or via the CLI.~~ The `git` command (decision 0008).

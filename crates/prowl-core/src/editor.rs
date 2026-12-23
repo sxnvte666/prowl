@@ -1080,6 +1080,28 @@ impl Editor {
         moving
     }
 
+    /// Buffer `i`'s name for its tab: with the folder that tells it from another open file of the
+    /// same name.
+    pub fn tab_name(&self, i: usize) -> String {
+        let name = self.buffers[i].name();
+        let Some(path) = &self.buffers[i].path else { return name };
+        let others: Vec<_> = self.buffers.iter().filter_map(|b| b.path.as_ref()).filter(|p| *p != path && p.file_name() == path.file_name()).collect();
+        if others.is_empty() {
+            return name;
+        }
+        let dir = |p: &std::path::Path, up: usize| p.ancestors().nth(up).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let telling = (1..path.components().count()).filter_map(|up| Some((up, dir(path, up)?))).find(|(up, d)| others.iter().all(|o| dir(o, *up).as_ref() != Some(d)));
+        telling.map_or(name.clone(), |(_, d)| format!("{d}/{name}"))
+    }
+
+    /// View `v` fades back: it has no focus and does not go with the one that has (a preview and its
+    /// source, the debugger's panes and the code).
+    pub fn dimmed(&self, v: usize) -> bool {
+        let (b, f) = (self.views[v].buf, self.view().buf);
+        let previews = |p: usize, of: usize| self.buffers[p].md.as_ref().is_some_and(|m| m.source == Some(of));
+        v != self.focus && !previews(b, f) && !previews(f, b) && [b, f].iter().all(|&b| self.buffers[b].debug.is_none())
+    }
+
     fn cycle_focus(&mut self, step: usize) {
         let mut order = Vec::new();
         self.layout.order(&mut order);
@@ -1495,5 +1517,16 @@ mod tests {
         assert_eq!((e.focus, e.views.len()), (0, 1));
         run(&mut e, &r, "window.close");
         assert_eq!(e.message, "last window");
+    }
+
+    #[test]
+    fn a_tab_names_the_folder_when_two_files_share_a_name() {
+        let open = |p: &str| {
+            let mut b = Buffer::new("", None);
+            b.path = Some(p.into());
+            b
+        };
+        let e = Editor::new(vec![open("/w/crates/core/src/lib.rs"), open("/w/crates/ui/src/lib.rs"), open("/w/src/main.rs")], Box::new(Mem(None)));
+        assert_eq!([0, 1, 2].map(|i| e.tab_name(i)), ["core/lib.rs", "ui/lib.rs", "main.rs"]);
     }
 }

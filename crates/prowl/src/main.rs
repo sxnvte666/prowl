@@ -341,8 +341,10 @@ struct App {
     /// The pointer shows a hand (over a Ctrl link).
     hand: bool,
     panes: Vec<(usize, Rect)>,
-    /// Each pane's tab strip (view, buffer, rect) and every buffer's name and dirty flag.
-    tab_panes: Vec<(usize, usize, [f32; 4], std::ops::Range<usize>)>,
+    /// Each pane's tab strip, and every buffer's name and dirty flag.
+    tab_panes: Vec<prowl_ui::TabPane>,
+    /// Every pane with its tabs, and whether it is dimmed.
+    pane_dims: Vec<([f32; 4], bool)>,
     tab_names: Vec<prowl_ui::TabName>,
     tab_bufs: Vec<usize>,
     /// Each split's divider (gap, split number, side by side, the rect it divides), and the one
@@ -553,7 +555,8 @@ impl App {
 
     /// The divider under the physical point, grabbed a few pixels either side of its thin gap.
     fn divider_at(&self, x: f32, y: f32) -> Option<(usize, bool, Rect)> {
-        let grab = 4.0 * self.st.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32);
+        let st = self.st.as_ref().filter(|s| s.editor.maximized.is_none())?;
+        let grab = 4.0 * st.window.scale_factor() as f32;
         self.dividers.iter().find(|(d, ..)| Rect { x: d.x - grab, y: d.y - grab, w: d.w + 2.0 * grab, h: d.h + 2.0 * grab }.contains(x, y)).map(|&(_, i, v, r)| (i, v, r))
     }
 
@@ -1080,6 +1083,14 @@ impl ApplicationHandler<Wake> for App {
                     st.window.request_redraw();
                     return;
                 }
+                if pressed && let Some(vi) = st.status.more_tabs_at(x, y) {
+                    st.editor.focus = vi;
+                    if let Some(c) = st.editor.registry.get("buffer.list") {
+                        st.editor.run(c);
+                    }
+                    st.window.request_redraw();
+                    return;
+                }
                 if pressed && let Some((vi, buf)) = st.status.tab_at(x, y) {
                     st.editor.click_tab(vi, buf);
                     st.window.request_redraw();
@@ -1240,15 +1251,6 @@ impl ApplicationHandler<Wake> for App {
                     }
                     return;
                 }
-                // The wheel over a tab bar scrolls it sideways, as a sideways swipe does.
-                let sideways = match delta {
-                    MouseScrollDelta::LineDelta(x, _) => x * 3.0 * st.renderer.line_h,
-                    MouseScrollDelta::PixelDelta(p) => p.x as f32,
-                };
-                if st.status.scroll_tabs(self.pointer.0, self.pointer.1, if sideways.abs() > dy.abs() { sideways } else { dy }) {
-                    st.window.request_redraw();
-                    return;
-                }
                 if let Some((vi, r)) = self.pane_at(self.pointer.0, self.pointer.1) {
                     if dy != 0.0 {
                         self.show_bar(vi);
@@ -1388,19 +1390,19 @@ impl ApplicationHandler<Wake> for App {
                 self.tab_names.clear();
                 self.tab_bufs.clear();
                 self.dividers.clear();
-                if st.editor.maximized.is_none() {
-                    st.editor.layout.dividers(area, (self.theme.border_width * scale).round(), &mut self.dividers);
-                }
+                st.editor.layout.dividers(area, (self.theme.border_width * scale).round(), &mut self.dividers);
+                self.pane_dims.clear();
+                self.pane_dims.extend(self.panes.iter().map(|&(vi, r)| ([r.x, r.y, r.w, r.h], st.editor.dimmed(vi))));
                 if th > 0.0 {
                     for (vi, r) in &mut self.panes {
                         let v = &st.editor.views[*vi];
+                        let b = &st.editor.buffers[v.buf];
                         let start = self.tab_bufs.len();
                         self.tab_bufs.extend(&v.tabs);
-                        self.tab_panes.push((*vi, v.buf, [r.x, r.y, r.w, th.min(r.h)], start..self.tab_bufs.len()));
+                        self.tab_panes.push((*vi, v.buf, [r.x, r.y, r.w, th.min(r.h)], start..self.tab_bufs.len(), if b.special() { 0.0 } else { st.renderer.text_x(&b.rope) }));
                         (r.y, r.h) = (r.y + th, (r.h - th).max(0.0));
                     }
-                    let theme = &self.theme;
-                    self.tab_names.extend(st.editor.buffers.iter().map(|b| (b.name(), b.dirty(), b.vcs.as_ref().and_then(|g| g.state.color(theme)), b.icon())));
+                    self.tab_names.extend(st.editor.buffers.iter().enumerate().map(|(i, b)| (st.editor.tab_name(i), b.dirty(), b.icon())));
                 }
                 // `font.bigger` and the like: the code font only (shapes again, so only on a change).
                 let zoom = 1.0 + 0.1 * st.editor.font_zoom as f32;
@@ -1472,7 +1474,7 @@ impl ApplicationHandler<Wake> for App {
                 self.pill_due = due;
                 let text = !st.editor.buf().special() || st.editor.buf().term.is_some();
                 let popups = Popups { completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
-                let status = Status { pill: pill.as_ref(), keys: keys.as_ref(), errors: st.editor.diagnostic_counts()[0] > 0, cursor: text, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, focus: st.editor.focus, pointer: [self.pointer.0, self.pointer.1] } };
+                let status = Status { pill: pill.as_ref(), keys: keys.as_ref(), errors: st.editor.diagnostic_counts()[0] > 0, cursor: text, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, pointer: [self.pointer.0, self.pointer.1] }, panes: &self.pane_dims, dividers: (&self.dividers, 1.0 - st.editor.max.value) };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
                 // Field by field: the chrome borrows other parts of the editor meanwhile.
@@ -1602,6 +1604,7 @@ fn main() {
         hand: false,
         panes: Vec::new(),
         tab_panes: Vec::new(),
+        pane_dims: Vec::new(),
         tab_names: Vec::new(),
         tab_bufs: Vec::new(),
         dividers: Vec::new(),

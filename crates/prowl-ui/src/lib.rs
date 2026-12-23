@@ -64,25 +64,28 @@ pub struct StatusBar {
     pill: pill::Shown,
     /// One per pane.
     tab_bars: Vec<TabBar>,
-    /// Each tab (rect, view, buffer) and its close button.
+    /// Each tab (rect, view, buffer) and its close button, and the "6 more" of a view.
     tab_hits: Vec<(Rect, usize, usize, Rect)>,
+    more_hits: Vec<(Rect, usize)>,
+    /// How far each pane is dimmed.
+    dims: Vec<Smooth>,
     md: PreviewState,
 }
 
-/// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows lit.
-/// A buffer's tab: its name, whether it has unsaved changes, its git state's color (None: clean),
-/// and its icon (glyph, `icon.*` color).
-pub type TabName = (String, bool, Option<Rgb>, (&'static str, &'static str));
+/// A buffer's tab: its name, whether it has unsaved changes, and its icon (glyph, `icon.*` color).
+pub type TabName = (String, bool, (&'static str, &'static str));
 
+/// A pane with tabs: its view, the buffer it shows, its strip (physical pixels: x, y, w, h), where
+/// its tabs (buffer numbers) are in `Tabs::bufs`, and how far in the text under them starts (0: a
+/// pane without line numbers).
+pub type TabPane = (usize, usize, [f32; 4], std::ops::Range<usize>, f32);
+
+/// Tab bars, one at the top of each pane: every buffer's name, the one the pane shows on a pill.
 #[derive(Clone, Copy)]
 pub struct Tabs<'a> {
     pub names: &'a [TabName],
-    /// Each pane: its view, the buffer it shows, its strip (physical pixels: x, y, w, h), and
-    /// where its tabs (buffer numbers) are in `bufs`.
-    pub panes: &'a [(usize, usize, [f32; 4], std::ops::Range<usize>)],
+    pub panes: &'a [TabPane],
     pub bufs: &'a [usize],
-    /// The focused view: the other panes' underlines are `tabbar.unfocused`.
-    pub focus: usize,
     /// The mouse pointer (physical pixels): the tab under it shows its close button. egui is
     /// not given pointer events, so the app passes it.
     pub pointer: [f32; 2],
@@ -163,6 +166,11 @@ pub struct Status<'a> {
     /// The scroll bar's thumb (physical pixels: x, y, w, h) and its opacity.
     pub scrollbar: Option<([f32; 4], f32)>,
     pub tabs: Tabs<'a>,
+    /// Every pane with its tabs (physical pixels), and whether it is dimmed.
+    pub panes: &'a [([f32; 4], bool)],
+    /// The lines between panes (physical pixels, and whether it is between two side by side), and
+    /// their opacity.
+    pub dividers: (&'a [(prowl_core::layout::Rect, usize, bool, prowl_core::layout::Rect)], f32),
 }
 
 /// What is drawn over the text: the open palette and one closing (fading out), the same for
@@ -229,7 +237,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), pill: Default::default(), hover_rect: None, hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), md: PreviewState::default() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), pill: Default::default(), hover_rect: None, hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), more_hits: Vec::new(), dims: Vec::new(), md: PreviewState::default() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -352,12 +360,10 @@ impl StatusBar {
         self.tab_hits.iter().find(|t| t.0.contains(p)).map(|t| (t.1, t.2))
     }
 
-    /// Scrolls the tab bar at the physical point (x, y) by `d` physical pixels; true when one is there.
-    pub fn scroll_tabs(&mut self, x: f32, y: f32, d: f32) -> bool {
-        let (p, d) = (self.point(x, y), d / self.ctx.pixels_per_point());
-        let Some(bar) = self.tab_bars.iter_mut().find(|b| b.strip.is_some_and(|s| s.contains(p))) else { return false };
-        bar.scroll.target -= d; // kept in range when drawn
-        true
+    /// The view whose "6 more" is at the physical point (x, y).
+    pub fn more_tabs_at(&self, x: f32, y: f32) -> Option<usize> {
+        let p = self.point(x, y);
+        self.more_hits.iter().find(|m| m.0.contains(p)).map(|m| m.1)
     }
 
     /// The view and buffer of the tab whose close button is at the physical point (x, y).
@@ -458,7 +464,8 @@ impl StatusBar {
                 let thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)) / ui.ctx().pixels_per_point();
                 p.rect_filled(thumb, if theme.rounded { thumb.width() / 2.0 } else { 0.0 }, color(theme.scrollbar).gamma_multiply(opacity));
             }
-            animating |= draw_tabs(&mut self.tab_bars, &mut self.tab_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
+            animating |= draw_tabs(&mut self.tab_bars, &mut self.tab_hits, &mut self.more_hits, p, ui.ctx().pixels_per_point(), theme, s.tabs, dt);
+            animating |= draw_panes(&mut self.dims, p, theme, s, dt);
             let room = screen;
             // Next to the cursor's line. An open overlay fades them out under it.
             let ppp = ui.ctx().pixels_per_point();
@@ -584,6 +591,49 @@ impl StatusBar {
         out.textures_delta.clear(); // applied above; a debug build asserts on dropping them unapplied
         animating
     }
+}
+
+/// The panes without the focus fade back (`ui.inactive_opacity`), and the lines between panes.
+/// True while a pane fades.
+fn draw_panes(dims: &mut Vec<Smooth>, p: &egui::Painter, theme: &Theme, s: &Status, dt: f32) -> bool {
+    let ppp = p.ctx().pixels_per_point();
+    let mut moving = false;
+    dims.resize(s.panes.len(), Smooth::default());
+    for (([x, y, w, h], dim), fade) in s.panes.iter().zip(dims) {
+        fade.target = *dim as u8 as f32;
+        moving |= fade.step(dt, theme.popup_anim_ms);
+        if fade.value > 0.0 {
+            let r = Rect::from_min_size(Pos2::new(*x, *y), Vec2::new(*w, *h)) / ppp;
+            p.rect_filled(r, 0.0, color(theme.bg).gamma_multiply((1.0 - theme.inactive_opacity) * fade.value));
+        }
+    }
+    for (d, _, vertical, _) in s.dividers.0 {
+        hairline(p, Pos2::new(d.x, d.y) / ppp, if *vertical { d.h } else { d.w } / ppp, *vertical, color(theme.split_border).gamma_multiply(s.dividers.1), theme);
+    }
+    moving
+}
+
+/// A line of `len` from `at` to the right (or down), fading out over its second half: what separates
+/// things that do not float.
+fn hairline(p: &egui::Painter, at: Pos2, len: f32, vertical: bool, c: Color32, theme: &Theme) {
+    let mut mesh = egui::Mesh::default();
+    for (i, (along, c)) in [(0.0, c), (0.55, c), (1.0, Color32::TRANSPARENT)].into_iter().enumerate() {
+        for across in [0.0, theme.border_width] {
+            let d = Vec2::new(along * len, across);
+            mesh.colored_vertex(at + if vertical { d.yx() } else { d }, c);
+        }
+        if i > 0 {
+            let v = 2 * i as u32;
+            mesh.add_triangle(v - 2, v - 1, v);
+            mesh.add_triangle(v - 1, v + 1, v);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// How far in from its pane's edge a view without line numbers starts.
+fn inset(theme: &Theme) -> f32 {
+    1.5 * theme.padding
 }
 
 /// A popup of `size` next to the cursor's `line`: below it when it fits in `room`, else above.
@@ -1377,106 +1427,200 @@ fn draw_files(p: &egui::Painter, room: Rect, theme: &Theme, font: &FontId, fm: &
 /// A pane's tab bar between frames.
 #[derive(Clone, Default)]
 struct TabBar {
-    /// The underline's left (from the first tab's) and width, the pane's focus, the close button.
-    glide: [Smooth; 4],
-    /// The buffer whose tab has the close button.
-    closing: usize,
-    /// How far it is scrolled (the wheel, or to bring the shown tab into view), in points.
+    /// The shown tab's pill: its left (from the first tab's) and width.
+    pill: [Smooth; 2],
+    /// Where the first tab starts.
+    inset: Smooth,
+    /// The first tab in view, and how far the tabs moved to the left for it (points).
+    first: usize,
     scroll: Smooth,
-    /// What the shown tab was brought into view for: its buffer and right edge, the strip's width.
-    seen: (usize, f32, f32),
-    strip: Option<Rect>,
+    tabs: Vec<TabFade>,
+    /// "6 more": how many, its fade and its x (from the strip's left).
+    more: (usize, Smooth, Smooth),
+    drawn: bool,
 }
 
-/// Each pane's tab bar (design: Main), scrolled so that a tab newly shown is in view, the
-/// underline gliding to it. True while anything moves.
-fn draw_tabs(bars: &mut Vec<TabBar>, hits: &mut Vec<(Rect, usize, usize, Rect)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
+/// A tab's fades: in view (one that does not fit is not), under the pointer, unsaved.
+#[derive(Clone, Default)]
+struct TabFade {
+    buf: usize,
+    seen: Smooth,
+    lit: Smooth,
+    dirty: Smooth,
+}
+
+/// Which tabs are in view, `shown` among them, moving the least from `first`: all when they fit in
+/// `room` (`gap` apart), else as many as leave `more` free after them.
+fn tabs_in_view(widths: &[f32], gap: f32, first: usize, shown: usize, room: f32, more: f32) -> std::ops::Range<usize> {
+    let n = widths.len();
+    let span = |a: usize, b: usize| widths[a..b].iter().map(|w| w + gap).sum::<f32>();
+    if span(0, n) <= room + gap {
+        return 0..n;
+    }
+    let room = room - more;
+    let mut first = first.min(shown);
+    while first < shown && span(first, shown + 1) > room {
+        first += 1;
+    }
+    let mut end = (shown + 1).min(n);
+    while end < n && span(first, end + 1) <= room {
+        end += 1;
+    }
+    while end == n && first > 0 && span(first - 1, end) <= room {
+        first -= 1;
+    }
+    first..end
+}
+
+/// Each pane's tab bar: names, the shown one on a pill that glides to it, a tick between two that
+/// rest, a dot after an unsaved one, a × on the one under the pointer. Those that do not fit are
+/// behind "6 more". True while anything moves.
+#[allow(clippy::too_many_arguments)]
+fn draw_tabs(bars: &mut Vec<TabBar>, hits: &mut Vec<(Rect, usize, usize, Rect)>, more_hits: &mut Vec<(Rect, usize)>, p: &egui::Painter, ppp: f32, theme: &Theme, tabs: Tabs, dt: f32) -> bool {
     hits.clear();
+    more_hits.clear();
     bars.resize(tabs.panes.len(), Default::default());
-    let pointer = Some(Pos2::new(tabs.pointer[0], tabs.pointer[1]) / ppp);
-    let font = FontId::proportional(theme.ui_font_size);
-    let pad = theme.padding;
+    let pointer = Pos2::new(tabs.pointer[0], tabs.pointer[1]) / ppp;
+    let (pad, fs, bw) = (theme.padding, theme.ui_font_size, theme.border_width);
+    let font = FontId::proportional(fs);
+    let gap = pad / 2.0;
+    let (cross, dot) = (1.4 * fs, fs); // the room the × and the dot take after the name
     let mut moving = false;
-    for ((vi, buf, r, range), TabBar { glide, closing, scroll, seen, strip: at }) in tabs.panes.iter().zip(bars) {
-        let (vi, r, list) = (*vi, *r, &tabs.bufs[range.clone()]);
-        let shown = list.iter().position(|b| b == buf).unwrap_or(0);
+    for ((vi, buf, r, range, text_x), bar) in tabs.panes.iter().zip(bars) {
+        let list = &tabs.bufs[range.clone()];
+        let Some(shown) = list.iter().position(|b| b == buf) else { continue };
         let strip = Rect::from_min_size(Pos2::new(r[0], r[1]) / ppp, Vec2::new(r[2], r[3]) / ppp);
         p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
+        hairline(p, Pos2::new(strip.left(), strip.bottom() - bw), strip.width(), false, color(theme.split_border), theme);
         let p = p.with_clip_rect(strip);
-        // Each tab: its file's icon (as in the file manager) and its name.
-        let galleys: Vec<_> = list.iter().map(|&b| &tabs.names[b]).enumerate().map(|(i, (name, dirty, git, (glyph, kind)))| {
-            let c = if i == shown { theme.tabbar_active_text } else { theme.tabbar_text };
-            let c = git.unwrap_or(c);
-            let icon = p.layout_no_wrap(glyph.to_string(), font.clone(), color(theme.icons.get(*kind).copied().unwrap_or(c)));
-            (icon, p.layout_no_wrap(if *dirty { format!("{name} •") } else { name.clone() }, font.clone(), color(c)))
-        }).collect();
+        // A tab's name is over the text it names.
+        bar.inset.target = if *text_x > 0.0 { text_x / ppp - pad } else { inset(theme) };
+        let snap = !std::mem::replace(&mut bar.drawn, true);
+        let glide = |s: &mut Smooth, ms: f32| {
+            if snap {
+                s.value = s.target;
+            }
+            s.step(dt, ms)
+        };
+        moving |= glide(&mut bar.inset, theme.cursor_anim_ms);
+
+        let old = std::mem::take(&mut bar.tabs);
+        bar.tabs.extend(list.iter().map(|&b| old.iter().find(|t| t.buf == b).cloned().unwrap_or(TabFade { buf: b, ..Default::default() })));
         // The icon in a square cell (icon fonts differ in width), as `draw_icon` does.
-        let icon_w = |g: &egui::Galley| g.size().x.max(g.size().y) + pad / 3.0;
-        let width = |(icon, text): &(std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>)| icon_w(icon) + text.size().x + 2.0 * pad;
-        let mut hovered = false;
-        let right = |i: usize| galleys[..=i].iter().map(width).sum::<f32>();
-        if let Some(g) = galleys.get(shown) {
-            let now = (*buf, right(shown), strip.width());
-            if *seen != now {
-                // Just enough to see all of it; its start, if it is wider than the strip.
-                scroll.target = scroll.target.max(now.1 - strip.width()).min(now.1 - width(g));
-                *seen = now;
-            }
-            scroll.target = scroll.target.clamp(0.0, (right(galleys.len() - 1) - strip.width()).max(0.0));
-        }
-        if at.replace(strip).is_none() {
-            scroll.value = scroll.target;
-        }
-        moving |= scroll.step(dt, theme.scroll_anim_ms);
-        let start = strip.left() - scroll.value;
-        let mut x = start;
-        for (i, g) in galleys.into_iter().enumerate() {
-            let tab = Rect::from_min_size(Pos2::new(x, strip.top()), Vec2::new(width(&g), strip.height()));
-            if i == shown {
-                p.rect_filled(tab, 0.0, color(theme.tabbar_active));
-                [glide[0].target, glide[1].target] = [tab.left() - start, tab.width()];
-            }
-            let (icon, g) = g;
-            let text_x = tab.left() + pad + icon_w(&icon);
-            // The close button takes the icon's square on the tab under the pointer: the icon
-            // fades out as the × fades in, so tabs need no room of their own for it.
-            let side = icon.size().x.max(icon.size().y);
-            let close = Rect::from_min_size(Pos2::new(tab.left() + pad, tab.center().y - side / 2.0), Vec2::splat(side));
-            if pointer.is_some_and(|pt| tab.intersect(strip).contains(pt)) {
-                (hovered, *closing) = (true, list[i]);
-            }
-            let a = if *closing == list[i] { glide[3].value } else { 0.0 };
-            let icon_pos = close.center() - icon.mesh_bounds.center().to_vec2(); // as `icon_cell` does
-            let ink = icon.mesh_bounds.translate(icon_pos.to_vec2());
-            p.add(egui::epaint::TextShape::new(icon_pos, icon, Color32::PLACEHOLDER).with_opacity_factor(1.0 - a));
-            if a > 0.0 {
-                if pointer.is_some_and(|pt| close.contains(pt)) {
-                    p.rect_filled(Rect::from_center_size(ink.center(), Vec2::splat(side)).expand(2.0), theme.radius, color(theme.tabbar_close_hover).gamma_multiply(a));
+        let galleys: Vec<_> = list
+            .iter()
+            .map(|&b| {
+                let (name, _, (glyph, kind)) = &tabs.names[b];
+                let icon = p.layout_no_wrap(glyph.to_string(), font.clone(), color(theme.icons.get(*kind).copied().unwrap_or(theme.tabbar_text)));
+                (icon, p.layout_no_wrap(name.clone(), font.clone(), Color32::PLACEHOLDER))
+            })
+            .collect();
+        let side = |icon: &egui::Galley| icon.size().x.max(icon.size().y);
+        let rest: Vec<f32> = galleys.iter().zip(list).map(|((icon, text), &b)| side(icon) + pad / 3.0 + text.size().x + 2.0 * pad + if tabs.names[b].1 { dot } else { 0.0 }).collect();
+        let room = strip.width() - bar.inset.target - pad - cross;
+        let more_w = |n: usize| p.layout_no_wrap(format!("{n} more"), font.clone(), color(theme.tabbar_text));
+        let view = tabs_in_view(&rest, gap, bar.first, shown, room, more_w(list.len()).size().x + 2.0 * pad);
+        bar.first = view.start;
+        bar.scroll.target = rest[..view.start].iter().map(|w| w + gap).sum();
+        moving |= glide(&mut bar.scroll, theme.scroll_anim_ms);
+
+        let h = (2.0 * fs).min(strip.height());
+        let (top, cy) = (strip.center().y - h / 2.0, strip.center().y);
+        let radius = if theme.rounded { h / 2.0 } else { 0.0 };
+        let start = strip.left() + bar.inset.value - bar.scroll.value;
+        let rects: Vec<Rect> = rest
+            .iter()
+            .enumerate()
+            .scan(start, |x, (i, w)| {
+                let t = &mut bar.tabs[i];
+                let dirty = tabs.names[list[i]].1;
+                let at = *x;
+                let after = |t: &TabFade| (dot * t.dirty.value).max(cross * t.lit.value);
+                let base = w - if dirty { dot } else { 0.0 };
+                let under = Rect::from_min_size(Pos2::new(at, strip.top()), Vec2::new(base + after(t), strip.height())).contains(pointer);
+                t.lit.target = (under && view.contains(&i)) as u8 as f32;
+                (t.seen.target, t.dirty.target) = (view.contains(&i) as u8 as f32, dirty as u8 as f32);
+                for s in [&mut t.seen, &mut t.lit, &mut t.dirty] {
+                    moving |= glide(s, theme.popup_anim_ms);
                 }
-                let x = p.layout_no_wrap("×".into(), FontId::proportional(theme.ui_font_size * 1.2), color(theme.tabbar_close).gamma_multiply(a));
-                let at = ink.center() - x.mesh_bounds.center().to_vec2();
-                p.galley(at, x, Color32::PLACEHOLDER);
+                let r = Rect::from_min_size(Pos2::new(at, top), Vec2::new(base + after(t), h));
+                *x = r.right() + gap;
+                Some(r)
+            })
+            .collect();
+        [bar.pill[0].target, bar.pill[1].target] = [rects[shown].left() - start, rects[shown].width()];
+        moving |= glide(&mut bar.pill[0], theme.cursor_anim_ms) | glide(&mut bar.pill[1], theme.cursor_anim_ms);
+        let pill = Rect::from_min_size(Pos2::new(start + bar.pill[0].value, top), Vec2::new(bar.pill[1].value, h));
+        p.rect_filled(pill, radius, color(theme.tabbar_active).gamma_multiply(bar.tabs[shown].seen.value));
+        // A tick fades as the pill or the pointer comes to one of its sides.
+        let tick = |x: f32, a: f32| {
+            let off = (pill.left() - x).max(x - pill.right());
+            let a = a * ((off - gap / 2.0) / gap).clamp(0.0, 1.0);
+            p.rect_filled(Rect::from_center_size(Pos2::new(x, cy), Vec2::new(bw, h * 0.44)), 0.0, color(theme.split_border).gamma_multiply(a));
+        };
+
+        for (i, (icon, text)) in galleys.into_iter().enumerate() {
+            let (r, t) = (rects[i], &bar.tabs[i]);
+            if t.seen.value == 0.0 {
+                continue;
             }
-            p.galley(Pos2::new(text_x, tab.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
-            hits.push((tab.intersect(strip), vi, list[i], close));
-            x = tab.right();
+            let mut p = p.clone();
+            p.multiply_opacity(t.seen.value);
+            let on = ((pill.right().min(r.right()) - pill.left().max(r.left())) / r.width()).clamp(0.0, 1.0);
+            p.rect_filled(r, radius, color(theme.tabbar_hover).gamma_multiply(t.lit.value * (1.0 - on)));
+            let c = color(theme.tabbar_text).lerp_to_gamma(color(theme.tabbar_active_text), on.max(t.lit.value));
+            let cell = side(&icon);
+            let x = r.left() + pad + cell + pad / 3.0;
+            p.galley(Pos2::new(r.left() + pad + cell / 2.0, cy) - icon.mesh_bounds.center().to_vec2(), icon, Color32::PLACEHOLDER);
+            let end = x + text.size().x;
+            p.galley(Pos2::new(x, cy - text.size().y / 2.0), text, c);
+            let d = 0.2 * fs;
+            p.circle_filled(Pos2::new(end + dot - d, cy), d, color(theme.tabbar_accent).gamma_multiply(t.dirty.value * (1.0 - t.lit.value)));
+            let close = Rect::from_center_size(Pos2::new(r.right() - pad + 0.35 * fs - 0.6 * fs, cy), Vec2::splat(1.2 * fs));
+            if t.lit.value > 0.0 {
+                p.rect_filled(close, if theme.rounded { close.height() / 2.0 } else { 0.0 }, color(theme.tabbar_close_hover).gamma_multiply(t.lit.value));
+                let a = Vec2::splat(0.2 * fs);
+                for a in [a, Vec2::new(a.x, -a.y)] {
+                    p.line_segment([close.center() - a, close.center() + a], Stroke::new(1.5 * bw, color(theme.tabbar_close).gamma_multiply(t.lit.value)));
+                }
+            }
+            if i + 1 < view.end {
+                let next = &bar.tabs[i + 1];
+                tick(r.right() + gap / 2.0, t.seen.value * (1.0 - t.lit.value.max(next.lit.value)));
+            }
+            if view.contains(&i) {
+                // Up to the next tab, so that the pointer is always on one.
+                hits.push((r.with_max_x(r.right() + gap).with_min_y(strip.top()).with_max_y(strip.bottom()).intersect(strip), *vi, list[i], close));
+            }
         }
-        // glide[2]: 1 in the focused pane, 0 elsewhere; the underline's color fades between them.
-        glide[2].target = if vi == tabs.focus { 1.0 } else { 0.0 };
-        if glide[1].value == 0.0 {
-            [glide[0].value, glide[1].value, glide[2].value] = [glide[0].target, glide[1].target, glide[2].target];
+
+        let hidden = list.len() - view.len();
+        let (count, fade, x) = &mut bar.more;
+        if hidden > 0 {
+            *count = hidden;
+            x.target = rects[view.end - 1].right() + gap - strip.left() + bar.scroll.value - bar.scroll.target;
         }
-        glide[3].target = if hovered { 1.0 } else { 0.0 };
-        moving |= glide[0].step(dt, theme.cursor_anim_ms) | glide[1].step(dt, theme.cursor_anim_ms) | glide[2].step(dt, theme.popup_anim_ms) | glide[3].step(dt, theme.popup_anim_ms);
-        let accent = color(theme.tabbar_unfocused).lerp_to_gamma(color(theme.tabbar_accent), glide[2].value);
-        let line = 2.0 * theme.border_width;
-        p.rect_filled(Rect::from_min_size(Pos2::new(start + glide[0].value, strip.bottom() - line), Vec2::new(glide[1].value, line)), 0.0, accent);
+        fade.target = (hidden > 0) as u8 as f32;
+        if fade.value == 0.0 {
+            x.value = x.target;
+        }
+        moving |= glide(x, theme.scroll_anim_ms) | glide(fade, theme.popup_anim_ms);
+        if fade.value > 0.0 {
+            let g = more_w(*count);
+            let r = Rect::from_min_size(Pos2::new(strip.left() + x.value, top), Vec2::new(g.size().x + 2.0 * pad, h));
+            let lit = r.contains(pointer);
+            tick(r.left() - gap / 2.0, fade.value * (1.0 - bar.tabs[view.end - 1].lit.value));
+            if lit {
+                p.rect_filled(r, radius, color(theme.tabbar_hover).gamma_multiply(fade.value));
+            }
+            p.galley_with_override_text_color(r.center() - g.size() / 2.0, g, color(if lit { theme.tabbar_active_text } else { theme.tabbar_text }).gamma_multiply(fade.value));
+            if hidden > 0 {
+                more_hits.push((r, *vi));
+            }
+        }
     }
     moving
 }
-
-
-
 
 /// A pane the chrome draws whole, a Markdown preview or a build buffer: its buffer, where
 /// (physical pixels: x, y, w, h), what it shows, and for a preview the line of its source's
@@ -3164,35 +3308,15 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_bar_too_narrow_scrolls_and_shows_the_tab_shown() {
-        let mut t = Default::default();
-        prowl_lua::load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
-        let theme = Theme::from_tokens(&t).unwrap();
-        let names: Vec<TabName> = (0..10).map(|i| (format!("some_file_{i}.cpp"), false, None, ("", "file"))).collect();
-        let bufs: Vec<usize> = (0..10).collect();
-        let (ctx, mut bars, mut hits) = (egui::Context::default(), Vec::new(), Vec::new());
-        // Draws until nothing moves: the tabs that can be clicked, whole or in part.
-        let mut draw = |bars: &mut Vec<TabBar>, shown: usize, w: f32| {
-            let panes = [(0, shown, [0.0, 0.0, w, 30.0], 0..10)];
-            let tabs = Tabs { names: &names, panes: &panes, bufs: &bufs, focus: 0, pointer: [-1.0; 2] };
-            for _ in 0..200 {
-                ctx.run_ui(Default::default(), |ui| _ = draw_tabs(bars, &mut hits, ui.painter(), 1.0, &theme, tabs, 0.02)).textures_delta.clear();
-            }
-            let seen: Vec<(usize, f32)> = hits.iter().filter(|h| h.0.width() > 0.5).map(|h| (h.2, h.0.width())).collect();
-            (seen[0], seen[seen.len() - 1])
-        };
-        let (first, last) = draw(&mut bars, 0, 300.0);
-        let tab = first.1;
-        assert!(first.0 == 0 && last.0 < 9, "{first:?} {last:?}");
-        bars[0].scroll.target += 1e4; // the wheel, past the end
-        let (_, last) = draw(&mut bars, 0, 300.0);
-        assert!(last.0 == 9 && (last.1 - tab).abs() < 1.0, "the last one, whole, though 0 is shown: {last:?}");
-        bars[0].scroll.target -= 1e4;
-        assert_eq!(draw(&mut bars, 0, 300.0).0, first);
-        let (_, last) = draw(&mut bars, 7, 300.0);
-        assert!(last.0 == 7 && (last.1 - tab).abs() < 1.0, "a tab shown comes into view: {last:?}");
-        let (first, _) = draw(&mut bars, 6, 300.0);
-        assert!(first.0 < 6, "one in view already: nothing moves");
-        assert_eq!(draw(&mut bars, 6, 5000.0).0.0, 0, "room for all");
+    fn a_tab_bar_too_narrow_keeps_the_tab_shown_and_counts_the_rest() {
+        let w = [50.0; 10];
+        assert_eq!(tabs_in_view(&w, 10.0, 0, 9, 590.0, 40.0), 0..10, "all fit");
+        assert_eq!(tabs_in_view(&w, 10.0, 0, 0, 300.0, 40.0), 0..4);
+        assert_eq!(tabs_in_view(&w, 10.0, 0, 3, 300.0, 40.0), 0..4, "in view already: nothing moves");
+        assert_eq!(tabs_in_view(&w, 10.0, 0, 7, 300.0, 40.0), 4..8);
+        assert_eq!(tabs_in_view(&w, 10.0, 4, 5, 300.0, 40.0), 4..8);
+        assert_eq!(tabs_in_view(&w, 10.0, 4, 1, 300.0, 40.0), 1..5);
+        assert_eq!(tabs_in_view(&w, 10.0, 9, 9, 300.0, 40.0), 6..10, "room left is used");
+        assert_eq!(tabs_in_view(&w, 10.0, 0, 5, 30.0, 40.0), 5..6, "the shown one always");
     }
 }

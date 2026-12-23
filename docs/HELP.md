@@ -226,9 +226,9 @@ Folding works without one:
 | `SPC f f` | open a file by name |
 | `SPC f o` | files opened before |
 | `SPC .` | file manager, at this file |
-| `SPC b l` | the open files |
+| `SPC b l` | the open files (as does "6 more", when the tabs do not fit) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab of this pane |
-| `SPC b d` | close the tab |
+| `SPC b d` | close the tab (or the `×` on it, under the mouse) |
 | `Ctrl+S` | save |
 | `Ctrl+G` | what file this is, where you are in it, and its errors (also with the mouse at the bottom edge) |
 | `Ctrl+Q` | quit |

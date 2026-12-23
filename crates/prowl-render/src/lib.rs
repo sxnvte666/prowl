@@ -463,6 +463,11 @@ impl TextRenderer {
 
     /// Width of the line numbers before the text's padding: the digits of the last line (at
     /// least two) and a padding before them.
+    /// Where a pane's text starts, from its left edge (physical pixels).
+    pub fn text_x(&self, rope: &Rope) -> f32 {
+        self.gutter(rope) + self.pad
+    }
+
     fn gutter(&self, rope: &Rope) -> f32 {
         if self.numbers == LineNumbers::Off {
             return 0.0;
@@ -907,8 +912,8 @@ impl TextRenderer {
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            // Shows in the gaps between panes: their border, or the holes that open while one is maximized.
-            let bg = linear(if editor.maximized.is_some() { theme.bg } else { theme.split_border });
+            // Shows in the gaps between panes: the UI draws a line there.
+            let bg = linear(theme.bg);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("text view"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

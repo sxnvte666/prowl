@@ -42,14 +42,14 @@ pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("popup.key", "line"),
     ("files.dir", "info"),
     ("image.bg", "bg"),
-    ("tabbar.bg", "surface"),
+    ("tabbar.bg", "bg"),
     ("tabbar.text", "text_muted"),
-    ("tabbar.active", "bg"),
+    ("tabbar.active", "surface_alt"),
+    ("tabbar.hover", "popup.chip"),
     ("tabbar.active_text", "text"),
     ("tabbar.accent", "accent"),
-    ("tabbar.unfocused", "text_muted"),
-    ("tabbar.close", "tabbar.text"),
-    ("tabbar.close_hover", "surface_alt"),
+    ("tabbar.close", "tabbar.active_text"),
+    ("tabbar.close_hover", "selection"),
     ("search.match", "surface_alt"),
     ("search.current", "selection"),
     ("fold", "surface_alt"),
@@ -214,15 +214,14 @@ pub struct Theme {
     pub files_dir: Rgb,
     /// Behind a picture in an image buffer.
     pub image_bg: Rgb,
-    /// Tab bar: its background and tab names, the shown buffer's tab and name, its underline.
+    /// Tab bar: its background and tab names, the shown buffer's pill and name, the pill under the
+    /// pointer, the dot of an unsaved one, the × and the circle it is in.
     pub tabbar_bg: Rgb,
     pub tabbar_text: Rgb,
     pub tabbar_active: Rgb,
     pub tabbar_active_text: Rgb,
+    pub tabbar_hover: Rgb,
     pub tabbar_accent: Rgb,
-    /// The underline in panes without focus.
-    pub tabbar_unfocused: Rgb,
-    /// The × on the tab under the pointer, and behind it while the pointer is on it.
     pub tabbar_close: Rgb,
     pub tabbar_close_hover: Rgb,
     /// Background of search matches, and of the one under the cursor.
@@ -373,6 +372,8 @@ pub struct Theme {
     pub status_ms: f32,
     /// The tab bar over each pane; 0 hides it.
     pub tabbar_height: f32,
+    /// What the panes without the focus are dimmed to (1: not at all).
+    pub inactive_opacity: f32,
     pub border_width: f32,
     pub cursor_width: f32,
     /// `ui.cursor_radius`: corner radius of the block cursor (0 when `ui.rounded` is false).
@@ -481,7 +482,7 @@ impl Theme {
             tabbar_active: color(t, "tabbar.active")?,
             tabbar_active_text: color(t, "tabbar.active_text")?,
             tabbar_accent: color(t, "tabbar.accent")?,
-            tabbar_unfocused: color(t, "tabbar.unfocused")?,
+            tabbar_hover: color(t, "tabbar.hover")?,
             tabbar_close: color(t, "tabbar.close")?,
             tabbar_close_hover: color(t, "tabbar.close_hover")?,
             search_match: color(t, "search.match")?,
@@ -626,6 +627,7 @@ impl Theme {
             pill_height: num(t, "ui.pill_height")?,
             status_ms: num(t, "anim.status_ms")?,
             tabbar_height: num(t, "ui.tabbar_height")?,
+            inactive_opacity: num(t, "ui.inactive_opacity")?.clamp(0.0, 1.0),
             border_width: num(t, "ui.border_width")?,
             cursor_width: num(t, "ui.cursor_width")?,
             cursor_radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.cursor_radius")? } else { 0.0 },
