@@ -481,7 +481,7 @@ impl Editor {
         let b = &mut self.buffers[v.buf];
         let (line, _) = motion::line_col(&b.rope, sel.head);
         b.folds.retain(|&(a, e)| !(a < line && line <= e));
-        if let Some(p) = b.md.as_deref_mut().filter(|_| matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)) {
+        if let Some(p) = b.md.as_deref_mut().filter(|_| self.vim.mode.is_visual()) {
             p.reveal(sel.head);
         }
         v.show_row(b.srow_at(sel.head));
@@ -519,7 +519,7 @@ impl Editor {
         if self.buf().special() {
             return self.message = "no text to count here".into();
         }
-        let visual = matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let visual = self.vim.mode.is_visual();
         let rope = &self.buf().rope;
         let text = if visual { rope.slice(self.sel_range(self.focus)).to_string() } else { rope.to_string() };
         let n = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -627,7 +627,7 @@ impl Editor {
 
     /// With no selection, copies or cuts the whole line.
     fn copy(&mut self, cut: bool) {
-        let selected = self.buf().md.is_some() && !cut && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let selected = self.buf().md.is_some() && !cut && self.vim.mode.is_visual();
         if self.buf().special() && !selected {
             return self.message = "no text to copy here".into();
         }

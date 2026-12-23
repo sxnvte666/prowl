@@ -30,6 +30,10 @@ impl Mode {
     pub fn is_typing(self) -> bool {
         matches!(self, Mode::Insert | Mode::Replace)
     }
+
+    pub fn is_visual(self) -> bool {
+        matches!(self, Mode::Visual | Mode::VisualLine)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -276,7 +280,7 @@ enum Found {
 impl Editor {
     /// Text of a preview is being selected (`markdown.select`, or a drag).
     fn selecting(&self) -> bool {
-        self.buf().md.is_some() && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)
+        self.buf().md.is_some() && self.vim.mode.is_visual()
     }
 
     fn chain(&self) -> &'static [&'static str] {
@@ -426,11 +430,11 @@ impl Editor {
             if mc && self.vim.mc_keys.is_empty() {
                 (self.vim.mc_mode, self.vim.mc_buf, self.vim.mc_step, self.vim.mc_local, self.vim.mc_fresh) = (self.vim.mode, self.view().buf, self.buf().step(), false, self.vim.fresh_indent);
             }
-            if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && self.idle() {
+            if self.vim.mode.is_visual() && self.idle() {
                 self.vim.visual_at = Some((self.vim.rec.as_ref().map_or(0, |r| r.0.len()), self.extent()));
             }
             self.dispatch(key, text);
-            if !matches!(self.vim.mode, Mode::Visual | Mode::VisualLine)
+            if !self.vim.mode.is_visual()
                 && let Some((at, extent)) = self.vim.visual_at.take()
                 && let Some((rec, ..)) = &mut self.vim.rec
             {
@@ -442,13 +446,13 @@ impl Editor {
             if !self.idle() && key_char(key).is_some() {
                 self.vim.pending.push_str(if key == "space" { "␣" } else { key });
             }
-            if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+            if self.vim.mode.is_visual() {
                 let v = self.view();
                 let (bi, last) = (v.buf, (v.sel, self.vim.mode, v.want_col == Some(usize::MAX)));
                 self.buffers[bi].visual = Some(last);
             }
         }
-        if self.vim.once.is_some() && self.palette.is_none() && self.idle() && !matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && !std::mem::take(&mut self.vim.once_new) {
+        if self.vim.once.is_some() && self.palette.is_none() && self.idle() && !self.vim.mode.is_visual() && !std::mem::take(&mut self.vim.once_new) {
             let at_end = self.vim.once.take() == Some(true);
             if self.vim.mode == Mode::Normal && !self.buf().special() {
                 let (rope, head) = (&self.buf().rope, self.view().sel.head);
@@ -743,7 +747,7 @@ impl Editor {
 
     /// A Visual selection that a text object grows (more than the char it starts with).
     fn grown(&self) -> Option<Sel> {
-        Some(self.view().sel).filter(|s| self.vim.op.is_none() && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) && s.head > s.anchor)
+        Some(self.view().sel).filter(|s| self.vim.op.is_none() && self.vim.mode.is_visual() && s.head > s.anchor)
     }
 
     /// `iw` `aw` `iW` `aW`, count of them; in Visual mode the next ones after the selection.
@@ -882,11 +886,11 @@ impl Editor {
 
     /// What the renderer highlights in view `vi`.
     pub fn sel_range(&self, vi: usize) -> Range<usize> {
-        if vi == self.focus && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) { self.visual_range().0 } else { self.views[vi].sel.range() }
+        if vi == self.focus && self.vim.mode.is_visual() { self.visual_range().0 } else { self.views[vi].sel.range() }
     }
 
     fn operator(&mut self, op: Op) {
-        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        if self.vim.mode.is_visual() {
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
             if matches!(op, Op::Indent | Op::Outdent) {
@@ -1043,7 +1047,7 @@ impl Editor {
         };
         let bi = self.view().buf;
         self.buffers[bi].seal();
-        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        if self.vim.mode.is_visual() {
             // Replace the selection; what it held goes to the registers like a delete, except with `P`.
             let (r, linewise) = self.visual_range();
             self.vim.mode = Mode::Normal;
@@ -1264,7 +1268,7 @@ impl Editor {
         let n = self.vim.count.take().unwrap_or(1);
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
-        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        if self.vim.mode.is_visual() {
             let r = self.visual_range().0;
             let new: String = rope.slice(r.clone()).chars().map(|old| if old == '\n' { old } else { c }).collect();
             self.vim.mode = Mode::Normal;
@@ -1286,7 +1290,7 @@ impl Editor {
         let n = self.vim.count.take().unwrap_or(1);
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
-        let (r, cursor) = if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        let (r, cursor) = if self.vim.mode.is_visual() {
             let (r, _) = self.visual_range();
             self.vim.mode = Mode::Normal;
             (r.clone(), r.start)
@@ -1340,7 +1344,7 @@ impl Editor {
     /// `J`: joins `count` lines (at least two), or the selected ones, with single spaces.
     fn join(&mut self) {
         let mut n = self.vim.count.take().unwrap_or(2).max(2) - 1;
-        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        if self.vim.mode.is_visual() {
             let r = self.view().sel.range();
             let rope = &self.buf().rope;
             n = (rope.char_to_line(r.end) - rope.char_to_line(r.start)).max(1);
@@ -1382,7 +1386,7 @@ impl Editor {
 
     /// Opens the `:` line with `input`; from Visual mode it starts with the `'<,'>` range.
     pub(crate) fn command_line(&mut self, input: &str) {
-        let range = if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        let range = if self.vim.mode.is_visual() {
             self.vim.mode = Mode::Normal;
             let head = self.view().sel.head;
             self.set_sel(Sel::at(head));

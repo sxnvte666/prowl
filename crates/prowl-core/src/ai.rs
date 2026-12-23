@@ -114,7 +114,7 @@ impl Editor {
     /// `ai.send`: the cursor's line (Normal) or the selection (Visual) with its file and lines, as
     /// a fenced block at the agent's prompt.
     fn ai_send(&mut self) {
-        let visual = matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let visual = self.vim.mode.is_visual();
         let rope = &self.buf().rope;
         let r = if visual { self.sel_range(self.focus) } else { let l = rope.char_to_line(self.view().sel.head); rope.line_to_char(l)..rope.line_to_char((l + 1).min(rope.len_lines())) };
         let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end.saturating_sub(1).max(r.start)));

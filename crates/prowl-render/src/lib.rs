@@ -539,7 +539,7 @@ impl TextRenderer {
                 _ => theme.cursor_normal,
             };
             let block = focused && shape == CursorShape::Block;
-            let visual = focused && matches!(editor.vim.mode, Mode::Visual | Mode::VisualLine);
+            let visual = focused && editor.vim.mode.is_visual();
             let vline = editor.vim.mode == Mode::VisualLine;
             let v = &mut editor.views[vi];
             // An edited tree that is not reparsed yet still has the right offsets: the edit shows now,

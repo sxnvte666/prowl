@@ -170,7 +170,7 @@ impl crate::editor::Editor {
         let max = if e < t2.len() { chars.saturating_sub(1) } else { chars.saturating_sub(self.normal_end()) };
         let c = rope.byte_to_char(rope.line_to_byte(l2) + a) + col.min(max);
         let anchor = self.view().sel.anchor;
-        let visual = matches!(self.vim.mode, crate::modal::Mode::Visual | crate::modal::Mode::VisualLine);
+        let visual = self.vim.mode.is_visual();
         self.set_sel(crate::buffer::Sel { anchor: if visual { anchor } else { c }, head: c });
     }
 

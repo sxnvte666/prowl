@@ -22,7 +22,7 @@ impl Editor {
     /// a whole word. Also where the cursor's match starts and the cursor's offset in it.
     fn mc_pattern(&self) -> Option<(Regex, usize, usize)> {
         let rope = &self.buf().rope;
-        let visual = matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let visual = self.vim.mode.is_visual();
         let r = if visual { self.visual_range().0 } else { word_at(rope, self.view().sel.head)? };
         let text = regex::escape(&rope.slice(r.clone()).to_string());
         let re = Regex::new(&if visual { text } else { format!(r"\b{text}\b") }).ok()?;

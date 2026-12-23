@@ -525,7 +525,7 @@ impl Editor {
     /// `g s`: the Visual selection, or the cursor's line, pasted at the terminal's prompt (one
     /// shown in a pane first), not run: Enter there runs it.
     fn send_to_terminal(&mut self) {
-        let visual = matches!(self.vim.mode, Mode::Visual | Mode::VisualLine);
+        let visual = self.vim.mode.is_visual();
         let rope = &self.buf().rope;
         let text: String = if visual { rope.slice(self.sel_range(self.focus)).into() } else { rope.line(rope.char_to_line(self.view().sel.head)).into() };
         let shown = self.views.iter().map(|v| v.buf).find(|&b| self.buffers[b].term.is_some());

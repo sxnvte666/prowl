@@ -1100,7 +1100,7 @@ impl Editor {
         for v in self.views.iter_mut().filter(|v| v.buf == bi) {
             v.sel = Sel::at(v.sel.head.min(len));
         }
-        if self.view().buf == bi && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+        if self.view().buf == bi && self.vim.mode.is_visual() {
             self.vim.mode = Mode::Normal;
         }
     }
