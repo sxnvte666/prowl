@@ -121,7 +121,7 @@ return {
     sheet_radius = 18, row_radius = 10, -- what floats (palette, popups, file manager), and its selected row
     shadow_size = 40, shadow_y = 14, shadow_opacity = 0.45, -- under what floats: blur, how far down, strength (0: none)
     rounded = true, -- false: square corners everywhere (popups, panels, chips, gutter marks)
-    cursor_width = 2, cursor_radius = 2, -- the block cursor's corners (0: square)
+    cursor_width = 2, cursor_radius = 3, -- the block cursor's corners (0: square)
     cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
     popup_width = 640, popup_rows = 12, row_height = 26,
     files_width = 1120, files_rows = 14, -- the file manager, and the pickers that show the code beside their rows
