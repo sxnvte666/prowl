@@ -124,6 +124,7 @@ pub struct Editor {
     pub menu: Option<crate::fm::Menu>,
     pub menu_closing: Option<crate::fm::Menu>,
     pub search: Search,
+    pub jumps: crate::jump::Jumps,
     pub languages: Languages,
     pub lsp: crate::lsp::Lsp,
     /// Breakpoints and the debug session (debug.rs).
@@ -252,6 +253,7 @@ impl Registry {
         modal::commands(&mut m);
         crate::search::commands(&mut m);
         crate::fold::commands(&mut m);
+        crate::jump::commands(&mut m);
         crate::lsp::commands(&mut m);
         crate::export::commands(&mut m);
         crate::project::commands(&mut m);
@@ -316,6 +318,7 @@ impl Editor {
             menu: None,
             menu_closing: None,
             search: Search::default(),
+            jumps: Default::default(),
             languages: Languages::default(),
             lsp: Default::default(),
             debug: Default::default(),
@@ -772,6 +775,7 @@ impl Editor {
                 continue;
             }
             let edits = std::mem::take(&mut self.buffers[b].edits);
+            self.move_places(b, &edits);
             let len = self.buffers[b].rope.len_chars();
             for (_, v) in self.views.iter_mut().enumerate().filter(|(i, v)| v.buf == b && *i != self.focus) {
                 let (a, h) = edits.iter().fold((v.sel.anchor, v.sel.head), |(a, h), e| (e.char(a), e.char(h)));
@@ -846,6 +850,9 @@ impl Editor {
     }
 
     pub(crate) fn show_buffer(&mut self, buf: usize) {
+        if buf != self.view().buf {
+            self.leaving();
+        }
         let v = &mut self.views[self.focus];
         self.buffers[v.buf].last_sel = v.sel;
         let mut tabs = std::mem::take(&mut v.tabs);
@@ -931,6 +938,7 @@ impl Editor {
         } else {
             self.buffers.remove(buf);
         }
+        self.jumps.closed(buf);
         let n = self.buffers.len();
         for v in &mut self.views {
             let at = v.tabs.iter().position(|b| *b == buf);

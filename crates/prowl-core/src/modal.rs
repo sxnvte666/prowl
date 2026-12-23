@@ -101,6 +101,8 @@ pub struct Vim {
     reg_prefix: bool,
     pub(crate) register: Option<char>,
     want_char: Option<fn(&mut Editor, char)>,
+    /// Ctrl+O or Ctrl+I is moving: that is no jump of its own.
+    pub(crate) jumping: bool,
     /// The last motion went nowhere, or found nothing: a macro stops there, as in Vim.
     pub(crate) failed: bool,
     /// Insert mode just indented a line nothing is typed on yet: leaving it takes the blanks away.
@@ -140,6 +142,17 @@ pub struct Vim {
     pub(crate) mc_step: usize,
     pub(crate) mc_fresh: bool,
     pub(crate) mc_replaying: bool,
+}
+
+impl Vim {
+    /// The next key's char goes to `f`.
+    pub(crate) fn wait_char(&mut self, f: fn(&mut Editor, char)) {
+        self.want_char = Some(f);
+    }
+
+    pub(crate) fn has_op(&self) -> bool {
+        self.op.is_some()
+    }
 }
 
 /// New head, the column to keep for vertical moves, and how an operator uses the range.
@@ -923,7 +936,10 @@ impl Editor {
         let bi = self.view().buf;
         self.buffers[bi].seal();
         match op {
-            Op::Yank => self.set_sel(Sel::at(start)),
+            Op::Yank => {
+                self.mark_change(r.start, r.end.max(r.start + 1) - 1);
+                self.set_sel(Sel::at(start));
+            }
             Op::Delete => {
                 // Deleting the last lines also takes the line break before them.
                 if linewise && r.end == len && !ends_nl && r.start > 0 {
@@ -939,6 +955,7 @@ impl Editor {
                 if linewise && ends_nl {
                     r.end -= 1;
                 }
+                self.mark_change(r.start, r.start);
                 self.vim.mode = Mode::Insert;
                 self.vim.fresh_indent = linewise;
                 let at = r.start + fill.chars().count();
@@ -1053,6 +1070,7 @@ impl Editor {
         self.vim.mode = Mode::Insert;
         let to = to.unwrap_or(self.view().sel.head);
         self.set_sel(Sel::at(to));
+        self.mark_change(to, to);
         self.vim.insert = self.vim.count.take().filter(|n| *n > 1).map(|n| (n, to, false));
     }
 
@@ -1465,7 +1483,7 @@ impl Editor {
         if let Some((_, to)) = range {
             if line.is_empty() {
                 let to = motion::first_non_blank(&self.buf().rope, to);
-                return self.set_sel(Sel::at(to));
+                return self.jump(|e| e.set_sel(Sel::at(to)));
             }
             self.message = format!("no range allowed: {line}");
             return;
@@ -1711,15 +1729,15 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.prev_line", |e| e.go(|c| if c.line == 0 { None } else { c.goto(c.line.saturating_sub(c.n)) })),
         ("motion.screen_top", |e| {
             let top = e.view().scroll_y.target as usize;
-            e.go(|c| c.goto((c.screen(top).0 + c.n - 1).min(c.screen(top).1)));
+            e.jump(|e| e.go(|c| c.goto((c.screen(top).0 + c.n - 1).min(c.screen(top).1))));
         }),
         ("motion.screen_middle", |e| {
             let top = e.view().scroll_y.target as usize;
-            e.go(|c| c.goto((c.screen(top).0 + c.screen(top).1) / 2));
+            e.jump(|e| e.go(|c| c.goto((c.screen(top).0 + c.screen(top).1) / 2)));
         }),
         ("motion.screen_bottom", |e| {
             let top = e.view().scroll_y.target as usize;
-            e.go(|c| c.goto((c.screen(top).1 + 1).saturating_sub(c.n).max(c.screen(top).0)));
+            e.jump(|e| e.go(|c| c.goto((c.screen(top).1 + 1).saturating_sub(c.n).max(c.screen(top).0))));
         }),
         ("motion.line_start", |e| e.go(|c| ex(c.rope.line_to_char(c.line)))),
         ("motion.first_non_blank", |e| e.go(|c| ex(motion::first_non_blank(c.rope, c.line)))),
@@ -1729,10 +1747,10 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
                 Some((c.line_end(l), Some(usize::MAX), Exclusive))
             })
         }),
-        ("motion.first_line", |e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { 0 }))),
-        ("motion.last_line", |e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { usize::MAX }))),
-        ("motion.paragraph_next", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, true))))),
-        ("motion.paragraph_prev", |e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, false))))),
+        ("motion.first_line", |e| e.jump(|e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { 0 })))),
+        ("motion.last_line", |e| e.jump(|e| e.go(|c| c.goto(if c.explicit { c.n - 1 } else { usize::MAX })))),
+        ("motion.paragraph_next", |e| e.jump(|e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, true)))))),
+        ("motion.paragraph_prev", |e| e.jump(|e| e.go(|c| ex(c.repeat(|i| motion::paragraph(c.rope, i, false)))))),
         ("motion.half_page_down", |e| e.go(|c| c.vertical(if c.explicit { c.n } else { (c.rows / 2).max(1) } as isize))),
         ("motion.half_page_up", |e| e.go(|c| c.vertical(-(if c.explicit { c.n } else { (c.rows / 2).max(1) } as isize)))),
         ("motion.page_down", |e| e.go(|c| c.vertical((c.rows * c.n) as isize))),
@@ -1742,7 +1760,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("motion.find_prev", |e| e.vim.want_char = Some(|e, ch| e.find(ch, false, false, false))),
         ("motion.till_prev", |e| e.vim.want_char = Some(|e, ch| e.find(ch, false, true, false))),
         // `50%`: that far down the file.
-        ("motion.match_pair", |e| e.go(|c| if c.explicit { c.goto(((c.n.min(100) * (motion::last_line(c.rope) + 1)).div_ceil(100)).max(1) - 1) } else { motion::match_pair(c.rope, c.head).map(|i| (i, None, Inclusive)) })),
+        ("motion.match_pair", |e| e.jump(|e| e.go(|c| if c.explicit { c.goto(((c.n.min(100) * (motion::last_line(c.rope) + 1)).div_ceil(100)).max(1) - 1) } else { motion::match_pair(c.rope, c.head).map(|i| (i, None, Inclusive)) }))),
         ("motion.repeat_find", |e| e.repeat_find(false)),
         ("motion.repeat_find_back", |e| e.repeat_find(true)),
         ("textobj.inner_word", |e| e.word_obj(false, false)),
@@ -1952,6 +1970,20 @@ mod tests {
             ("67%x", "ab cd ef\n  gh  \nj\n"),
             ("Lx", "ab cd ef\n  gh  \nj\n"),
             ("M^x", "ab cd ef\n  h  \nij\n"),
+        ]);
+        as_nvim("ab cd\n  ef gh\nij\nkl\n", &[
+            ("majj'ax", "b cd\n  ef gh\nij\nkl\n"),
+            ("wmaj`ax", "ab d\n  ef gh\nij\nkl\n"),
+            ("majjd'a", "kl\n"),
+            ("lmawwd`a", "aef gh\nij\nkl\n"),
+            ("G``x", "b cd\n  ef gh\nij\nkl\n"),
+            ("jjmaggOnew<esc>'ax", "new\nab cd\n  ef gh\nj\nkl\n"),
+            ("jmagg:'a,$s/$/;/<cr>", "ab cd\n  ef gh;\nij;\nkl;\n"),
+            ("wxG`.x", "ab \n  ef gh\nij\nkl\n"),
+            ("yjGp`[ix<esc>", "ab cd\n  ef gh\nij\nkl\nxab cd\n  ef gh\n"),
+            ("jwvey<esc>G`<lt>iX<esc>", "ab cd\n  Xef gh\nij\nkl\n"),
+            ("3G<C-o>x", "b cd\n  ef gh\nij\nkl\n"),
+            ("G3G<C-o><C-o><C-i>x", "ab cd\n  ef gh\nij\nl\n"),
         ]);
     }
 

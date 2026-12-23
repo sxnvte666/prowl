@@ -75,6 +75,8 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `%` | the matching bracket |
 | `fx` / `tx` | onto / just before the next `x` in the line |
 | `;` / `,` | that again, forward / back |
+| `Ctrl+O` / `Ctrl+I` | back to where you were before a jump / forward again |
+| `ma`, then `'a` | mark a place, go back to it |
 | `Ctrl+D` / `Ctrl+U` | half a page down / up |
 | `H` / `M` / `L` | top / middle / bottom of the window |
 | `zz` / `zt` / `zb` | bring the cursor's line to the middle / top / bottom |

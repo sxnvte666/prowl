@@ -24,6 +24,7 @@ pub mod find;
 pub mod fm;
 pub mod fold;
 pub mod git;
+pub mod jump;
 pub mod keymap;
 pub mod latency;
 pub mod language;

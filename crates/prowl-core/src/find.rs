@@ -352,7 +352,14 @@ impl Editor {
             if !self.buf().path.as_deref().is_some_and(|p| same(p, path)) {
                 return; // could not open: open_path said why
             }
+        } else {
+            self.jump(|e| e.cursor_to(line, col));
+            return;
         }
+        self.cursor_to(line, col);
+    }
+
+    fn cursor_to(&mut self, line: usize, col: usize) {
         let rope = &self.buf().rope;
         let l = line.min(rope.len_lines() - 1);
         let c = rope.line_to_char(l) + col.min(line_len(rope, l));

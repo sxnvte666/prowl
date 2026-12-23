@@ -589,6 +589,8 @@ impl Default for Keymaps {
             ("H", "motion.screen_top"),
             ("M", "motion.screen_middle"),
             ("L", "motion.screen_bottom"),
+            ("'", "motion.mark_line"),
+            ("`", "motion.mark"),
         ]);
         bind("text.normal", &[
             ("g j", "cursor.row_down"),
@@ -712,6 +714,10 @@ impl Default for Keymaps {
             ("z b", "view.bottom"),
             ("C-e", "view.scroll_down"),
             ("C-y", "view.scroll_up"),
+            ("m", "mark.set"),
+            ("C-o", "jump.back"),
+            ("C-i", "jump.forward"),
+            ("tab", "jump.forward"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
@@ -825,6 +831,7 @@ impl Default for Keymaps {
             ("z b", "view.bottom"),
             ("C-e", "view.scroll_down"),
             ("C-y", "view.scroll_up"),
+            ("m", "mark.set"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),

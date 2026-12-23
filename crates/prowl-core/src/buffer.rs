@@ -85,7 +85,9 @@ impl Splice {
 
     /// Where a mark on line `l` (as on its first char) goes.
     pub fn line(&self, l: usize) -> usize {
-        if l > self.last || (l == self.last && self.at_start) {
+        if self.added == self.last - self.first {
+            l // as many lines as before: each is its own
+        } else if l > self.last || (l == self.last && self.at_start) {
             l + self.added - (self.last - self.first)
         } else {
             l.min(self.first)
@@ -113,6 +115,8 @@ pub struct Buffer {
     /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
     /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
     pub cursors: Vec<Cursor>,
+    /// Marks by letter (jump.rs), and `'` the place before the last jump, `.` `[` `]` the last change's.
+    pub(crate) marks: std::collections::HashMap<char, crate::jump::Place>,
     /// The last Visual selection: what `gv` selects and `:'<,'>` means, and whether it went to the lines' ends (`$`).
     pub(crate) visual: Option<(Sel, crate::modal::Mode, bool)>,
     /// The placeholders of an accepted completion, while they are filled in (snippet.rs).
@@ -159,7 +163,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), visual: None, snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, names: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), marks: Default::default(), visual: None, snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, names: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// A preview's buffer: the page's text, to select and copy (`Preview::plain`).

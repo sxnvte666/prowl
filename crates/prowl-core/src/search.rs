@@ -216,7 +216,7 @@ impl Editor {
         // shortcut: copies the buffer for each search; search the rope's chunks if huge files make it slow.
         let text = self.buf().rope.to_string();
         let (mut found, mut wrapped) = (false, false);
-        self.go(|c| {
+        self.jump(|e| e.go(|c| {
             let mut at = c.rope.char_to_byte(from.unwrap_or(c.head));
             for _ in 0..c.n {
                 let (next, w) = find(&re, &text, at, forward)?;
@@ -224,7 +224,7 @@ impl Editor {
             }
             found = true;
             Some((c.rope.byte_to_char(at), None, Kind::Exclusive))
-        });
+        }));
         let pat = self.search.last.as_deref().unwrap_or_default();
         self.message = match (found, wrapped, forward) {
             (false, ..) => format!("Pattern not found: {pat}"),
@@ -255,7 +255,7 @@ impl Editor {
         self.search_go(false, Some(s));
     }
 
-    /// Parses an Ex range (`%`, `N`, `.`, `$`, `'<`, `'>`, `+N`/`-N` offsets, `a,b`) into
+    /// Parses an Ex range (`%`, `N`, `.`, `$`, marks (`'a`, `'<`), `+N`/`-N` offsets, `a,b`) into
     /// 0-based lines, and returns the rest of the line.
     pub(crate) fn ex_range<'a>(&self, s: &'a str) -> Result<(Lines, &'a str), String> {
         let rope = &self.buf().rope;
@@ -277,11 +277,10 @@ impl Editor {
             } else if let Some(r) = s.strip_prefix('$') {
                 *s = r;
                 Some(last as isize)
-            } else if let Some(r) = s.strip_prefix("'<").or(s.strip_prefix("'>")) {
-                let at = self.buf().visual.ok_or("mark not set")?.0.range();
-                let mark = rope.char_to_line(if s.starts_with("'<") { at.start } else { at.end }).min(last);
-                *s = r;
-                Some(mark as isize)
+            } else if let Some(r) = s.strip_prefix('\'') {
+                let c = r.chars().next().ok_or("a mark is missing after '")?;
+                *s = &r[c.len_utf8()..];
+                Some(self.mark(c).ok_or("mark not set")?.0.min(last) as isize)
             } else {
                 digits(s).map(|n| n.max(1) as isize - 1)
             };
