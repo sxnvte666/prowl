@@ -390,6 +390,7 @@ impl Palette {
             Kind::Debug(what) | Kind::Submodule(what) => what,
             Kind::Keymap if self.searching => "keymap /",
             Kind::Keymap => "keymap",
+            Kind::About if self.items[0] == crate::poke::ROWS[0].0 => "about prowl os",
             Kind::About => "about prowl",
             Kind::Color => "color",
             Kind::List => &self.list.1,
@@ -520,12 +521,18 @@ impl Palette {
     }
 
     /// What `help.about` shows: labels, their values dimmed on the right.
-    pub fn about() -> Self {
-        let rows = [("Version", env!("CARGO_PKG_VERSION")), ("Branch", env!("PROWL_BRANCH")), ("Commit", env!("PROWL_COMMIT")), ("Built", env!("PROWL_BUILT"))];
+    pub fn about(again: bool) -> Self {
+        let own = [("Version", env!("CARGO_PKG_VERSION")), ("Branch", env!("PROWL_BRANCH")), ("Commit", env!("PROWL_COMMIT")), ("Built", env!("PROWL_BUILT"))];
+        let rows: &[(&str, &str)] = if again { &crate::poke::ROWS } else { &own };
         let mut p = Self::new(Kind::About, rows.iter().map(|r| r.0.to_string()).collect(), String::new());
         p.ids = rows.iter().map(|r| r.1.to_string()).collect();
         p.refresh();
         p
+    }
+
+    /// Item `i` is the build date of `help.about`.
+    pub fn dated(&self, i: usize) -> bool {
+        self.kind == Kind::About && self.items[i] == "Built"
     }
 
     pub fn selected_item(&self) -> Option<&str> {

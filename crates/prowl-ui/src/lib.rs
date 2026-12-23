@@ -975,7 +975,7 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
             let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
             x = draw_icon(&p, Pos2::new(x, cy), name, path.ends_with('/') || pal.kind == Kind::FilesVisited, theme, font);
         }
-        let poke = pal.poke.says().filter(|_| *item == 2);
+        let poke = pal.poke.says().filter(|_| pal.dated(*item));
         let aside = poke.map_or_else(|| pal.aside(*item), |s| s.into());
         if !aside.is_empty() {
             let g = p.layout_job(clipped(&aside, font, theme.popup_muted, (right - x) / 2.0));

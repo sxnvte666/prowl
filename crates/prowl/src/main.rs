@@ -1034,7 +1034,7 @@ impl ApplicationHandler<Wake> for App {
                 if pressed
                     && let Some(p) = st.editor.palette.as_mut().filter(|p| p.kind == prowl_core::palette::Kind::About)
                 {
-                    let date = st.status.palette_row(x, y).and_then(|i| p.matches.get(i)).is_some_and(|m| m.0 == 2);
+                    let date = st.status.palette_row(x, y).and_then(|i| p.matches.get(i)).is_some_and(|m| p.dated(m.0));
                     let poked = p.poke.awake() && st.status.on_poked(x, y);
                     if poked {
                         p.poke.pet();

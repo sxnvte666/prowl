@@ -90,6 +90,8 @@ pub struct Editor {
     pub reload_theme: bool,
     /// Code font size steps from the theme's (`font.bigger`/`smaller`/`reset`); the app applies it.
     pub font_zoom: i32,
+    /// `help.about` opened in a row.
+    again: crate::poke::Again,
     /// Resize mode (`SPC <arrow>`): arrows and h j k l move the focused window's dividers until Esc.
     pub resize_mode: bool,
     /// `window.maximize`: the view that fills the window and how many there were then, until `max`
@@ -304,6 +306,7 @@ impl Editor {
             quit: false,
             reload_theme: false,
             font_zoom: 0,
+            again: Default::default(),
             resize_mode: false,
             maximized: None,
             max: Smooth::default(),
@@ -898,6 +901,12 @@ impl Editor {
     fn resize(&mut self, vertical: bool, sign: f32) {
         self.resize_mode = self.layout.nudge(self.focus, vertical, sign * 0.05);
         self.message = if self.resize_mode { "resize: arrows or h j k l, = equal, Esc done".into() } else { format!("no {} split to resize", if vertical { "side-by-side" } else { "stacked" }) };
+    }
+
+    /// `help.about`.
+    pub(crate) fn open_about(&mut self) {
+        let again = self.again.fourth(std::time::Instant::now());
+        self.palette = Some(crate::palette::Palette::about(again));
     }
 
     /// The code font's size, `step` tenths up (down) from the theme's, within 50%..300%.

@@ -1692,7 +1692,7 @@ impl Editor {
             "theme" if arg.is_empty() => self.open_palette(PaletteKind::Themes),
             "theme" => self.theme_request = Some(arg.into()),
             "noh" | "nohlsearch" => self.search_clear(),
-            "about" => self.palette = Some(Palette::about()),
+            "about" => self.open_about(),
             "Man" | "man" => self.man_ex(arg),
             _ => {
                 match self.registry.get(cmd) {
@@ -1982,7 +1982,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
             let rows = e.keymaps.bindings(&chain);
             e.palette = Some(Palette::keymap(rows));
         }),
-        ("help.about", |e| e.palette = Some(Palette::about())),
+        ("help.about", Editor::open_about),
         ("plugin.list", |e| e.open_plugins(0)),
         ("theme.set", |e| e.open_palette(PaletteKind::Themes)),
         ("buffer.open", |e| e.open_palette(PaletteKind::Open)),
@@ -2882,6 +2882,14 @@ mod tests {
         assert!(e.palette.is_none(), "q closes");
         e.run(e.registry.get("help.about").expect("registered"));
         assert_eq!(e.palette.as_ref().map(|p| p.kind), Some(PaletteKind::About), "the palette's command too");
+        let dated = |e: &Editor| e.palette.as_ref().map(|p| (0..p.matches.len()).filter(|&i| p.dated(i)).collect::<Vec<_>>());
+        assert_eq!(dated(&e), Some(vec![3]), "the date's row, wherever it is");
+        e.ex("about");
+        e.ex("about");
+        assert_eq!(dated(&e), Some(vec![]));
+        assert_eq!(e.palette.as_ref().unwrap().prompt(), "about prowl os");
+        e.ex("about");
+        assert_eq!(dated(&e), Some(vec![3]));
     }
 
     #[test]

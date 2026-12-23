@@ -44,6 +44,34 @@ impl Poke {
     }
 }
 
+/// `help.about` opened in a row, each time soon after the last.
+#[derive(Default)]
+pub struct Again(usize, Option<Instant>);
+
+const SOON: Duration = Duration::from_secs(10);
+
+impl Again {
+    /// Opened at `now`: whether it is the fourth time.
+    pub fn fourth(&mut self, now: Instant) -> bool {
+        if self.1.replace(now).is_none_or(|last| now - last > SOON) {
+            self.0 = 0;
+        }
+        self.0 += 1;
+        self.0.is_multiple_of(4)
+    }
+}
+
+/// The rows then.
+pub const ROWS: [(&str, &str); 7] = [
+    ("Operating system", concat!("Prowl OS ", env!("CARGO_PKG_VERSION"), " \"Nine Lives\"")),
+    ("Kernel", "purr 9.0.0-lives"),
+    ("Uptime", "awake 4 h today, asleep the other 20"),
+    ("Memory", "eight megabytes, constantly swatting"),
+    ("Shell", "the box it came in"),
+    ("Init system", "feed me"),
+    ("Text editor", "not found. try emacs"),
+];
+
 /// Who answers `prowl --meow`; `n` picks what it says.
 pub fn meow(n: usize, color: bool) -> String {
     let says = ["mrrp?", "purrr", "mlem", "it's 3 am. feed me.", "I sat on your keyboard. you're welcome.", "that semicolon was mine."];
@@ -70,6 +98,15 @@ mod tests {
     #[test]
     fn meows_in_color_only_when_asked() {
         assert!(meow(7, false).contains("purrr") && !meow(7, false).contains('\x1b') && meow(0, true).contains('\x1b'));
+    }
+
+    #[test]
+    fn every_fourth_in_a_row() {
+        let (mut a, t) = (Again::default(), Instant::now());
+        let at = |s| t + Duration::from_secs(s);
+        assert_eq!([0, 5, 10, 15, 16, 17, 18, 19].map(|s| a.fourth(at(s))), [false, false, false, true, false, false, false, true]);
+        assert_eq!([20, 21, 40, 41].map(|s| a.fourth(at(s))), [false; 4], "a pause starts over");
+        assert_eq!([42, 43].map(|s| a.fourth(at(s))), [false, true]);
     }
 
     #[test]
