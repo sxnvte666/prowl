@@ -1384,7 +1384,7 @@ impl ApplicationHandler<Wake> for App {
                 let area = Rect { x: 0.0, y: 0.0, w, h };
                 self.panes.clear();
                 let resizing = st.editor.step_panes(dt, self.theme.popup_anim_ms, area, (self.theme.border_width * scale).round(), &mut self.panes);
-                // The tab bar takes the top of each pane.
+                // The tab bar takes the top of each pane with more than one tab, sliding in and out.
                 let th = (self.theme.tabbar_height * scale).round();
                 self.tab_panes.clear();
                 self.tab_names.clear();
@@ -1396,6 +1396,7 @@ impl ApplicationHandler<Wake> for App {
                 if th > 0.0 {
                     for (vi, r) in &mut self.panes {
                         let v = &st.editor.views[*vi];
+                        let th = (th * v.bar.value).round();
                         let b = &st.editor.buffers[v.buf];
                         let start = self.tab_bufs.len();
                         self.tab_bufs.extend(&v.tabs);

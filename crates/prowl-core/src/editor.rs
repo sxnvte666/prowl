@@ -36,6 +36,8 @@ pub struct View {
     pub rows: usize,
     /// The buffers in this pane's tab bar, in order; `buf` is always one of them.
     pub tabs: Vec<usize>,
+    /// How much of the tab bar shows (0..1): all of it with more than one tab, else none.
+    pub bar: Smooth,
 }
 
 impl View {
@@ -61,6 +63,7 @@ impl View {
             follow: true,
             rows: 1,
             tabs: vec![buf],
+            bar: Smooth::default(),
         }
     }
 
@@ -916,7 +919,7 @@ impl Editor {
         if !tabs.contains(&buf) {
             tabs.push(buf);
         }
-        *v = View { rows: v.rows, tabs, ..View::new(buf) };
+        *v = View { rows: v.rows, tabs, bar: v.bar, ..View::new(buf) };
         let len = self.buffers[buf].rope.len_chars();
         let s = self.buffers[buf].last_sel;
         self.set_sel(Sel { anchor: s.anchor.min(len), head: s.head.min(len) });
@@ -1005,7 +1008,7 @@ impl Editor {
                 if !tabs.contains(&next) {
                     tabs.push(next);
                 }
-                *v = View { rows: v.rows, tabs, ..View::new(next) };
+                *v = View { rows: v.rows, tabs, bar: v.bar, ..View::new(next) };
             } else if v.buf > buf {
                 v.buf -= 1;
             }
@@ -1062,10 +1065,14 @@ impl Editor {
         }
     }
 
-    /// Where each view is in `area`, gliding; true while any moves. A maximized window goes back
+    /// Where each view is in `area` and how much of its tab bar shows, gliding; true while any moves. A maximized window goes back
     /// when another gets the focus, is opened or closed, or they are resized.
     pub fn step_panes(&mut self, dt: f32, duration_ms: f32, area: crate::layout::Rect, gap: f32, out: &mut Vec<(usize, crate::layout::Rect)>) -> bool {
         let mut moving = self.layout.step(dt, duration_ms);
+        for v in &mut self.views {
+            v.bar.target = (v.tabs.len() > 1) as u8 as f32;
+            moving |= v.bar.step(dt, duration_ms);
+        }
         self.layout.rects(area, gap, out);
         if let Some((v, n)) = self.maximized {
             if self.focus != v || self.views.len() != n || self.resize_mode {
@@ -1287,6 +1294,22 @@ mod tests {
         assert_eq!(e.mode_name(), "NORMAL");
         run(&mut e, &r, "window.resize_up");
         assert!(!e.resize_mode, "no stacked split: stays out of resize mode");
+    }
+
+    #[test]
+    fn the_tab_bar_shows_with_more_than_one_tab() {
+        let (mut e, r) = ed("x");
+        let bar = |e: &mut Editor| {
+            let mut out = Vec::new();
+            while e.step_panes(1.0 / 60.0, 100.0, crate::layout::Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, 0.0, &mut out) {}
+            e.view().bar.value
+        };
+        assert_eq!(bar(&mut e), 0.0);
+        run(&mut e, &r, "buffer.new");
+        assert_eq!(e.view().bar.value, 0.0, "it slides in");
+        assert_eq!(bar(&mut e), 1.0);
+        run(&mut e, &r, "buffer.close");
+        assert_eq!((e.view().bar.value, bar(&mut e)), (1.0, 0.0), "and out");
     }
 
     #[test]

@@ -1370,6 +1370,10 @@ fn draw_tabs(bars: &mut Vec<TabBar>, hits: &mut Vec<(Rect, usize, usize, Rect)>,
         let list = &tabs.bufs[range.clone()];
         let Some(shown) = list.iter().position(|b| b == buf) else { continue };
         let strip = Rect::from_min_size(Pos2::new(r[0], r[1]) / ppp, Vec2::new(r[2], r[3]) / ppp);
+        if strip.height() == 0.0 {
+            *bar = TabBar::default(); // one tab: no bar
+            continue;
+        }
         p.rect_filled(strip, 0.0, color(theme.tabbar_bg));
         hairline(p, Pos2::new(strip.left(), strip.bottom() - bw), strip.width(), false, color(theme.split_border), theme);
         let p = p.with_clip_rect(strip);
@@ -1404,8 +1408,10 @@ fn draw_tabs(bars: &mut Vec<TabBar>, hits: &mut Vec<(Rect, usize, usize, Rect)>,
         bar.scroll.target = rest[..view.start].iter().map(|w| w + gap).sum();
         moving |= glide(&mut bar.scroll, theme.scroll_anim_ms);
 
-        let h = (2.0 * fs).min(strip.height());
-        let (top, cy) = (strip.center().y - h / 2.0, strip.center().y);
+        // At the bottom of the strip, so that the tabs slide in with it.
+        let full = theme.tabbar_height;
+        let (h, cy) = ((2.0 * fs).min(full), strip.bottom() - full / 2.0);
+        let top = cy - h / 2.0;
         let radius = if theme.rounded { h / 2.0 } else { 0.0 };
         let start = strip.left() + bar.inset.value - bar.scroll.value;
         let rects: Vec<Rect> = rest

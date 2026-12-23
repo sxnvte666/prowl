@@ -15,7 +15,8 @@ miasma theme; the shapes are for every theme, each keeps its colors and fonts).
   400 ms, so `dw` typed at once shows nothing. Everything else is on Ctrl+G and at the window's bottom edge.
 - **It never covers the text cursor:** it moves up above the cursor's line instead.
 - **`:`, `/` and `?` are the pill, typed in;** a key menu grows in its place.
-- **Tabs do not scroll:** what does not fit is behind "6 more", which opens the buffer list. Which ones are in view
+- **Tabs do not scroll:** what does not fit is behind "6 more", which opens the buffer list. One tab alone shows no bar
+  (owner); its file's name is on Ctrl+G. Which ones are in view
   moves as little as it can. Tab names have no git color any more (the boards; the gutter and the file manager show it).
 - **Panes without the focus are dimmed** by a sheet of the background color over them, in the UI: the text renderer
   knows nothing of it. A preview and its source, and the debugger's panes with the code, count as one.
