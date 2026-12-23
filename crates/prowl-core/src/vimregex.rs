@@ -196,7 +196,12 @@ pub fn translate(pat: &str) -> Result<(String, Option<bool>), String> {
         if escaped {
             match c {
                 '1'..='9' => return Err("pattern uses backreferences, which this regex engine does not support".into()),
-                'd' | 'w' | 's' | 'D' | 'W' | 'S' | 'n' | 't' => {
+                // In Vim no class crosses a line break: `\s\+$` must not eat the blank lines below.
+                's' => out.push_str(r"[ \t]"),
+                'S' => out.push_str(r"[^ \t\n]"),
+                'D' => out.push_str(r"[^\d\n]"),
+                'W' => out.push_str(r"[^\w\n]"),
+                'd' | 'w' | 'n' | 't' => {
                     out.push('\\');
                     out.push(c);
                 }
@@ -226,7 +231,7 @@ pub fn translate(pat: &str) -> Result<(String, Option<bool>), String> {
 fn class(chars: &[char], mut i: usize, out: &mut String) -> usize {
     out.push('[');
     if chars.get(i) == Some(&'^') {
-        out.push('^');
+        out.push_str(r"^\n"); // nor does a negated one
         i += 1;
     }
     if chars.get(i) == Some(&']') {
@@ -237,6 +242,10 @@ fn class(chars: &[char], mut i: usize, out: &mut String) -> usize {
         i += 1;
         match c {
             ']' => break,
+            '\\' if chars.get(i) == Some(&'s') => {
+                out.push_str(r" \t");
+                i += 1;
+            }
             '\\' if i < chars.len() => {
                 out.push('\\');
                 out.push(chars[i]);
@@ -326,7 +335,7 @@ mod tests {
         assert_eq!(t("a*"), "a*");
         assert_eq!(t(r"\<x\>"), r"\b{start}x\b{end}");
         assert_eq!(t(r"a\nb\t"), r"a\nb\t");
-        assert_eq!(t(r"\d\w\s\D\W\S"), r"\d\w\s\D\W\S");
+        assert_eq!(t(r"\d\w\s\D\W\S"), r"\d\w[ \t][^\d\n][^\w\n][^ \t\n]");
         assert_eq!(translate(r"\cab").unwrap(), ("ab".into(), Some(true)));
         assert_eq!(translate(r"ab\C").unwrap(), ("ab".into(), Some(false)));
         assert_eq!(t(r"\.\*\/\[\\"), r"\.\*/\[\\");
@@ -338,7 +347,7 @@ mod tests {
         assert_eq!(t("a^b$c"), r"a\^b\$c", "^ and $ are literal inside");
         assert_eq!(t(r"\(^a$\|^b$\)"), "(^a$|^b$)");
         assert_eq!(t("*a"), r"\*a", "a leading * is literal");
-        assert_eq!(t("[a-z]x[^]]"), r"[a-z]x[^\]]");
+        assert_eq!(t("[a-z]x[^]]"), r"[a-z]x[^\n\]]");
         assert_eq!(t("[[:alpha:]&~]"), r"[[:alpha:]\&\~]");
         assert_eq!(t("a[b"), r"a\[b", "unclosed [ is literal");
         assert_eq!(matches(r"x(1)\+", "x(1)) x(1"), ["x(1))"]);

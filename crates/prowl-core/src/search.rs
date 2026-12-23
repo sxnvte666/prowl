@@ -383,14 +383,17 @@ impl Editor {
             if line > b {
                 break;
             }
-            if last_line == Some(line) && !all {
+            // As in Vim, after other matches on the line its end is no empty match (`:s/x*/-/g`).
+            let empty_end = m.is_empty() && text.as_bytes().get(m.end()).is_none_or(|c| *c == b'\n');
+            if last_line == Some(line) && (!all || empty_end) {
                 continue;
             }
             lines += (last_line != Some(line)) as usize;
             last_line = Some(line);
             let mut exp = String::new();
             vimregex::replace(&rep, &caps, &mut exp);
-            todo.push((m.start(), m.end(), exp, line));
+            // The file's last line break stays, whatever matches it.
+            todo.push((m.start(), m.end().min(text.len() - text.ends_with('\n') as usize), exp, line));
         }
         let count = todo.len();
         if count == 0 || count_only {
@@ -698,6 +701,21 @@ mod tests {
         assert_eq!(text(&e), "bar foo\nbar\n", "empty pattern reuses the last search");
         keys(&mut e, "gg0&");
         assert_eq!(text(&e), "bar bar\nbar\n", "& in Normal mode repeats :s on the line");
+    }
+
+    #[test]
+    fn classes_stay_on_their_line() {
+        for (cmd, want) in [
+            (r":%s/\s\+$//", "one\n\n\ntwo\n"),
+            (r":%s/\W\+$//", "one\n\n\ntwo\n"),
+            (r":%s/[^e]\+$/X/", "oneX\n\n\nX\n"),
+            (r":%s/x*/-/g", "-o-n-e- - \n-\n-\n-t-w-o\n"),
+            (r":%s/\n//", "one  two\n"),
+        ] {
+            let mut e = ed("one  \n\n\ntwo\n");
+            keys(&mut e, &format!("{cmd}<cr>"));
+            assert_eq!(text(&e), want, "{cmd}");
+        }
     }
 
     #[test]
