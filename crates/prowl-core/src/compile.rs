@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn a_command_without_out_just_runs() {
-        let out = run("sh {file}", "echo ran\n", "s.sh");
+        let out = run("sh {file}", "echo ran\n", "plain.sh");
         assert!(out.contains("ran\n") && out.contains("Program finished\x1b[0m (exit 0)"), "{out}");
         assert!(!out.contains("Compilation"), "{out}");
     }
