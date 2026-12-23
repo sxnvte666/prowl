@@ -435,6 +435,7 @@ const TITLES: &[(&str, &str)] = &[
     ("op.indent", "Indent Lines (Operator)"),
     ("op.lowercase", "Lower Case (Operator)"),
     ("op.outdent", "Outdent Lines (Operator)"),
+    ("op.reindent", "Reindent Lines by the Syntax (Operator)"),
     ("op.toggle_case", "Toggle Case (Operator)"),
     ("op.uppercase", "Upper Case (Operator)"),
     ("op.yank", "Yank (Operator)"),

@@ -455,6 +455,45 @@ impl Editor {
         if opener && !closer { format!("{base}{unit}") } else { base.to_string() }
     }
 
+    /// `=`: lines `a..=b` indented as the syntax tree says, all from the tree as it is now. Lines in
+    /// strings, comments and code that does not parse stay, blank ones lose their blanks.
+    pub(crate) fn reindent(&mut self, a: usize, b: usize) {
+        let unit = self.step_right("");
+        let bi = self.view().buf;
+        let buf = &mut self.buffers[bi];
+        let Some(s) = &mut buf.syntax else {
+            self.message = "no grammar for this file: = does not know its indentation".into();
+            return self.fail();
+        };
+        s.parse(&buf.rope);
+        let rope = &buf.rope;
+        let mut new = String::new();
+        for l in a..=b {
+            let (start, at) = (rope.line_to_char(l), motion::first_non_blank(rope, l));
+            let end = start + motion::line_len(rope, l);
+            if s.starts_in_text(rope, start) {
+                new.extend(rope.slice(start..end).chunks());
+            } else if at < end {
+                match s.indent_level(rope, at, l, true) {
+                    Some(n) => new.push_str(&unit.repeat(n)),
+                    None => new.extend(rope.slice(start..at).chunks()),
+                }
+                new.extend(rope.slice(at..end).chunks());
+            }
+            if l < b {
+                new.push('\n');
+            }
+        }
+        let r = rope.line_to_char(a)..rope.line_to_char(b) + motion::line_len(rope, b);
+        if rope.slice(r.clone()) != new.as_str() {
+            buf.seal();
+            self.edit_at(r.clone(), &new, r.start, None);
+        }
+        let to = motion::first_non_blank(&self.buf().rope, a);
+        self.set_sel(Sel::at(to));
+        self.clamp_cursor();
+    }
+
     /// Asks once; returns true when `name` was the command armed by the previous run.
     pub(crate) fn confirm(&mut self, name: &'static str, msg: String) -> bool {
         if self.was_armed == Some(name) {

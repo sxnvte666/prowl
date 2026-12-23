@@ -408,6 +408,19 @@ impl Syntax {
         Some(level)
     }
 
+    /// Whether the line starting at char `start` starts inside a string or a comment: its blanks are text.
+    pub fn starts_in_text(&self, rope: &Rope, start: usize) -> bool {
+        let p = rope.char_to_byte(start);
+        let mut node = self.tree.as_ref().and_then(|t| t.root_node().descendant_for_byte_range(p, p));
+        while let Some(n) = node {
+            if n.start_byte() < p && p < n.end_byte() && (n.kind().contains("string") || n.kind().contains("comment")) {
+                return true;
+            }
+            node = n.parent();
+        }
+        false
+    }
+
     /// Reparses after edits, reusing the old tree. False when nothing changed since the last parse.
     pub fn parse(&mut self, rope: &Rope) -> bool {
         if !std::mem::take(&mut self.stale) {

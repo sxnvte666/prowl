@@ -444,7 +444,7 @@ mod tests {
                             chain = match c {
                                 _ if chain.contains(&"text.operator") => start,
                                 "op.comment" => &["text.comment", "text.operator", "text.motion"],
-                                "op.delete" | "op.change" | "op.yank" | "op.indent" | "op.outdent" => &["text.operator", "text.motion"],
+                                "op.delete" | "op.change" | "op.yank" | "op.indent" | "op.outdent" | "op.reindent" => &["text.operator", "text.motion"],
                                 "mode.visual" | "mode.visual_line" => visual,
                                 _ => chain,
                             };

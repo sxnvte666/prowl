@@ -44,6 +44,7 @@ pub enum Op {
     Comment,
     Indent,
     Outdent,
+    Reindent,
     Lower,
     Upper,
     ToggleCase,
@@ -938,6 +939,9 @@ impl Editor {
             // Whole lines whatever the motion; one that ends where a line starts does not take that line.
             return self.comment_lines(rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
         }
+        if op == Op::Reindent {
+            return self.reindent(rope.char_to_line(r.start), rope.char_to_line(r.end.max(r.start + 1) - 1));
+        }
         if matches!(op, Op::Indent | Op::Outdent) {
             return self.shift_lines(r, op == Op::Outdent, 1);
         }
@@ -1177,7 +1181,7 @@ impl Editor {
 
     /// One more step of indentation for a line indented by `ws`: a line without takes the file's, a
     /// tab when its first indented line has one.
-    fn step_right(&self, ws: &str) -> &'static str {
+    pub(crate) fn step_right(&self, ws: &str) -> &'static str {
         let tabs = || self.buf().rope.lines().find_map(|l| l.get_char(0).filter(|c| matches!(c, ' ' | '\t'))) == Some('\t');
         if ws.contains('\t') || (ws.is_empty() && tabs()) { "\t" } else { "    " }
     }
@@ -1752,6 +1756,15 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("op.comment", |e| e.operator(Op::Comment)),
         ("op.indent", |e| e.operator(Op::Indent)),
         ("op.outdent", |e| e.operator(Op::Outdent)),
+        ("op.reindent", |e| {
+            if !e.vim.mode.is_visual() {
+                return e.operator(Op::Reindent);
+            }
+            let (r, rope) = (e.view().sel.range(), &e.buf().rope);
+            let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end));
+            e.vim.mode = Mode::Normal;
+            e.reindent(a, b);
+        }),
         ("op.lowercase", |e| e.operator(Op::Lower)),
         ("op.uppercase", |e| e.operator(Op::Upper)),
         ("op.toggle_case", |e| e.operator(Op::ToggleCase)),
@@ -2888,6 +2901,21 @@ mod tests {
         let Some(mut e) = ts("if a then\n  b()\nend\n", "t.lua") else { return eprintln!("lua grammar not built, skipped") };
         keys(&mut e, "oc()<esc>Go-- d<esc>");
         assert_eq!(text(&e), "if a then\n    c()\n  b()\nend\n-- d\n");
+        let src = "fn f() {\nif x {\n  \n            y(1,\n2);\n/* a\n  b */\n}\nlet s = \"q\n  \n r\";\n    }\n";
+        let all = "fn f() {\n    if x {\n\n        y(1,\n            2);\n        /* a\n  b */\n    }\n    let s = \"q\n  \n r\";\n}\n";
+        for k in ["gg=G", "=11j", "12==", "VG=", "V11j="] {
+            let Some(mut e) = ts(src, "t.rs") else { return };
+            keys(&mut e, k);
+            assert_eq!((text(&e).as_str(), cursor(&e)), (all, (0, 0)), "{k}: what is inside a comment or a string stays");
+            keys(&mut e, "u");
+            assert_eq!(text(&e), src, "one undo step");
+        }
+        let Some(mut e) = ts(src, "t.rs") else { return };
+        keys(&mut e, "j==jjj.");
+        assert_eq!(text(&e), "fn f() {\n    if x {\n  \n            y(1,\n            2);\n/* a\n  b */\n}\nlet s = \"q\n  \n r\";\n    }\n", "only those lines, `.` too");
+        let mut e = ed("  a\n b\n");
+        keys(&mut e, "gg=G");
+        assert!(text(&e) == "  a\n b\n" && e.message.contains("no grammar"), "{}", e.message);
     }
 
     /// Needs the built rust grammar; skipped when it is not there.

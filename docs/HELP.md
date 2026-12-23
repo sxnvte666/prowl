@@ -105,6 +105,7 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `J` | join the next line to this one |
 | `>>` / `<<` | move the line one step right / left; `3>>` three lines |
 | `>i{` | move what is in the braces |
+| `==` | put the line where its code belongs; `gg=G` the whole file |
 | `gcc` | comment the line out, or back in |
 | `gcaf` | the same for the whole function |
 | `~` | swap upper and lower case |
