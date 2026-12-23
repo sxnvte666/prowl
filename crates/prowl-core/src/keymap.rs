@@ -692,9 +692,15 @@ impl Default for Keymaps {
             ("z M", "fold.close_all"),
             ("z O", "fold.open_recursive"),
             ("z C", "fold.close_recursive"),
+            ("g u", "op.lowercase"),
+            ("g U", "op.uppercase"),
+            ("g ~", "op.toggle_case"),
+            ("g v", "visual.reselect"),
         ]);
         // Operators and visual mode share the text objects.
         let objects: &[(&str, &str)] = &[
+            ("i p", "textobj.inner_paragraph"),
+            ("a p", "textobj.a_paragraph"),
             ("i w", "textobj.inner_word"),
             ("a w", "textobj.a_word"),
             ("i W", "textobj.inner_big_word"),
@@ -734,6 +740,8 @@ impl Default for Keymaps {
         ];
         bind("text.operator", objects);
         bind("text.operator", &[("escape", "mode.normal"), ("d", "op.delete"), ("c", "op.change"), ("y", "op.yank"), (">", "op.indent"), ("<", "op.outdent")]);
+        // `guu` and `gugu`; under another operator they cancel it.
+        bind("text.operator", &[("u", "op.lowercase"), ("U", "op.uppercase"), ("~", "op.toggle_case"), ("g u", "op.lowercase"), ("g U", "op.uppercase"), ("g ~", "op.toggle_case")]);
         bind("text.comment", &[("c", "op.comment")]); // while `gc` waits: `gcc`
         bind("text.visual", objects);
         bind("markdown.visual", objects);
@@ -780,6 +788,22 @@ impl Default for Keymaps {
             ("<", "op.outdent"),
             ("p", "edit.paste_after"),
             ("P", "edit.paste_before"),
+            ("g u", "op.lowercase"),
+            ("g U", "op.uppercase"),
+            ("g ~", "op.toggle_case"),
+            ("g v", "visual.reselect"),
+            ("u", "op.lowercase"),
+            ("U", "op.uppercase"),
+            ("J", "edit.join_lines"),
+            ("r", "edit.replace_char"),
+            ("D", "visual.delete_lines"),
+            ("X", "visual.delete_lines"),
+            ("C", "visual.change_lines"),
+            ("S", "visual.change_lines"),
+            ("R", "visual.change_lines"),
+            ("Y", "visual.yank_lines"),
+            ("I", "visual.insert"),
+            ("A", "visual.append"),
         ]);
         bind("palette", &[
             ("C-V", "edit.paste"),

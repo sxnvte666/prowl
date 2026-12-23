@@ -153,6 +153,24 @@ pub fn change_end(rope: &Rope, i: usize, big: bool) -> usize {
     if rope.get_char(i + 1).is_none_or(|c| vclass(c, big) != vclass(rope.char(i), big)) { i } else { word_end(rope, i, big) }
 }
 
+/// `ge`: end of the previous word; an empty line counts as a word.
+pub fn word_end_prev(rope: &Rope, i: usize, big: bool) -> usize {
+    let at = |i: usize| vclass(rope.char(i), big);
+    let mut i = i.min(rope.len_chars().saturating_sub(1));
+    let k = if rope.len_chars() == 0 { 0 } else { at(i) };
+    if k != 0 {
+        while i > 0 && at(i) == k {
+            i -= 1;
+        }
+    } else {
+        i = i.saturating_sub(1);
+    }
+    while i > 0 && at(i) == 0 && !(rope.char(i) == '\n' && rope.char(i - 1) == '\n') {
+        i -= 1;
+    }
+    i
+}
+
 /// `b`: start of the current or previous word; an empty line counts as a word.
 pub fn word_prev(rope: &Rope, i: usize, big: bool) -> usize {
     if i == 0 {
@@ -242,7 +260,18 @@ pub fn word_object(rope: &Rope, i: usize, around: bool, big: bool, n: usize) -> 
     if i >= end {
         return None;
     }
-    let at = |i: usize| vclass(rope.char(i), big);
+    Some(runs(start, end, i, around, n, |i| vclass(rope.char(i), big)))
+}
+
+/// `ip` / `ap`, `n` of them: lines `a..b`, a paragraph being lines with text or the blank ones between.
+pub fn paragraph_object(rope: &Rope, line: usize, around: bool, n: usize) -> Option<std::ops::Range<usize>> {
+    let end = last_line(rope) + 1;
+    let text = |l: usize| rope.line(l).chars().any(|c| !c.is_whitespace()) as u8;
+    (line < end).then(|| runs(0, end, line, around, n, text))
+}
+
+/// Runs of items of the same class (0: blank) from the one at `i` on, within `start..end`.
+fn runs(start: usize, end: usize, i: usize, around: bool, n: usize, at: impl Fn(usize) -> u8) -> std::ops::Range<usize> {
     let run = |mut b: usize| {
         let k = (b < end).then(|| at(b));
         while b < end && Some(at(b)) == k {
@@ -274,7 +303,7 @@ pub fn word_object(rope: &Rope, i: usize, around: bool, big: bool, n: usize) -> 
             a -= 1;
         }
     }
-    Some(a..b)
+    a..b
 }
 
 /// `i(` / `a(` and friends: the innermost `open`..`close` pair around `i`, across lines. When `i`

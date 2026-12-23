@@ -34,6 +34,7 @@ Most editing keys are a small sentence: **what to do**, then **to what**.
 | To what | Inside | With what is around it |
 |---|---|---|
 | word | `iw` | `aw` |
+| paragraph | `ip` | `ap` |
 | quotes | `i"` | `a"` |
 | brackets | `i(` `i[` `i{` | `a(` `a[` `a{` |
 | function | `if` | `af` |
@@ -100,6 +101,7 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `gcc` | comment the line out, or back in |
 | `gcaf` | the same for the whole function |
 | `~` | swap upper and lower case |
+| `gUiw` / `guiw` | the word in upper / lower case |
 
 ## Select
 
@@ -110,6 +112,8 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `viw` | select the word |
 | `vi(` | select what is in the brackets |
 | `vaf` | select the whole function |
+| `vip` | select the paragraph |
+| `gv` | select again what was selected last |
 | `ggVG` | select everything |
 
 | With a selection | What it does |
@@ -118,7 +122,8 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `>` / `<` | move it one step right / left; `2>` two steps |
 | `gc` | comment it out, or back in |
 | `o` | jump to its other end, to grow it there |
-| `~` | swap upper and lower case |
+| `~` / `u` / `U` | swap case / lower case / upper case |
+| `J` | join the lines into one |
 | `Esc` | drop it |
 
 ## Copy and paste

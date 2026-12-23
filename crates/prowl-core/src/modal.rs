@@ -40,6 +40,21 @@ pub enum Op {
     Comment,
     Indent,
     Outdent,
+    Lower,
+    Upper,
+    ToggleCase,
+}
+
+impl Op {
+    /// `gu`, `gU`, `g~`: `text` in the other case; None for the other operators.
+    fn cased(self, text: &str) -> Option<String> {
+        match self {
+            Op::Lower => Some(text.to_lowercase()),
+            Op::Upper => Some(text.to_uppercase()),
+            Op::ToggleCase => Some(text.chars().flat_map(|c| if c.is_lowercase() { c.to_uppercase().to_string() } else { c.to_lowercase().to_string() }.chars().collect::<Vec<_>>()).collect()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -107,8 +122,6 @@ pub struct Vim {
     pub pending: String,
     /// Replace mode: where each char was typed and the char it overwrote (None: appended).
     pub(crate) replaced: Vec<(usize, Option<char>)>,
-    /// First and last line of the last Visual selection: the `'<` and `'>` marks.
-    pub(crate) last_visual: Option<(usize, usize)>,
     /// `q`: the register being recorded and the key presses so far, as `key` got them.
     macro_rec: Option<(char, Keys)>,
     /// shortcut: macros live apart from the yank registers, so `"ap` does not paste one; share them if that is missed.
@@ -394,9 +407,9 @@ impl Editor {
                 self.vim.pending.push_str(if key == "space" { "␣" } else { key });
             }
             if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
-                let r = self.view().sel.range();
-                let rope = &self.buf().rope;
-                self.vim.last_visual = Some((rope.char_to_line(r.start), rope.char_to_line(r.end)));
+                let v = self.view();
+                let (bi, last) = (v.buf, (v.sel, self.vim.mode, v.want_col == Some(usize::MAX)));
+                self.buffers[bi].visual = Some(last);
             }
         }
         if self.idle() {
@@ -780,6 +793,48 @@ impl Editor {
         }
     }
 
+    /// `gv`: selects what was selected last in this buffer.
+    fn reselect(&mut self) {
+        let Some((sel, mode, to_end)) = self.buf().visual else {
+            self.message = "nothing was selected here yet".into();
+            return self.fail();
+        };
+        let len = self.buf().rope.len_chars();
+        self.vim.mode = mode;
+        self.set_sel(Sel { anchor: sel.anchor.min(len), head: sel.head.min(len) });
+        self.views[self.focus].want_col = to_end.then_some(usize::MAX);
+    }
+
+    /// Visual `D`, `C`, `Y`: the operator on whole lines.
+    fn visual_lines(&mut self, op: Op) {
+        self.vim.mode = Mode::VisualLine;
+        self.operator(op);
+    }
+
+    /// Visual `I` and `A`: types before the selection, or after its last char.
+    fn visual_insert(&mut self, after: bool) {
+        let r = self.view().sel.range();
+        let rope = &self.buf().rope;
+        let (l, _) = line_col(rope, if after { r.end } else { r.start });
+        let to = match after {
+            true => (r.end + 1).min(rope.line_to_char(l) + line_len(rope, l)),
+            false if self.vim.mode == Mode::VisualLine => rope.line_to_char(l),
+            false => r.start,
+        };
+        self.enter_insert(Some(to));
+    }
+
+    /// `ip` and `ap`, count of them; in Visual mode the next ones after the selection.
+    fn paragraph_obj(&mut self, around: bool) {
+        let n = self.take_count().0;
+        let rope = &self.buf().rope;
+        let sel = self.grown();
+        let line = rope.char_to_line(sel.map_or(self.view().sel.head, |s| s.head)) + sel.is_some() as usize;
+        let Some(r) = motion::paragraph_object(rope, line, around, n) else { return self.fail() };
+        let to = line_range(rope, r.start, r.end - 1);
+        self.use_object(sel.map_or(to.start, |s| s.anchor)..to.end, true);
+    }
+
     /// What the renderer highlights in view `vi`.
     pub fn sel_range(&self, vi: usize) -> Range<usize> {
         if vi == self.focus && matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) { self.visual_range().0 } else { self.views[vi].sel.range() }
@@ -837,22 +892,25 @@ impl Editor {
         }
         let (first, cur_line) = (rope.char_to_line(r.start), rope.char_to_line(self.view().sel.head));
         let mut text: String = rope.slice(r.clone()).into();
+        let col = self.view().want_col.unwrap_or(line_col(rope, self.view().sel.head).1);
+        // Where a yank leaves the cursor.
+        let start = if !linewise { r.start } else if first < cur_line { rope.line_to_char(first) + col.min(line_len(rope, first)) } else { self.view().sel.head };
+        if let Some(new) = op.cased(&text) {
+            let bi = self.view().buf;
+            self.buffers[bi].seal();
+            // shortcut: a char whose other case has another length (ß -> SS) shifts the cursor; fine for code.
+            return self.edit_at(r, &new, start, None);
+        }
         let ends_nl = text.ends_with('\n');
         if linewise && !ends_nl {
             text.push('\n');
         }
         let fill = if linewise && op == Op::Change { indent(rope, first) } else { String::new() };
-        let col = self.view().want_col.unwrap_or(line_col(rope, self.view().sel.head).1);
         self.store(op, text, linewise);
         let bi = self.view().buf;
         self.buffers[bi].seal();
         match op {
-            Op::Comment | Op::Indent | Op::Outdent => unreachable!("returned above"),
-            Op::Yank => {
-                let rope = &self.buf().rope;
-                let to = if !linewise { r.start } else if first < cur_line { rope.line_to_char(first) + col.min(line_len(rope, first)) } else { self.view().sel.head };
-                self.set_sel(Sel::at(to));
-            }
+            Op::Yank => self.set_sel(Sel::at(start)),
             Op::Delete => {
                 // Deleting the last lines also takes the line break before them.
                 if linewise && r.end == len && !ends_nl && r.start > 0 {
@@ -873,6 +931,7 @@ impl Editor {
                 let at = r.start + fill.chars().count();
                 self.edit_at(r, &fill, at, None);
             }
+            _ => unreachable!("returned above"),
         }
     }
 
@@ -1108,9 +1167,17 @@ impl Editor {
         let n = self.vim.count.take().unwrap_or(1);
         let rope = &self.buf().rope;
         let head = self.view().sel.head;
+        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+            let r = self.visual_range().0;
+            let new: String = rope.slice(r.clone()).chars().map(|old| if old == '\n' { old } else { c }).collect();
+            self.vim.mode = Mode::Normal;
+            let bi = self.view().buf;
+            self.buffers[bi].seal();
+            return self.edit_at(r.clone(), &new, r.start, None);
+        }
         let (l, col) = line_col(rope, head);
         if col + n > line_len(rope, l) {
-            return;
+            return self.fail();
         }
         let bi = self.view().buf;
         self.buffers[bi].seal();
@@ -1131,12 +1198,9 @@ impl Editor {
             let end = (head + n).min(rope.line_to_char(l) + line_len(rope, l));
             (head..end, end)
         };
-        let text: String = self.buf().rope.slice(r.clone()).chars().flat_map(|c| -> Vec<char> {
-            if c.is_lowercase() { c.to_uppercase().collect() } else { c.to_lowercase().collect() }
-        }).collect();
+        let text = Op::ToggleCase.cased(&self.buf().rope.slice(r.clone()).to_string()).expect("a case operator");
         let bi = self.view().buf;
         self.buffers[bi].seal();
-        // shortcut: a char whose other case has another length (ß -> SS) shifts the cursor; fine for code.
         self.edit_at(r, &text, cursor, None);
     }
 
@@ -1179,9 +1243,16 @@ impl Editor {
         self.clamp_cursor();
     }
 
-    /// `J`: joins `count` lines (at least two) with single spaces.
+    /// `J`: joins `count` lines (at least two), or the selected ones, with single spaces.
     fn join(&mut self) {
-        let n = self.vim.count.take().unwrap_or(2).max(2) - 1;
+        let mut n = self.vim.count.take().unwrap_or(2).max(2) - 1;
+        if matches!(self.vim.mode, Mode::Visual | Mode::VisualLine) {
+            let r = self.view().sel.range();
+            let rope = &self.buf().rope;
+            n = (rope.char_to_line(r.end) - rope.char_to_line(r.start)).max(1);
+            self.vim.mode = Mode::Normal;
+            self.set_sel(Sel::at(r.start));
+        }
         let bi = self.view().buf;
         self.buffers[bi].seal();
         for _ in 0..n {
@@ -1558,6 +1629,17 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("op.comment", |e| e.operator(Op::Comment)),
         ("op.indent", |e| e.operator(Op::Indent)),
         ("op.outdent", |e| e.operator(Op::Outdent)),
+        ("op.lowercase", |e| e.operator(Op::Lower)),
+        ("op.uppercase", |e| e.operator(Op::Upper)),
+        ("op.toggle_case", |e| e.operator(Op::ToggleCase)),
+        ("visual.reselect", Editor::reselect),
+        ("visual.delete_lines", |e| e.visual_lines(Op::Delete)),
+        ("visual.change_lines", |e| e.visual_lines(Op::Change)),
+        ("visual.yank_lines", |e| e.visual_lines(Op::Yank)),
+        ("visual.insert", |e| e.visual_insert(false)),
+        ("visual.append", |e| e.visual_insert(true)),
+        ("textobj.inner_paragraph", |e| e.paragraph_obj(false)),
+        ("textobj.a_paragraph", |e| e.paragraph_obj(true)),
         ("edit.delete_char", |e| e.op_motion(Op::Delete, "motion.right")),
         ("edit.delete_char_back", |e| e.op_motion(Op::Delete, "motion.left")),
         ("edit.delete_to_line_end", |e| e.op_motion(Op::Delete, "motion.line_end")),
@@ -1792,6 +1874,27 @@ mod tests {
             ("fbva(i(d", "()\nx = \"s t\" + 1\n"),
             ("fdd2a[", "(a (b) )\nx = \"s t\" + 1\n"),
             ("jfsda\"", "(a (b) [c, [d]])\nx = + 1\n"),
+        ]);
+        as_nvim("  ab cd\n  ef gh\n\nij kl\n", &[
+            ("dap", "ij kl\n"),
+            ("dip", "\nij kl\n"),
+            ("d2ap", ""),
+            ("Gdap", "  ab cd\n  ef gh\n"),
+            ("jcipX<esc>", "  X\n\nij kl\n"),
+            ("vipipd", "ij kl\n"),
+            ("VjJ", "  ab cd ef gh\n\nij kl\n"),
+            ("wwvjrX", "  ab XX\nXXXXXXh\n\nij kl\n"),
+            ("wveU", "  AB cd\n  ef gh\n\nij kl\n"),
+            ("wvD", "  ef gh\n\nij kl\n"),
+            ("wvYP", "  ab cd\n  ab cd\n  ef gh\n\nij kl\n"),
+            ("wvCX<esc>", "  X\n  ef gh\n\nij kl\n"),
+            ("wwveAX<esc>", "  ab cdX\n  ef gh\n\nij kl\n"),
+            ("jwgUk", "  AB CD\n  EF GH\n\nij kl\n"),
+            ("wgUww.", "  AB CD\n  ef gh\n\nij kl\n"),
+            ("gUU", "  AB CD\n  ef gh\n\nij kl\n"),
+            ("g~~guu", "  ab cd\n  ef gh\n\nij kl\n"),
+            ("Vj>gv>", "          ab cd\n          ef gh\n\nij kl\n"),
+            ("wve<esc>jgvd", "   cd\n  ef gh\n\nij kl\n"),
         ]);
     }
 

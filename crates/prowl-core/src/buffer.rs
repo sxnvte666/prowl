@@ -113,6 +113,8 @@ pub struct Buffer {
     /// Multiple cursors besides the view's own (mc.rs); edits move them with the text.
     /// shortcut: kept per buffer, so every view of the buffer shows them; move them to the view if splits of one file with cursors show up.
     pub cursors: Vec<Cursor>,
+    /// The last Visual selection: what `gv` selects and `:'<,'>` means, and whether it went to the lines' ends (`$`).
+    pub(crate) visual: Option<(Sel, crate::modal::Mode, bool)>,
     /// The placeholders of an accepted completion, while they are filled in (snippet.rs).
     pub snippet: Option<crate::snippet::Snippet>,
     /// Edits not yet applied to the other views of this buffer and its breakpoints (`Editor::move_marks`).
@@ -157,7 +159,7 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 impl Buffer {
     pub fn new(text: &str, path: Option<PathBuf>) -> Self {
         let root = Node { parent: 0, redo: None, edits: Vec::new(), before: Sel::default(), after: Sel::default(), open: None };
-        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, names: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
+        Self { rope: Rope::from_str(text), path, last_sel: Sel::default(), version: 0, crlf: false, syntax: None, folds: Vec::new(), lsp: None, diagnostics: Vec::new(), cursors: Vec::new(), visual: None, snippet: None, edits: Vec::new(), picture: None, term: None, md: None, build: None, git: None, debug: None, dashboard: None, man: None, label: None, vcs: None, wrap: Default::default(), wraps: Default::default(), commit: None, names: None, disk: None, nodes: vec![root], current: 0, saved: 0 }
     }
 
     /// A preview's buffer: the page's text, to select and copy (`Preview::plain`).
@@ -365,8 +367,21 @@ impl Buffer {
                 (c.anchor, c.head) = (shift(c.anchor), shift(c.head));
             }
         }
+        // Text put over as many lines as it has (`>`, `gU`, comments) keeps places on their line and column.
+        let place = |rope: &Rope, p: usize| match n > 0 && moved.added == last - first && (at..at + n).contains(&p) {
+            true => Err(crate::motion::line_col(rope, p)),
+            false => Ok(moved.char(p)),
+        };
+        let visual = self.visual.map(|v| (place(&self.rope, v.0.anchor), place(&self.rope, v.0.head)));
         self.rope.remove(at..at + n);
         self.rope.insert(at, text);
+        let there = |p: Result<usize, (usize, usize)>| match p {
+            Ok(p) => p,
+            Err((l, c)) => self.rope.line_to_char(l) + c.min(crate::motion::line_len(&self.rope, l)),
+        };
+        if let (Some(v), Some((a, h))) = (&mut self.visual, visual) {
+            v.0 = Sel { anchor: there(a), head: there(h) };
+        }
     }
 
     /// The undo step the buffer is at, for `join_since`.

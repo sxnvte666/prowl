@@ -278,8 +278,8 @@ impl Editor {
                 *s = r;
                 Some(last as isize)
             } else if let Some(r) = s.strip_prefix("'<").or(s.strip_prefix("'>")) {
-                let (a, b) = self.vim.last_visual.ok_or("mark not set")?;
-                let mark = if s.starts_with("'<") { a } else { b };
+                let at = self.buf().visual.ok_or("mark not set")?.0.range();
+                let mark = rope.char_to_line(if s.starts_with("'<") { at.start } else { at.end }).min(last);
                 *s = r;
                 Some(mark as isize)
             } else {
