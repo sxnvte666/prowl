@@ -25,7 +25,7 @@ return {
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "#FBFAF7", border = "line", shadow = "#3A3428", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#45424C",
-    accent = "accent", chip = "surface", strip = "bg", key = "line" },
+    accent = "accent", chip = "surface", key = "line" },
   ui = { shadow_opacity = 0.18 },
   search = { match = "#F1E2C4", current = "#E6C48A" },
   debug = { line = "#F3E3CF" }, -- the line the program stopped at

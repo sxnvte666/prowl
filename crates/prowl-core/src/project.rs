@@ -92,12 +92,11 @@ impl Editor {
     fn list_projects(&mut self) {
         let roots: Vec<String> = self.read_list("projects").into_iter().rev().filter(|r| Path::new(r).join(".git").exists()).collect();
         let mut rows: Vec<String> = roots.iter().map(|r| format!("{}   {}", name(Path::new(r)), tilde(Path::new(r)))).collect();
+        rows.push("Find another folder…".into());
         if roots.is_empty() {
             rows.push("No projects opened yet".into());
         }
-        rows.push("Find another folder…".into());
         let mut p = Palette::new(Kind::Projects, rows, String::new());
-        p.selected = roots.is_empty() as usize; // past the line that only says so
         p.roots = roots;
         self.palette = Some(p);
     }
@@ -123,7 +122,7 @@ impl Editor {
                 self.palette = Some(Palette::new(Kind::Project, Vec::new(), typed));
             }
             Kind::Projects => {
-                // The last row, or a name that is not listed: look for it.
+                // Another row, or a name that is not listed: look for it.
                 match p.matches.get(p.selected).and_then(|m| p.roots.get(m.0)) {
                     Some(root) => self.open_project(Path::new(root)),
                     None => self.ask_project(),

@@ -1451,7 +1451,10 @@ impl Editor {
 
     pub(crate) fn open_palette(&mut self, kind: PaletteKind) {
         if kind == PaletteKind::Commands {
-            self.palette = Some(Palette::commands(self.registry.names(), &self.read_list("commands")));
+            let mut p = Palette::commands(self.registry.names(), &self.read_list("commands"));
+            let chain: Vec<&str> = self.buf().label.as_deref().into_iter().chain(self.chain().iter().copied()).collect();
+            p.keys = p.ids.iter().map(|c| self.keymaps.hint_for(&chain, c).unwrap_or_default()).collect();
+            self.palette = Some(p);
             return;
         }
         let items = match kind {
@@ -1989,8 +1992,8 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         }),
         ("palette.accept", Editor::palette_accept),
         ("palette.complete", |e| e.palette.iter_mut().for_each(Palette::complete_or_step)),
-        ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.step(true))),
-        ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.step(false))),
+        ("palette.next", |e| e.palette.iter_mut().for_each(|p| p.move_row(true))),
+        ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.move_row(false))),
         ("palette.backspace", Editor::palette_backspace),
         ("palette.delete_word", Editor::palette_delete_word),
         ("palette.left", |e| e.palette.iter_mut().for_each(|p| p.move_caret(-1))),

@@ -102,7 +102,7 @@ struct Hits {
     /// The color picker's bars, left and right x.
     bar: Option<(f32, f32)>,
     poked: Option<Rect>,
-    /// It is the `:`, `/` or `?` prompt, in the pill's place.
+    /// It is a palette, in the pill's place.
     prompt: bool,
     /// Things a click runs a command on: key hints, filter chips, the Buffer/Project switch.
     buttons: Vec<(Rect, &'static str)>,
@@ -194,11 +194,6 @@ pub struct Popups<'a> {
     pub line_h: f32,
     /// Where the mouse rested to open a mouse hover, physical pixels.
     pub pointer: Option<[f32; 2]>,
-}
-
-/// Where a palette's caret goes: after the input's text up to it, which starts at `left`.
-fn caret_x(p: &egui::Painter, left: f32, pal: &Palette, font: &FontId) -> f32 {
-    left + p.layout_no_wrap(pal.input[..pal.caret()].to_string(), font.clone(), Color32::PLACEHOLDER).size().x
 }
 
 /// A prompt's input (its suggestion dimmed behind it) wrapped to `width`, and its caret's place in it.
@@ -616,11 +611,16 @@ fn draw_panes(dims: &mut Vec<Smooth>, p: &egui::Painter, theme: &Theme, s: &Stat
 /// A line of `len` from `at` to the right (or down), fading out over its second half: what separates
 /// things that do not float.
 fn hairline(p: &egui::Painter, at: Pos2, len: f32, vertical: bool, c: Color32, theme: &Theme) {
+    faded(p, at, len, vertical, &[(0.0, 1.0), (0.55, 1.0), (1.0, 0.0)], c, theme);
+}
+
+/// The same line with its own `stops`: how far along (0..1), and how opaque there.
+fn faded(p: &egui::Painter, at: Pos2, len: f32, vertical: bool, stops: &[(f32, f32)], c: Color32, theme: &Theme) {
     let mut mesh = egui::Mesh::default();
-    for (i, (along, c)) in [(0.0, c), (0.55, c), (1.0, Color32::TRANSPARENT)].into_iter().enumerate() {
+    for (i, (along, opacity)) in stops.iter().enumerate() {
         for across in [0.0, theme.border_width] {
             let d = Vec2::new(along * len, across);
-            mesh.colored_vertex(at + if vertical { d.yx() } else { d }, c);
+            mesh.colored_vertex(at + if vertical { d.yx() } else { d }, c.gamma_multiply(*opacity));
         }
         if i > 0 {
             let v = 2 * i as u32;
@@ -817,69 +817,112 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
     (r, moving)
 }
 
-/// The palette: an input row, then the visible window of matches around the selected one.
+/// The palette: what is typed at the bottom, the visible window of rows over it, the best match
+/// next to it. Wide ones show the code around the selected row beside them.
 /// True while it moves (see `Glide`).
 #[allow(clippy::too_many_arguments)]
 fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pal: &Palette, g: &mut Glide, hits: &mut Hits, dt: f32) -> bool {
-    if pal.is_picker() {
-        return draw_picker(p, screen, theme, font, pal, g, hits, dt);
-    }
-    let rows = (theme.popup_rows.max(0.0) as usize).min(pal.matches.len());
-    let rh = theme.row_height;
-    // The `:`, `/` and `?` prompts are the pill, typed in: at the bottom, as wide as the text until
-    // there are rows, which go up from it.
+    let (pad, rh, line, side, bw) = (theme.padding, theme.row_height, theme.pill_height, 1.5 * theme.padding, theme.border_width);
     let low = matches!(pal.kind, Kind::Ex | Kind::Search | Kind::SearchBack);
-    let most = theme.popup_width.min(screen.width() - 2.0 * theme.padding);
-    let (side, gap, line) = if low { (1.5 * theme.padding, 0.0, theme.pill_height) } else { (theme.padding, theme.padding / 2.0, rh) };
+    let (wide, rises) = (pal.previews(), pal.rises());
+    let most = if wide { theme.files_width } else { theme.popup_width }.min(screen.width() - 2.0 * pill::margin(theme));
+    let room = ((screen.height() - 2.0 * pill::margin(theme) - line - pad) / rh).max(1.0) as usize;
+    let shown = (if wide { theme.files_rows } else { theme.popup_rows }.max(1.0) as usize).min(room);
+    let rows = if wide { shown } else { shown.min(pal.matches.len()) };
     if g.fade.value == 0.0 {
         g.pose.reset();
     }
-    let up = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
-    let hints_h = if pal.hints.is_empty() { 0.0 } else { rh };
-    let foot = if rows > 0 { theme.padding / 2.0 } else { 0.0 } + hints_h; // keeps the last row off the rounded corners
-    let above = if low { foot } else { 0.0 }; // and the prompt's rows off the input
-    let prompt = p.layout_no_wrap(pal.prompt().into(), font.clone(), color(theme.popup_muted));
-    let note = p.layout_no_wrap(pal.note.clone(), font.clone(), color(theme.popup_muted));
-    let note_w = if pal.note.is_empty() { 0.0 } else { note.size().x + side };
-    let lead = side + prompt.size().x + gap;
-    let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, most - lead - note_w - side));
-    let natural = lead + input.as_ref().map_or(0.0, |(t, _)| t.size().x) + theme.cursor_width + note_w + side;
-    g.width.target = if low && rows == 0 { natural.min(most) } else { most };
-    if g.fade.value == 0.0 || !low {
+    let mut moving = g.pose.step(&pal.poke, g.fade.target > 0.0, theme, dt);
+
+    // The foot: a title or the prompt's label, what is typed, and asides at the right.
+    let text = |t: &str, c: Rgb| p.layout_no_wrap(t.into(), font.clone(), color(c));
+    let muted = |t: &str| text(t, theme.popup_muted);
+    let titled = pal.titled();
+    // A prompt is the pill, typed in: as wide as the text until there are rows.
+    let fits = !titled && !pal.is_picker();
+    let label = text(if titled { "" } else { pal.prompt() }, if pal.typed() { theme.popup_muted } else { theme.popup_text });
+    let gap = if low || titled { 0.0 } else { pad / 2.0 };
+    let mut asides: Vec<(std::sync::Arc<egui::Galley>, Option<&'static str>)> = Vec::new(); // from the right
+    if pal.kind == Kind::Diagnostics {
+        asides.push((muted(if pal.project { "project" } else { "this file" }), Some("picker.scope")));
+    } else if !pal.hints.is_empty() {
+        for (keys, what, cmd) in pal.hints.iter().rev() {
+            asides.push((muted(&format!("{keys} {what}")), Some(cmd)));
+        }
+    } else if low {
+        asides.extend((!pal.note.is_empty()).then(|| (muted(&pal.note), None)));
+    } else if pal.typed() && (titled || !pal.is_empty()) {
+        asides.push((muted(&pal.matches.len().to_string()), None));
+        asides.push((p.layout_job(clipped(pal.about_row(), font, theme.popup_muted, most / 2.0)), None));
+    }
+    asides.retain(|a| a.0.size().x > 0.0);
+    let asides_w: f32 = asides.iter().map(|a| a.0.size().x + pad).sum();
+    let lead = side + label.size().x + gap;
+    let input = pal.pick.is_none().then(|| prompt_line(p, pal, font, theme, most - lead - asides_w - side));
+    let natural = lead + input.as_ref().map_or(0.0, |(t, _)| t.size().x) + theme.cursor_width + asides_w + side;
+    g.width.target = if fits && rows == 0 { natural.min(most) } else { most };
+    if g.fade.value == 0.0 || !fits {
         g.width.value = g.width.target;
     }
-    let up = g.width.step(dt, theme.popup_anim_ms) | up;
+    moving |= g.width.step(dt, theme.popup_anim_ms);
     let w = g.width.value;
-    let line_h = prompt.size().y;
+    let line_h = label.size().y;
     g.head.target = line + input.as_ref().map_or(0.0, |(t, _)| (t.size().y - line_h).max(0.0));
     if g.fade.value == 0.0 || g.snap {
         g.head.value = g.head.target;
     }
-    let up = g.head.step(dt, theme.popup_anim_ms) | up;
-    let moving = g.to(g.head.target + rh * rows as f32 + foot + above, pal.selected.saturating_sub(rows.saturating_sub(1)), pal.selected, dt, theme) | up;
+    moving |= g.head.step(dt, theme.popup_anim_ms);
+    moving |= g.to(g.head.target + if rows > 0 { rh * rows as f32 + pad } else { 0.0 }, pal.selected.saturating_sub(shown - 1), pal.selected, dt, theme);
+
     let size = Vec2::new(w, g.height.value);
-    let y = if low { screen.bottom() - pill::margin(theme) - size.y } else { screen.top() + theme.padding + g.pose.room(theme) };
-    let top = Pos2::new(screen.center().x - w / 2.0, y);
-    let input_x = top.x + lead;
-    let frame = Rect::from_min_size(top, size);
-    let head = Rect::from_min_size(if low { Pos2::new(top.x, frame.bottom() - g.head.value) } else { top }, Vec2::new(w, g.head.value));
+    let frame = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, screen.bottom() - pill::margin(theme) - size.y), size);
+    let head = frame.with_min_y(frame.bottom() - g.head.value);
     let poked = g.pose.draw(p, frame, theme, dt);
     sheet(p, frame, theme);
     g.pose.draw_paws(p, frame, theme);
+    *hits = Hits { card: Some(frame), poked, prompt: true, ..Hits::default() };
 
     let y = head.top() + line / 2.0;
-    p.galley(Pos2::new(top.x + side, y - line_h / 2.0), prompt, Color32::PLACEHOLDER);
-    p.galley(Pos2::new(frame.right() - side - note.size().x, y - line_h / 2.0), note, Color32::PLACEHOLDER);
-    if low && rows > 0 {
-        p.rect_filled(Rect::from_min_size(Pos2::new(top.x + side, head.top()), Vec2::new(w - 2.0 * side, theme.border_width)), 0.0, color(theme.popup_border));
+    let mid = |g: &egui::Galley, x: f32| Pos2::new(x, y - g.size().y / 2.0);
+    let left = frame.left() + side;
+    if rows > 0 {
+        p.rect_filled(Rect::from_min_size(Pos2::new(left, head.top()), Vec2::new(w - 2.0 * side, bw)), 0.0, color(theme.popup_border));
     }
+    let mut x = left + label.size().x;
+    p.galley(mid(&label, left), label, Color32::PLACEHOLDER);
+    let mut right = frame.right() - side;
+    for (g, cmd) in asides {
+        let at = mid(&g, right - g.size().x);
+        hits.buttons.extend(cmd.map(|c| (Rect::from_min_size(at, g.size()).expand2(Vec2::new(pad / 2.0, line / 4.0)), c)));
+        right = at.x - pad;
+        p.galley(at, g, Color32::PLACEHOLDER);
+    }
+    if pal.kind == Kind::Diagnostics {
+        // How many of each: a click shows only those.
+        for (i, what) in ["error", "warning", "info", "hint"].into_iter().enumerate() {
+            let n = pal.counts[i + 1];
+            if n == 0 {
+                continue;
+            }
+            let t = format!("{n} {what}{}", if n == 1 || what == "info" { "" } else { "s" });
+            let g = text(&t, if pal.severity as usize == i + 1 { theme.popup_accent } else { theme.popup_muted });
+            let at = mid(&g, x + pad);
+            x = at.x + g.size().x;
+            hits.buttons.push((Rect::from_min_size(at, g.size()).expand2(Vec2::new(pad / 2.0, line / 4.0)), ["picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"][i]));
+            p.galley(at, g, Color32::PLACEHOLDER);
+        }
+        if pal.counts[0] == 0 {
+            p.galley(Pos2::new(x + pad, y - line_h / 2.0), muted("none"), Color32::PLACEHOLDER);
+        }
+    }
+    let input_x = x + gap;
     if let Some(c) = &pal.pick {
         // The color picker: a swatch and the color as it will be written, in place of the input.
         let sw = theme.ui_font_size * 1.2;
         let r = Rect::from_min_size(Pos2::new(input_x, y - sw / 2.0), Vec2::splat(sw));
         p.rect_filled(r, theme.radius / 2.0, picked(c.rgba()));
-        p.rect_stroke(r, theme.radius / 2.0, Stroke::new(theme.border_width, color(theme.popup_border)), StrokeKind::Inside);
-        p.text(Pos2::new(r.right() + theme.padding / 2.0, y), Align2::LEFT_CENTER, c.text(), font.clone(), color(theme.popup_text));
+        p.rect_stroke(r, theme.radius / 2.0, Stroke::new(bw, color(theme.popup_border)), StrokeKind::Inside);
+        p.text(Pos2::new(r.right() + pad / 2.0, y), Align2::LEFT_CENTER, c.text(), font.clone(), color(theme.popup_text));
     } else if let Some((text, caret)) = input {
         // Cut to the rows the card has grown to so far.
         let p = p.with_clip_rect(head.intersect(p.clip_rect()));
@@ -890,40 +933,59 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
             p.rect_filled(Rect::from_min_size(Pos2::new(caret.x, caret.y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
         }
     }
+    if rows == 0 {
+        return moving;
+    }
 
-    let (first_y, last_y) = if low { (top.y + foot, head.top() - above) } else { (head.bottom(), frame.bottom() - foot) };
-    let list = Rect::from_min_max(Pos2::new(top.x + theme.border_width, first_y), Pos2::new(frame.right() - theme.border_width, last_y.max(first_y)));
-    let mut buttons = Vec::new();
-    if !pal.hints.is_empty() {
-        let y = frame.bottom() - hints_h;
-        let p = p.with_clip_rect(frame.intersect(p.clip_rect()));
-        p.rect_filled(Rect::from_min_size(Pos2::new(top.x, y), Vec2::new(w, theme.border_width)), 0.0, color(theme.popup_border));
-        hints_row(&p, frame.x_range(), y + rh / 2.0, &pal.hints, theme, font, &mut buttons);
+    let split = if wide { frame.center().x } else { frame.right() };
+    let list = Rect::from_min_max(Pos2::new(frame.left(), frame.top() + pad / 2.0), Pos2::new(split, (head.top() - pad / 2.0).max(frame.top() + pad / 2.0)));
+    if wide {
+        let area = Rect::from_min_max(Pos2::new(split, list.top()), Pos2::new(frame.right(), list.bottom()));
+        faded(p, area.min, area.height(), true, &[(0.0, 0.0), (0.14, 1.0), (0.86, 1.0), (1.0, 0.0)], color(theme.popup_border), theme);
+        draw_code(p, area.shrink2(Vec2::new(side, 0.0)), theme, pal);
     }
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
-    let row_y = |i: f32| if low { list.bottom() - rh * (i + 1.0 - g.scroll.value) } else { list.top() + rh * (i - g.scroll.value) };
-    let from = if low { (list, -rh, row_y(-1.0)) } else { (list, rh, row_y(0.0)) };
-    *hits = Hits { card: Some(frame), rows: Some(from), poked, prompt: low, buttons, ..Hits::default() };
+    let row_y = |i: f32| if rises { list.bottom() - rh * (i + 1.0 - g.scroll.value) } else { list.top() + rh * (i - g.scroll.value) };
+    hits.rows = Some(if rises { (list, -rh, row_y(-1.0)) } else { (list, rh, row_y(0.0)) });
     // The color picker's bars run between the widest channel name and the widest value.
-    let bar = pal.pick.as_ref().map(|_| {
-        let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
-        (top.x + 2.0 * theme.padding + width("Saturation"), top.x + w - 2.0 * theme.padding - width("100%"))
-    });
+    let bar = pal.pick.as_ref().map(|_| (left + muted("Saturation").size().x + pad, frame.right() - side - muted("100%").size().x - pad));
     hits.bar = bar;
     if !pal.matches.is_empty() {
-        selected_row(&p, Rect::from_min_size(Pos2::new(top.x, row_y(g.sel.value)), Vec2::new(w, rh)), theme);
+        selected_row(&p, Rect::from_min_size(Pos2::new(list.left(), row_y(g.sel.value)), Vec2::new(list.width(), rh)), theme);
     }
     let first = g.scroll.value.floor() as usize;
     for (i, (item, matched)) in pal.matches.iter().enumerate().skip(first).take(rows + 1) {
         let row_top = row_y(i as f32);
+        let cy = row_top + rh / 2.0;
+        let mut right = list.right() - side;
+        // Rows line up with what is typed under them.
+        let mut x = if low { input_x } else { left };
+        let loc = pal.locs.get(*item);
+        if let Some(l) = loc.filter(|l| l.sev > 0) {
+            let dot = theme.ui_font_size * 0.25;
+            p.circle_filled(Pos2::new(x + dot, cy), dot, color(theme.diagnostic[(l.sev as usize).min(4) - 1]));
+            x += 2.0 * dot + 0.7 * pad;
+        } else if matches!(pal.kind, Kind::Files | Kind::Recent | Kind::Buffers | Kind::FilesFind | Kind::FilesJump | Kind::FilesVisited) {
+            let path = pal.item(*item);
+            let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+            x = draw_icon(&p, Pos2::new(x, cy), name, path.ends_with('/') || pal.kind == Kind::FilesVisited, theme, font);
+        }
+        let poke = pal.poke.says().filter(|_| *item == 2);
+        let aside = poke.map_or_else(|| pal.aside(*item), |s| s.into());
+        if !aside.is_empty() {
+            let g = p.layout_job(clipped(&aside, font, theme.popup_muted, (right - x) / 2.0));
+            right -= g.size().x;
+            p.galley(Pos2::new(right, cy - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+            right -= pad;
+        }
         let mut job = LayoutJob::default();
         for (ci, ch) in pal.item(*item).chars().enumerate() {
             let c = if matched.binary_search(&(ci as u32)).is_ok() { theme.popup_match } else { theme.popup_text };
             job.append(ch.encode_utf8(&mut [0; 4]), 0.0, TextFormat::simple(font.clone(), color(c)));
         }
+        job.wrap = TextWrapping { max_width: (right - x).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         let galley = p.layout_job(job);
-        let pos = Pos2::new(top.x + theme.padding, row_top + (rh - galley.size().y) / 2.0);
-        p.galley(pos, galley, color(theme.popup_text));
+        p.galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color(theme.popup_text));
         if let (Some(c), Some((l, r))) = (&pal.pick, bar) {
             // The channel's gradient, the others as they are, and a knob where it stands.
             let (t, b) = (row_top + rh * 0.35, row_top + rh * 0.65);
@@ -945,13 +1007,25 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
             p.rect_filled(knob, theme.radius / 3.0, color(theme.popup_text));
             p.rect_stroke(knob, theme.radius / 3.0, Stroke::new(theme.border_width, color(theme.popup_bg)), StrokeKind::Outside);
         }
-        // The command's own name, for keymaps and Lua.
-        if let Some(id) = pal.ids.get(*item) {
-            let id = if *item == 2 { pal.poke.says().unwrap_or(id) } else { id };
-            p.text(Pos2::new(top.x + w - theme.padding, row_top + rh / 2.0), Align2::RIGHT_CENTER, id, font.clone(), color(theme.popup_muted));
-        }
     }
     moving
+}
+
+/// The code around a picker's selected row, that line on the selection's color, in the middle.
+fn draw_code(p: &egui::Painter, area: Rect, theme: &Theme, pal: &Palette) {
+    let p = &p.with_clip_rect(area.expand2(Vec2::new(theme.padding, 0.0)).intersect(p.clip_rect()));
+    let mono = FontId::monospace(theme.ui_font_size);
+    let line_h = p.layout_no_wrap(" ".into(), mono.clone(), Color32::PLACEHOLDER).size().y * 1.25;
+    let n = ((area.height() / line_h) as usize).min(pal.preview.len());
+    let first = pal.preview_line.map_or(0, |l| l.saturating_sub(n / 2).min(pal.preview.len() - n));
+    for (i, line) in pal.preview[first..first + n].iter().enumerate() {
+        let r = Rect::from_min_size(area.min + Vec2::new(0.0, line_h * i as f32), Vec2::new(area.width(), line_h));
+        if pal.preview_line == Some(first + i) {
+            p.rect_filled(r.expand2(Vec2::new(theme.padding / 2.0, 0.0)), theme.row_radius.min(line_h / 3.0), color(theme.popup_selected));
+        }
+        let g = p.layout_job(code_line(line, pal.preview_hl.as_ref().map(|h| (h, first + i)), &mono, theme.popup_doc, theme, area.width()));
+        p.galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
+    }
 }
 
 /// An icon, its ink centered in a square cell as wide as the line is high (icon fonts differ in how
@@ -1023,173 +1097,6 @@ fn hint(p: &egui::Painter, x: f32, y: f32, keys: &str, label: &str, theme: &Them
     p.rect_filled(cap, theme.radius / 2.0, color(theme.popup_key));
     p.galley(cap.min + Vec2::new(theme.padding / 4.0, 0.0), g, color(theme.popup_text));
     p.text(Pos2::new(cap.right() + theme.padding / 3.0, y), Align2::LEFT_CENTER, label, font.clone(), color(theme.popup_muted)).right()
-}
-
-/// The picker (spec M5, the design's Diagnostics artboard): a header (the title with filter chips
-/// and the Buffer/Project switch, or the input), rows of icon, text, dim file and line:col with
-/// the selected one barred, a strip previewing the code around the selected row, key hints.
-#[allow(clippy::too_many_arguments)]
-fn draw_picker(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, pal: &Palette, g: &mut Glide, hits: &mut Hits, dt: f32) -> bool {
-    hits.buttons.clear();
-    let (pad, rh, bw) = (theme.padding, theme.row_height, theme.border_width);
-    let mono = FontId::monospace(theme.ui_font_size);
-    let w = theme.popup_width.min(screen.width() - 2.0 * pad);
-    let rows = (theme.popup_rows.max(1.0) as usize).min(pal.matches.len()).max(1);
-    let line_h = p.layout_no_wrap(" ".into(), mono.clone(), Color32::PLACEHOLDER).size().y;
-    let prev_n = (theme.preview_rows.max(0.0) as usize).min(pal.preview.len());
-    let prev_first = pal.preview_line.map_or(0, |l| l.saturating_sub(prev_n / 2).min(pal.preview.len() - prev_n));
-    let strip_h = if prev_n > 0 { prev_n as f32 * line_h + pad } else { 0.0 };
-    let head_h = rh + pad / 2.0;
-    let h = head_h + rh * rows as f32 + pad / 2.0 + strip_h + rh;
-    let moving = g.to(h, pal.selected.saturating_sub(rows - 1), pal.selected, dt, theme);
-    // The list takes what the gliding height leaves between the header and the strip and hints.
-    let r = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, screen.top() + pad), Vec2::new(w, g.height.value));
-    sheet(p, r, theme);
-    let p = &p.with_clip_rect(r.shrink(bw));
-    let rule = |y: f32| p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(w, bw)), 0.0, color(theme.popup_border));
-
-    // Header.
-    let y = r.top() + head_h / 2.0;
-    let mut x = r.left() + pad;
-    let chip_h = rh - pad / 3.0;
-    match pal.kind {
-        Kind::Diagnostics | Kind::Locations(_) => {
-            x = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_text)).right() + pad / 2.0;
-            let chips: &[(&str, usize)] = if pal.kind == Kind::Diagnostics { &[("All", 0), ("Errors", 1), ("Warnings", 2), ("Info", 3), ("Hints", 4)] } else { &[("All", 0)] };
-            for &(label, sev) in chips {
-                let text = p.layout_no_wrap(label.into(), font.clone(), color(theme.popup_text));
-                let count = p.layout_no_wrap(pal.counts[sev].to_string(), mono.clone(), color(theme.popup_muted));
-                let gap = pad / 3.0;
-                let dot = if sev > 0 { theme.ui_font_size * 0.55 } else { 0.0 }; // drawn: a font's `●` may be wider than its cell
-                let inner = if sev > 0 { dot + gap } else { 0.0 } + text.size().x + gap + count.size().x;
-                let chip = Rect::from_min_size(Pos2::new(x, y - chip_h / 2.0), Vec2::new(inner + pad, chip_h));
-                let active = pal.severity as usize == sev;
-                p.rect_filled(chip, theme.radius, color(if active { theme.popup_selected } else { theme.popup_chip }));
-                if active {
-                    p.rect_filled(Rect::from_min_max(Pos2::new(chip.left() + theme.radius, chip.bottom() - 2.0 * bw), Pos2::new(chip.right() - theme.radius, chip.bottom())), 0.0, color(theme.popup_accent));
-                }
-                let mut cx = chip.left() + pad / 2.0;
-                if sev > 0 {
-                    p.circle_filled(Pos2::new(cx + dot / 2.0, y), dot / 2.0, color(theme.diagnostic[sev - 1]));
-                    cx += dot + gap;
-                }
-                for g in [text, count] {
-                    let gw = g.size().x;
-                    p.galley(Pos2::new(cx, y - g.size().y / 2.0), g, color(theme.popup_text));
-                    cx += gw + gap;
-                }
-                if pal.kind == Kind::Diagnostics {
-                    hits.buttons.push((chip, ["picker.show_all", "picker.only_errors", "picker.only_warnings", "picker.only_info", "picker.only_hints"][sev]));
-                }
-                x = chip.right() + pad / 3.0;
-            }
-            if pal.kind == Kind::Diagnostics {
-                // Buffer / Project, the current one filled with the accent.
-                let segs = ["Buffer", "Project"].map(|s| p.layout_no_wrap(s.into(), font.clone(), Color32::PLACEHOLDER));
-                let seg_w: Vec<f32> = segs.iter().map(|g| g.size().x + pad).collect();
-                let sw = Rect::from_min_size(Pos2::new(r.right() - pad - seg_w[0] - seg_w[1] - 2.0 * bw, y - chip_h / 2.0), Vec2::new(seg_w[0] + seg_w[1] + 2.0 * bw, chip_h));
-                p.rect_filled(sw, theme.radius, color(theme.bg));
-                let mut sx = sw.left() + bw;
-                for (i, g) in segs.into_iter().enumerate() {
-                    let on = (i == 1) == pal.project;
-                    let seg = Rect::from_min_size(Pos2::new(sx, sw.top() + bw), Vec2::new(seg_w[i], chip_h - 2.0 * bw));
-                    if on {
-                        p.rect_filled(seg, theme.radius, color(theme.popup_accent));
-                    } else {
-                        hits.buttons.push((seg, "picker.scope"));
-                    }
-                    p.galley(seg.center() - g.size() / 2.0, g, color(if on { theme.bg } else { theme.popup_muted }));
-                    sx += seg_w[i];
-                }
-            }
-        }
-        _ => {
-            let prompt = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, pal.prompt(), font.clone(), color(theme.popup_muted));
-            let input = p.text(Pos2::new(prompt.right() + pad / 2.0, y), Align2::LEFT_CENTER, &pal.input, font.clone(), color(theme.popup_text));
-            p.rect_filled(Rect::from_min_size(Pos2::new(caret_x(p, input.left(), pal, font), y - theme.ui_font_size / 2.0), Vec2::new(theme.cursor_width, theme.ui_font_size)), 0.0, color(theme.cursor));
-            let count = if matches!(pal.kind, Kind::Grep | Kind::FilesFind | Kind::FilesJump) { pal.matches.len().to_string() } else { format!("{} / {}", pal.matches.len(), pal.locs.len()) };
-            p.text(Pos2::new(r.right() - pad, y), Align2::RIGHT_CENTER, count, mono.clone(), color(theme.popup_muted));
-        }
-    }
-    rule(r.top() + head_h);
-
-    // Rows.
-    let top = r.top() + head_h + pad / 4.0;
-    let foot = r.bottom() - rh;
-    let list_bottom = foot - strip_h - pad / 4.0;
-    let outer = p;
-    let p = &p.with_clip_rect(Rect::from_x_y_ranges(r.x_range(), r.top() + head_h + bw..=list_bottom).intersect(p.clip_rect()));
-    let row_y = |i: f32| top + rh * (i - g.scroll.value);
-    (hits.card, hits.rows) = (Some(r), Some((Rect::from_x_y_ranges(r.x_range(), top..=list_bottom), rh, row_y(0.0))));
-    if !pal.matches.is_empty() {
-        let bar = Rect::from_min_size(Pos2::new(r.left(), row_y(g.sel.value)), Vec2::new(w, rh));
-        selected_row(p, bar, theme);
-    }
-    let first = g.scroll.value.floor() as usize;
-    for (i, (item, matched)) in pal.matches.iter().enumerate().skip(first).take(rows + 1) {
-        let row_r = Rect::from_min_size(Pos2::new(r.left(), row_y(i as f32)), Vec2::new(w, rh));
-        let cy = row_r.center().y;
-        let loc = pal.locs.get(*item);
-        let mut left = row_r.left() + pad;
-        if let Some(l) = loc.filter(|l| l.sev > 0) {
-            let dot = theme.ui_font_size * 0.55;
-            p.circle_filled(Pos2::new(left + dot / 2.0, cy), dot / 2.0, color(theme.diagnostic[(l.sev as usize).min(4) - 1]));
-            left += dot + pad / 2.0;
-        } else if matches!(pal.kind, Kind::Files | Kind::Recent | Kind::Buffers | Kind::FilesFind | Kind::FilesJump | Kind::FilesVisited) {
-            let path = pal.item(*item);
-            let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-            left = draw_icon(p, Pos2::new(left, cy), name, path.ends_with('/') || pal.kind == Kind::FilesVisited, theme, font);
-        }
-        let mut right = row_r.right() - pad;
-        if let Some(l) = loc {
-            let cw = p.layout_no_wrap("0".into(), mono.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
-            let fit = (w * 0.4 / cw) as usize;
-            for s in [&l.pos, &l.file] {
-                if !s.is_empty() {
-                    let over = (s.chars().count() + 1).saturating_sub(fit);
-                    let s = if over > 1 { format!("…{}", s.chars().skip(over).collect::<String>()) } else { s.clone() };
-                    right = p.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, s, mono.clone(), color(theme.popup_muted)).left() - pad;
-                }
-            }
-        }
-        let mut job = LayoutJob::default();
-        for (ci, ch) in pal.item(*item).chars().enumerate() {
-            let c = if matched.binary_search(&(ci as u32)).is_ok() { theme.popup_match } else { theme.popup_text };
-            job.append(ch.encode_utf8(&mut [0; 4]), 0.0, TextFormat::simple(font.clone(), color(c)));
-        }
-        job.wrap = TextWrapping { max_width: (right - left).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        p.galley(Pos2::new(left, cy - g.size().y / 2.0), g, color(theme.popup_text));
-    }
-
-    if pal.matches.is_empty() && pal.kind == Kind::Diagnostics {
-        p.text(Pos2::new(r.left() + pad, top + rh / 2.0), Align2::LEFT_CENTER, "no problems", font.clone(), color(theme.popup_muted));
-    }
-
-    // Preview strip: the code around the selected row in syntax colors (else dim), its own line
-    // on the selection color.
-    let p = outer;
-    let mut y = list_bottom + pad / 4.0;
-    if prev_n > 0 {
-        rule(y);
-        p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), y + bw), Vec2::new(w, strip_h - bw)), 0.0, color(theme.popup_strip));
-        for (i, line) in pal.preview[prev_first..prev_first + prev_n].iter().enumerate() {
-            let ly = y + pad / 2.0 + line_h * i as f32;
-            let at = pal.preview_line == Some(prev_first + i);
-            if at {
-                p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), ly), Vec2::new(w, line_h)), 0.0, color(theme.popup_selected));
-            }
-            let base = if at || pal.preview_line.is_none() { theme.popup_text } else { theme.popup_muted };
-            let g = p.layout_job(code_line(line, pal.preview_hl.as_ref().map(|h| (h, prev_first + i)), &mono, base, theme, w - 2.0 * pad));
-            p.galley(Pos2::new(r.left() + pad, ly), g, color(base));
-        }
-        y += strip_h;
-    }
-
-    // Key hints.
-    rule(y);
-    hints_row(p, r.x_range(), y + rh / 2.0, &pal.hints, theme, font, &mut hits.buttons);
-    moving
 }
 
 /// Key hints across `xs` centred on `y`, the last one (close) at the right; those that do not fit
@@ -3299,7 +3206,7 @@ mod tests {
             hits.card.unwrap().height()
         };
         let one = draw("cc a.c", 100);
-        assert_eq!(one, theme.row_height);
+        assert_eq!(one, theme.pill_height);
         let growing = draw(&"-Wall -Wextra ".repeat(20), 1);
         let grown = draw(&"-Wall -Wextra ".repeat(20), 100);
         assert!(one < growing && growing < grown, "{one} {growing} {grown}");

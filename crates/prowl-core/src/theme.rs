@@ -38,7 +38,6 @@ pub(crate) const FALLBACKS: &[(&str, &str)] = &[
     ("popup.match", "accent"),
     ("popup.accent", "accent"),
     ("popup.chip", "surface_alt"),
-    ("popup.strip", "surface_alt"),
     ("popup.key", "line"),
     ("files.dir", "info"),
     ("image.bg", "bg"),
@@ -208,7 +207,6 @@ pub struct Theme {
     /// preview strip under the list, and key caps in the hints.
     pub popup_accent: Rgb,
     pub popup_chip: Rgb,
-    pub popup_strip: Rgb,
     pub popup_key: Rgb,
     /// Directory names in the file manager.
     pub files_dir: Rgb,
@@ -381,9 +379,10 @@ pub struct Theme {
     pub popup_width: f32,
     pub popup_rows: f32,
     /// Lines of code in the picker's preview strip.
-    pub preview_rows: f32,
     /// The file manager's column widths, in parts: parent, current, preview.
     pub files_columns: [f32; 3],
+    pub files_width: f32,
+    pub files_rows: f32,
     pub row_height: f32,
     pub radius: f32,
     /// Corners of what floats (popups, the palette, the file manager), and of the selected row in it.
@@ -473,7 +472,6 @@ impl Theme {
             popup_match: color(t, "popup.match")?,
             popup_accent: color(t, "popup.accent")?,
             popup_chip: color(t, "popup.chip")?,
-            popup_strip: color(t, "popup.strip")?,
             popup_key: color(t, "popup.key")?,
             files_dir: color(t, "files.dir")?,
             image_bg: color(t, "image.bg")?,
@@ -633,7 +631,8 @@ impl Theme {
             cursor_radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.cursor_radius")? } else { 0.0 },
             popup_width: num(t, "ui.popup_width")?,
             popup_rows: num(t, "ui.popup_rows")?,
-            preview_rows: num(t, "ui.preview_rows")?,
+            files_width: num(t, "ui.files_width")?,
+            files_rows: num(t, "ui.files_rows")?,
             files_columns: [num(t, "ui.files_parent")?, num(t, "ui.files_current")?, num(t, "ui.files_preview")?],
             row_height: num(t, "ui.row_height")?,
             radius: if num(t, "ui.rounded")? != 0.0 { num(t, "ui.radius")? } else { 0.0 },

@@ -29,8 +29,8 @@ return {
     mode = { normal = "accent", insert = "ok", visual = "info", command = "warn", replace = "error" },
   },
   popup = { bg = "surface", border = "line", shadow = "#000000", text = "text", muted = "text_muted", selected = "surface_alt", match = "accent", doc = "#B8B4AF",
-    -- picker: selected row bar, filter chips, preview strip, key caps in the hints
-    accent = "accent", chip = "#232225", strip = "#1F1E21", key = "line" },
+    -- marks and the shown filter, faint rows, key caps in the hints
+    accent = "accent", chip = "#232225", key = "line" },
   files = { dir = "info" }, -- directory names in the file manager
   -- Nerd Font file icons (file manager, file pickers), by kind; a kind left out is drawn in `text`
   icon = {
@@ -127,7 +127,8 @@ return {
     rounded = true, -- false: square corners everywhere (popups, panels, chips, gutter marks)
     cursor_width = 2, cursor_radius = 2, -- the block cursor's corners (0: square)
     cursor_normal = "block", cursor_insert = "bar", cursor_replace = "underline",
-    popup_width = 640, popup_rows = 12, row_height = 26, preview_rows = 5,
+    popup_width = 640, popup_rows = 12, row_height = 26,
+    files_width = 1120, files_rows = 14, -- the file manager, and the pickers that show the code beside their rows
     files_parent = 1, files_current = 4, files_preview = 3, -- file manager column widths, in parts
     icon_font = "Nerd Font", -- file icons come from the first installed font whose name has this
     emoji_font = "Color Emoji", -- emoji in the chrome and the Markdown preview, likewise

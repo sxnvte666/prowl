@@ -19,3 +19,8 @@ miasma theme; the shapes are for every theme, each keeps its colors and fonts).
   moves as little as it can. Tab names have no git color any more (the boards; the gutter and the file manager show it).
 - **Panes without the focus are dimmed** by a sheet of the background color over them, in the UI: the text renderer
   knows nothing of it. A preview and its source, and the debugger's panes with the code, count as one.
+- **One palette for every list:** the picker of decision 0007 (header, filter chips, strip, key hints) is gone. The
+  input is at the bottom, the first row just above it, so Up and Down (`palette.prev`, `palette.next`) mean up and
+  down on screen. Lists with an order of their own (keymap, symbols, renames, colors) start at the top. Those about
+  places in code are as big as the file manager and show it beside them (`ui.files_width`, `ui.files_rows`; gone:
+  `ui.preview_rows`, `popup.strip`). Command rows show their keys; the selected one's name is under the list.

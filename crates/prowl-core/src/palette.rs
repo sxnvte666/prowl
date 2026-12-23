@@ -145,8 +145,10 @@ pub struct Palette {
     pub input: String,
     items: Vec<String>,
     /// Kind::Commands: each item's command name (items are titles, titles.rs); typing matches
-    /// either, the name is what runs, and rows show it dimmed. Kind::Keymap: each item's keys.
+    /// either, the name is what runs, the selected row's is shown under the list. Kind::Keymap: each item's keys.
     pub ids: Vec<String>,
+    /// Kind::Commands: the keys that run each item.
+    pub keys: Vec<String>,
     /// Kind::Keymap: `/` was pressed, so typing goes to the filter until Enter or Esc.
     /// Chars after the caret in `input` (0: at its end, where replacing the input leaves it).
     pub back: usize,
@@ -230,6 +232,7 @@ impl Palette {
             input,
             items,
             ids: Vec::new(),
+            keys: Vec::new(),
             searching: false,
             matches: Vec::new(),
             selected: 0,
@@ -292,6 +295,45 @@ impl Palette {
     /// Shown as the picker (header, rows with locations, preview, key hints), not the plain palette.
     pub fn is_picker(&self) -> bool {
         matches!(self.kind, Kind::Diagnostics | Kind::Locations(_) | Kind::Symbols | Kind::Files | Kind::Grep | Kind::Recent | Kind::Buffers | Kind::FilesFind | Kind::FilesJump | Kind::FilesVisited)
+    }
+
+    /// Shows the code around the selected row beside the rows.
+    pub fn previews(&self) -> bool {
+        matches!(self.kind, Kind::Locations(_) | Kind::Symbols | Kind::Files | Kind::Grep | Kind::Recent | Kind::FilesFind | Kind::FilesJump)
+    }
+
+    /// The first row is at the bottom, next to the input; not in lists with an order of their own.
+    pub fn rises(&self) -> bool {
+        !matches!(self.kind, Kind::Symbols | Kind::Keymap | Kind::About | Kind::Color | Kind::FileNames)
+    }
+
+    /// Nothing is written before the input: what the list is stands at the right (`about_row`).
+    pub fn titled(&self) -> bool {
+        self.typed() && (self.is_picker() || matches!(self.kind, Kind::Commands | Kind::Themes | Kind::Open | Kind::CodeActions | Kind::FilesGo | Kind::Projects | Kind::Agent | Kind::BuildDir | Kind::Docs | Kind::DocsDownload | Kind::DocsRemove | Kind::Man))
+    }
+
+    /// The selected command's name, or the file the selected row is in; else what the list is.
+    pub fn about_row(&self) -> &str {
+        match self.kind {
+            Kind::Commands => self.selected_id().unwrap_or(self.prompt()),
+            Kind::Grep => self.selected_loc().map_or(self.prompt(), |l| &l.file),
+            _ if self.titled() => self.prompt(),
+            _ => "",
+        }
+    }
+
+    /// What item `i` shows at the right: its keys, its place.
+    pub fn aside(&self, i: usize) -> String {
+        let Some(l) = self.locs.get(i) else {
+            return if self.kind == Kind::Commands { &self.keys } else { &self.ids }.get(i).cloned().unwrap_or_default();
+        };
+        let name = l.file.rsplit('/').next().unwrap_or_default();
+        match self.kind {
+            Kind::Diagnostics if !self.project => l.pos.clone(),
+            Kind::Buffers => l.file.rsplit_once('/').map_or(String::new(), |f| f.0.into()),
+            Kind::Diagnostics | Kind::Grep | Kind::Locations(_) => format!("{name}:{}", l.line + 1),
+            _ => format!("{}  {}", l.file, l.pos).trim().into(),
+        }
     }
 
     /// Typed text goes to the input (else keys are commands only).
@@ -358,6 +400,11 @@ impl Palette {
             Kind::DocsRemove => "remove docs",
             Kind::Man => "man page",
         }
+    }
+
+    /// There are no rows to filter.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     pub fn item(&self, i: usize) -> &str {
@@ -535,6 +582,11 @@ impl Palette {
         }
     }
 
+    /// Moves the selection a row down (or up) as they are drawn.
+    pub fn move_row(&mut self, down: bool) {
+        self.step(down != self.rises());
+    }
+
     pub fn step(&mut self, forward: bool) {
         let n = self.matches.len().max(1);
         self.selected = if forward { (self.selected + 1) % n } else { (self.selected + n - 1) % n };
@@ -667,6 +719,19 @@ mod tests {
         p.preview_of = Some(0);
         p.clear();
         assert_eq!((p.preview_of, p.matches.len()), (None, 0), "a new search previews again");
+    }
+
+    #[test]
+    fn down_goes_down_on_screen() {
+        let list = || vec!["a".into(), "b".into(), "c".into()];
+        let mut p = Palette::new(Kind::Themes, list(), String::new());
+        p.move_row(false);
+        assert_eq!(p.selected_item(), Some("b"), "the first row is the lowest");
+        p.move_row(true);
+        assert_eq!(p.selected_item(), Some("a"));
+        let mut p = Palette::new(Kind::Keymap, list(), String::new());
+        p.move_row(true);
+        assert_eq!(p.selected_item(), Some("b"), "this one starts at the top");
     }
 
     #[test]

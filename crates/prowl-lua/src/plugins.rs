@@ -546,7 +546,7 @@ mod tests {
         let row = t.e.plugins.iter().position(|p| p.name == "mine").unwrap();
         t.run("plugin.list");
         for _ in 0..row {
-            t.e.key("down", None);
+            t.e.key("up", None);
         }
         t.e.key("enter", None);
         t.p.run(&mut t.e);

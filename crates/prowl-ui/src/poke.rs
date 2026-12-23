@@ -64,11 +64,6 @@ impl Pose {
         self.rise.step(dt, theme.popup_anim_ms * 6.0) || up
     }
 
-    /// How far the card moves down to make room.
-    pub fn room(&self, theme: &Theme) -> f32 {
-        TALL * scale(theme) * (self.rise.value * 1.8).min(1.0)
-    }
-
     /// Everything but the paws, behind the card. Returns where a click finds it.
     pub fn draw(&mut self, p: &egui::Painter, card: Rect, theme: &Theme, dt: f32) -> Option<Rect> {
         if self.rise.value == 0.0 {

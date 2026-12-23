@@ -76,7 +76,7 @@ fn projects_open_are_made_and_remembered() {
     e.recent_file = Some(t.join("fresh/recent"));
     e.run_name("project.open");
     let p = e.palette.as_ref().unwrap();
-    assert_eq!((p.kind, p.item(0), p.item(1), p.selected), (Kind::Projects, "No projects opened yet", "Find another folder…", 1));
+    assert_eq!((p.kind, p.item(0), p.item(1), p.selected), (Kind::Projects, "Find another folder…", "No projects opened yet", 0));
     e.key("enter", None);
     assert_eq!(kind(&e), Some(Kind::Project));
 
@@ -91,8 +91,8 @@ fn projects_open_are_made_and_remembered() {
     assert_eq!(kind(&e), Some(Kind::Project));
     e.key("escape", None);
     e.run_name("project.open");
-    e.key("down", None);
-    e.key("down", None);
+    e.key("up", None);
+    e.key("up", None);
     e.key("enter", None);
     assert_eq!(kind(&e), Some(Kind::Project));
     // A folder without a repository says so and stays; one with it opens, in the file manager.
