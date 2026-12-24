@@ -674,14 +674,21 @@ fn clipped(text: &str, font: &FontId, c: Rgb, width: f32) -> LayoutJob {
     job
 }
 
-/// What the completion menu showed last: the line it hangs on, its size, and the laid out rows
+/// What the completion menu showed last: the line it hangs on, and the laid out rows
 /// around the visible ones (the first one's number, then label and detail).
 #[derive(Default)]
 struct CompletionRows {
     line: Option<Rect>,
-    size: Vec2,
     first: usize,
     rows: Vec<(std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>)>,
+}
+
+/// Where the completion menu of `size` goes. The most rows it can have pick the side, so it never
+/// changes sides while typing; the edge at the line stays put while the height glides.
+fn menu_rect(room: Rect, line: Rect, size: Vec2, theme: &Theme) -> Rect {
+    let full = place(room, line, Vec2::new(size.x, theme.row_height * theme.popup_rows.max(1.0).floor() + theme.padding));
+    let top = if full.top() < line.top() { full.bottom() - size.y } else { full.top() };
+    Rect::from_min_size(Pos2::new(full.left(), top), size)
 }
 
 /// The completion menu: label (matched chars highlighted) and the detail, muted, on the right.
@@ -705,7 +712,7 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
             width.value = w;
         }
         moving = g.to(rh * rows as f32 + pad, first, c.menu.selected, dt, theme) | width.step(dt, theme.popup_anim_ms);
-        (shown.line, shown.size, shown.first) = (Some(line), Vec2::new(w, rh * rows as f32 + pad), (g.scroll.value as usize).min(n - 1));
+        (shown.line, shown.first) = (Some(line), (g.scroll.value as usize).min(n - 1));
         shown.rows.clear();
         shown.rows.extend(c.menu.matches[shown.first..].iter().take(rows + 1).map(|(i, matched)| {
             let item = &c.items[*i];
@@ -731,12 +738,7 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
         *shown = CompletionRows::default();
         return moving;
     }
-    // Its full size picks the side; there the edge at the line stays put while the height glides.
-    let full = place(room, line, shown.size);
-    let mut r = Rect::from_min_size(full.min, Vec2::new(width.value, g.height.value));
-    if full.top() < line.top() {
-        r = r.translate(Vec2::new(0.0, full.bottom() - r.bottom()));
-    }
+    let r = menu_rect(room, line, Vec2::new(width.value, g.height.value), theme);
     let r = r.translate(Vec2::new(0.0, (1.0 - g.fade.value) * pad / 2.0));
     let mut p = p.clone();
     p.multiply_opacity(g.fade.value);
@@ -746,7 +748,7 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let row_y = |i: f32| list.top() + rh * (i - g.scroll.value);
     if c.is_some() {
-        let rows = Rect::from_min_size(list.min, Vec2::new(r.width(), list.height().min(shown.size.y - pad)));
+        let rows = Rect::from_min_size(list.min, Vec2::new(r.width(), list.height().min(g.height.target - pad)));
         hits.rows = Some((rows, rh, row_y(0.0)));
     }
     selected_row(&p, Rect::from_min_size(Pos2::new(r.left(), row_y(g.sel.value)), Vec2::new(r.width(), rh)), theme);
@@ -2887,6 +2889,24 @@ mod tests {
         assert_eq!(fit_columns(&[300.0, 300.0], &[150.0, 40.0], 200.0), [150.0, 50.0], "a long word keeps its width");
         assert_eq!(fit_columns(&[300.0, 300.0], &[150.0, 90.0], 200.0), [100.0, 100.0], "no room for both words");
         assert_eq!(fit_columns(&[90.0, 300.0], &[90.0, 40.0], 150.0), [90.0, 60.0]);
+    }
+
+    #[test]
+    fn the_completion_menu_keeps_its_place() {
+        let mut t = Default::default();
+        prowl_lua::load_theme(include_str!("../../../themes/dark.lua"), "dark.lua", &mut t).unwrap();
+        let theme = Theme::from_tokens(&t).unwrap();
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let rect = |y: f32, rows: f32| {
+            let line = Rect::from_min_size(Pos2::new(300.0, y), Vec2::new(0.0, theme.row_height));
+            menu_rect(room, line, Vec2::new(200.0, rows * theme.row_height + theme.padding), &theme)
+        };
+        // Below this line there is room for two rows, not for all of them.
+        let low = 800.0 - 4.0 * theme.row_height;
+        for rows in [theme.popup_rows, 2.0, 1.0] {
+            assert!((rect(low, rows).bottom() - low).abs() < 0.01, "{rows} rows: above, on the line");
+            assert!((rect(100.0, rows).top() - 100.0 - theme.row_height).abs() < 0.01, "{rows} rows: below, on the line");
+        }
     }
 
     #[test]

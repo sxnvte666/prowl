@@ -789,6 +789,14 @@ impl Editor {
         }
     }
 
+    /// The chars from the start of the menu's word to the cursor. Not the menu's input: that follows
+    /// the cursor only after the frame. None without a menu, or once the cursor left the word's line.
+    pub fn completion_len(&self) -> Option<usize> {
+        let (c, head, rope) = (self.lsp.completion.as_ref()?, self.view().sel.head, &self.buf().rope);
+        let near = self.view().buf == c.buf && (c.start..=rope.len_chars()).contains(&head) && rope.char_to_line(c.start) == rope.char_to_line(head);
+        near.then(|| head - c.start)
+    }
+
     /// Whether the selected item is already typed in full.
     pub(crate) fn completion_typed_out(&self) -> bool {
         let Some(c) = &self.lsp.completion else { return false };
@@ -1635,6 +1643,29 @@ mod tests {
         e.lsp.hover = None;
         e.show_hover(None, 0, 4, true, "srv".into(), false, 2);
         assert!(e.lsp.hover.is_none() && e.message.is_empty(), "nothing to show: silent for the mouse");
+    }
+
+    #[test]
+    fn the_menu_stays_under_its_word_while_typing() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let mut e = Editor::new(vec![Buffer::new("a pr", None)], Box::new(NoClip));
+        let key = |e: &mut Editor, k: &str| e.key(k, (k.len() == 1).then_some(k));
+        key(&mut e, "A");
+        let items = vec![Item { label: "print".into(), detail: String::new(), insert: "print".into(), snippet: false, edit_start: None, additional: Vec::new() }];
+        e.lsp.completion = Some(Completion { buf: 0, start: 2, items, menu: Palette::new(PaletteKind::Completion, vec!["print".into()], "pr".into()), incomplete: false, local: false });
+        assert_eq!(e.completion_len(), Some(2));
+        key(&mut e, "i");
+        assert_eq!(e.completion_len(), Some(3), "before the menu is synced");
+        e.sync_lsp();
+        assert_eq!(e.completion_len(), Some(3), "and after");
+        e.set_sel(Sel { anchor: 1, head: 1 });
+        assert_eq!(e.completion_len(), None, "left the word");
     }
 
     #[test]

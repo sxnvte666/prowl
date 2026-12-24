@@ -1494,9 +1494,9 @@ impl ApplicationHandler<Wake> for App {
                 let text = !st.editor.buf().special() || st.editor.buf().term.is_some();
                 // The word starts where the cursor is going, less what is typed of it (a cell each).
                 let c = &st.editor.view().cursor_x;
-                let typed = st.editor.lsp.completion.as_ref().map_or(0, |c| c.menu.input.chars().count());
-                let word = st.renderer.cursor[0] + c.target - c.value - typed as f32 * st.renderer.cell_w;
-                let popups = Popups { word, completion: st.editor.lsp.completion.as_ref(), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
+                let typed = st.editor.completion_len();
+                let word = st.renderer.cursor[0] + c.target - c.value - typed.unwrap_or(0) as f32 * st.renderer.cell_w;
+                let popups = Popups { word, completion: st.editor.lsp.completion.as_ref().filter(|_| typed.is_some()), hover: st.editor.lsp.hover.as_ref(), cursor: st.renderer.cursor, line_h: st.renderer.line_h, pointer: Some(self.hover_pointer) };
                 let status = Status { pill: pill.as_ref(), keys: keys.as_ref(), errors: st.editor.diagnostic_counts()[0] > 0, cursor: text, scrollbar, tabs: prowl_ui::Tabs { names: &self.tab_names, panes: &self.tab_panes, bufs: &self.tab_bufs, pointer: [self.pointer.0, self.pointer.1] }, panes: &self.pane_dims, dividers: (&self.dividers, 1.0 - st.editor.max.value) };
                 let overlays = Overlays { palette: st.editor.palette.as_ref(), closing: st.editor.closing.as_ref(), files: st.editor.files.as_ref(), files_closing: st.editor.files_closing.as_ref(), menu: st.editor.menu.as_ref(), menu_closing: st.editor.menu_closing.as_ref() };
                 let panes = &self.preview_panes;
