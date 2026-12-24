@@ -545,19 +545,26 @@ impl Editor {
     }
 
     /// `git.status`: the git buffer of the repository around this file (else the working
-    /// directory), opened in this pane, or shown (and read again) if it is open. From the start
-    /// page, and where there is no repository, it asks for one first.
+    /// directory), opened in this pane, or shown (and read again) if it is open. Where there is no
+    /// repository, it asks for one first.
     fn open_git(&mut self) {
-        let start = self.buf().path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        if self.buf().dashboard.is_some() {
-            // Filled in with the repository Prowl runs in, so Enter opens that one.
-            let root = git(&start, &["rev-parse", "--show-toplevel"]).map_or(start, |r| PathBuf::from(r.trim_end()));
-            return self.ask_repo(&root);
-        }
+        let start = self.git_start();
         if let Err(e) = self.open_repo(&start) {
             self.message = e;
             self.ask_repo(&start);
         }
+    }
+
+    /// `git.status_other`: asks for a repository, starting among this one's neighbours.
+    fn open_git_other(&mut self) {
+        let start = self.git_start();
+        let root = git(&start, &["rev-parse", "--show-toplevel"]).map(|r| PathBuf::from(r.trim_end()));
+        self.ask_repo(root.as_deref().ok().and_then(Path::parent).unwrap_or(&start));
+    }
+
+    /// Where the current repository is looked for: this file's folder, else the working directory.
+    fn git_start(&self) -> PathBuf {
+        self.buf().path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default()
     }
 
     fn ask_repo(&mut self, dir: &Path) {
@@ -847,6 +854,7 @@ pub(crate) const MENUS: [(&str, &str); 8] = [("m", "Submodule"), ("c", "Commit")
 pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::editor::Command>) {
     let cmds: &[(&'static str, crate::editor::Command)] = &[
         ("git.status", Editor::open_git),
+        ("git.status_other", Editor::open_git_other),
         ("git.refresh", |e| e.git().into_iter().for_each(Git::refresh)),
         ("git.browse", Editor::git_browse),
         ("git.next", |e| e.git().into_iter().for_each(|g| g.select(1))),
@@ -1092,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_a_repository_outside_one_and_from_the_start_page() {
+    fn asks_for_a_repository_outside_one_and_for_another() {
         let (t, _) = repo("ask/inner/proj");
         let (outer, inner) = (t.parent().unwrap().parent().unwrap().to_path_buf(), t.parent().unwrap().to_path_buf());
         let file = outer.join("x.txt");
@@ -1117,11 +1125,17 @@ mod tests {
         assert!(e.palette.as_ref().is_some_and(|p| p.input.ends_with("/zz")) && !e.message.is_empty());
         e.key("escape", None);
 
-        // From the start page it always asks, filled in with the repository of the working directory.
+        // From the start page: the repository of the working directory.
         e.start_dashboard();
         e.show_buffer(0);
         e.key("g", Some("g"));
-        assert_eq!(rows(&e).unwrap()[0], "./", "{}", e.palette.as_ref().unwrap().input);
+        assert!(e.palette.is_none() && e.buf().git.is_some());
+
+        // Another one, from a file in a repository: the folders beside it.
+        std::fs::write(t.join("y.txt"), "y\n").unwrap();
+        e.open_path(&t.join("y.txt").to_string_lossy());
+        e.run(e.registry.get("git.status_other").unwrap());
+        assert_eq!(rows(&e), Some(vec![t.file_name().unwrap().to_string_lossy().into_owned() + "/"]), "{}", e.palette.as_ref().unwrap().input);
         e.key("enter", None);
         assert!(e.palette.is_none() && e.buf().git.is_some());
         std::fs::remove_dir_all(&outer).unwrap();

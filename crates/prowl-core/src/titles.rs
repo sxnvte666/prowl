@@ -314,6 +314,7 @@ const TITLES: &[(&str, &str)] = &[
     ("git.stash_drop", "Git: Drop Stash"),
     ("git.stash_pop", "Git: Pop Stash"),
     ("git.status", "Git Status"),
+    ("git.status_other", "Git Status: Other Repository"),
     ("git.submodule_add", "Git: Add Submodule"),
     ("git.submodule_latest", "Git: Move Submodule to Its Remote's Latest"),
     ("git.submodule_remove", "Git: Remove Submodule"),

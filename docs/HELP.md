@@ -256,7 +256,7 @@ Folding works without one:
 | `SPC c c` | compile and run this file; asks for the command first (`Up` and `Down`: earlier ones) |
 | `SPC c r` | the same again, without asking |
 | `SPC c b` | build the project (Meson, CMake) |
-| `SPC l g` | git; `?` lists its keys, as in the build buffer and the debugger |
+| `SPC l g` | git, in this repository ("Git Status: Other Repository" in the palette asks for another); `?` lists its keys, as in the build buffer and the debugger |
 | `SPC l b` | who last changed this line |
 | `F9` / `F5` | set a breakpoint / start the debugger |
 | `SPC a c` | Claude Code or Codex |
