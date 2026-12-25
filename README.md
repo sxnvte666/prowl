@@ -197,7 +197,7 @@ What that means for you:
 You need Linux with Wayland and a recent stable Rust. Then, in a clone of this repository:
 
 ```sh
-cargo run --release -p prowl    # try it
+cargo run --release -p prowl    # try it (add `-- --new` when a Prowl is already open)
 make install                    # or put it in ~/.local, with a menu entry
 ```
 

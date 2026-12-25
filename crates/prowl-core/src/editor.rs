@@ -1289,6 +1289,33 @@ mod tests {
     }
 
     #[test]
+    fn handed_over_files_open_and_let_go_when_closed() {
+        use std::{io::Read, os::unix::net::UnixStream};
+        let dir = std::env::temp_dir().join(format!("prowl-handed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let (mut e, r) = ed("x");
+        run(&mut e, &r, "palette.open");
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let waits = || (&ours).read(&mut [0]).is_err();
+        e.open_handed(&[a.clone(), dir.clone(), b.clone()], Some(theirs));
+        assert!(e.palette.is_none());
+        assert_eq!(e.buf().path.as_ref(), Some(&a), "the first one is shown");
+        assert!(e.message.contains(&*dir.to_string_lossy()), "a folder is no file: {}", e.message);
+        e.ex("wq");
+        assert!(!e.quit && waits(), "one is left");
+        e.open_handed(std::slice::from_ref(&b), None);
+        e.type_text("y");
+        e.ex("q!");
+        assert!(!e.quit && !waits(), "both closed, Prowl is not");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn resize_mode_moves_the_divider_until_escape() {
         let (mut e, r) = ed("x");
         run(&mut e, &r, "window.split_right");

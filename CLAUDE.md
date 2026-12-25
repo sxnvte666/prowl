@@ -27,7 +27,7 @@ Work milestone by milestone (M0, M1, ...), as listed in the spec. Do not start a
 
 - Build: `cargo build` (prowl-core's `build.rs` runs `git` and `date` for the About popup)
 - Test: `cargo test`
-- Run: `cargo run -p prowl -- [files...]`
+- Run: `cargo run -p prowl -- --new [files...]` (without `--new` the files go to the Prowl already running)
 - Install to ~/.local (binary, .desktop file, icon): `make install`; `make update` copies `target/release/prowl` over the installed binary without building; `make uninstall`
 - Build tree-sitter grammars into ~/.local/state/prowl/grammars: run `syntax.update_grammars` in Prowl's palette (needs git, a C compiler, the tree-sitter CLI)
 - Compile (`SPC c c`) runs `sh -c` with the extension's command from init.lua (`prowl.cc.set`), then the program, in a terminal pane

@@ -11,6 +11,7 @@
 
 mod bench;
 mod cli;
+mod single;
 
 use std::{
     future::Future,
@@ -219,6 +220,8 @@ enum Wake {
     Grammars,
     /// A language server, the picker's `rg` or a terminal's shell sent something.
     Lsp,
+    /// Another `prowl` handed its files over; the stream is the one that waits for them (`--wait`).
+    Open(Vec<PathBuf>, Option<std::os::unix::net::UnixStream>),
 }
 
 /// Builds every grammar on a thread, reporting each step; the last message is marked finished.
@@ -760,6 +763,11 @@ impl ApplicationHandler<Wake> for App {
                         st.editor.message = msg;
                     }
                 }
+                st.window.request_redraw();
+            }
+            Wake::Open(files, wait) => {
+                let Some(st) = &mut self.st else { return };
+                st.editor.open_handed(&files, wait);
                 st.window.request_redraw();
             }
             Wake::Lsp => {
@@ -1580,7 +1588,25 @@ fn main() {
         println!("{text}");
         return;
     }
-    let event_loop = EventLoop::<Wake>::with_user_event().build().unwrap();
+    let role = single::place().filter(|_| !cli.new && !cli.bench).map(|p| single::claim(&p, &cli.files, cli.wait)).transpose().unwrap_or_else(|e| {
+        eprintln!("prowl: {e} (prowl --new starts another one)");
+        std::process::exit(1);
+    });
+    let event_loop = || EventLoop::<Wake>::with_user_event().build().unwrap();
+    let event_loop = match role {
+        Some(single::Role::Handed(mut open)) => {
+            single::raise();
+            let _ = std::io::Read::read(&mut open, &mut [0]); // ends at once without --wait
+            return;
+        }
+        Some(single::Role::First(first)) => {
+            let el = event_loop();
+            let proxy = el.create_proxy();
+            first.listen(move |files, wait| proxy.send_event(Wake::Open(files, wait)).is_ok());
+            el
+        }
+        None => event_loop(),
+    };
     let theme_path = user_theme_path();
     let init_path = config_dir().map(|d| d.join("init.lua"));
     let (config, init_lua, config_error) = match read_config(init_path.as_deref()) {

@@ -1658,6 +1658,9 @@ impl Editor {
         };
         match cmd {
             "" => {}
+            // A program waits for this file only: Prowl stays.
+            "q" if !self.buf().waiting.is_empty() => self.close_buffer(),
+            "q!" if !self.buf().waiting.is_empty() => self.remove_buffer(self.view().buf),
             "q" if self.views.len() > 1 => self.close_window(),
             "q" | "qa" => quit(self),
             "q!" | "qa!" => self.quit = true,
@@ -1673,7 +1676,7 @@ impl Editor {
                 }
                 if !self.buf().dirty() {
                     // `!`: quit even when other buffers have unsaved changes.
-                    if self.views.len() > 1 { self.close_window() } else if cmd.ends_with('!') { self.quit = true } else { quit(self) }
+                    if !self.buf().waiting.is_empty() { self.close_buffer() } else if self.views.len() > 1 { self.close_window() } else if cmd.ends_with('!') { self.quit = true } else { quit(self) }
                 }
             }
             "bd" | "bdelete" => self.close_buffer(),
@@ -1735,6 +1738,45 @@ impl Editor {
             self.calls.push(crate::plugin::Call::Event("buffer.open"));
             self.attach_syntax(i); // after show_buffer, so a missing grammar's message stays
             self.attach_lsp(i);
+        }
+    }
+
+    /// Files another `prowl` handed over, the first one shown; `wait` is dropped with the last of
+    /// their buffers. They open in a pane with text when there is one: a terminal keeps its pane.
+    pub fn open_handed(&mut self, files: &[std::path::PathBuf], wait: Option<std::os::unix::net::UnixStream>) {
+        if files.is_empty() {
+            return;
+        }
+        // What was open over the text, or half typed, was about that text.
+        if let Some(p) = self.palette.take() {
+            self.fade_out(p);
+        }
+        self.search_typed_end();
+        self.cancel();
+        self.menu_closing = self.menu.take().or(self.menu_closing.take());
+        (self.search.confirm, self.resize_mode) = (None, false);
+        if self.buf().special()
+            && let Some(v) = self.views.iter().position(|v| !self.buffers[v.buf].special())
+        {
+            self.focus = v;
+        }
+        let (mut first, mut errors) = (None, Vec::new());
+        for f in files {
+            self.open_path(&f.to_string_lossy());
+            let i = self.view().buf;
+            let opened = self.buffers[i].path.as_ref().is_some_and(|p| p == f || std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(f).is_ok_and(|f| p == f)));
+            if opened {
+                self.buffers[i].waiting.extend(wait.as_ref().and_then(|w| w.try_clone().ok()));
+                first.get_or_insert(i);
+            } else {
+                errors.push(std::mem::take(&mut self.message));
+            }
+        }
+        if let Some(i) = first.filter(|i| *i != self.view().buf) {
+            self.show_buffer(i);
+        }
+        if !errors.is_empty() {
+            self.message = errors.join("; ");
         }
     }
 

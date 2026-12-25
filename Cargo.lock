@@ -2135,6 +2135,8 @@ dependencies = [
  "prowl-lua",
  "prowl-render",
  "prowl-ui",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "wgpu",
  "winit",
 ]

@@ -16,7 +16,13 @@ cargo test
 ```
 
 Options: `--version` (`-V`: version, commit, build date), `--help` (`-h`), `--bench` (below), `--` (what follows are files, also
-when they start with a dash). An unknown one ends with exit code 2.
+when they start with a dash), `--wait` (`-w`) and `--new`. An unknown one ends with exit code 2.
+
+Only one Prowl runs per display (decision [0026](decisions/0026-one-instance.md)): `prowl file` with one already open opens
+the file there (in a pane with text when there is one, so a terminal keeps its pane), brings its window to the front and
+returns at once; without files it only does the latter. `--wait` returns when the files are closed again, for programs that
+wait for their editor: `export VISUAL="prowl --wait"`, `git config --global core.editor "prowl --wait"`. `:q`, `:q!` and `:wq` in
+such a file close only the file. `--new` starts another Prowl anyway.
 
 Syntax highlighting needs the tree-sitter grammars (Rust, C, C++, Lua and Markdown, and the languages init.lua adds). Build or update
 them with `syntax.update_grammars` in the palette (Ctrl+P); it needs git, a C compiler and the

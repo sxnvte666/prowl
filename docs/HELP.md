@@ -237,6 +237,8 @@ Folding works without one:
 | `SPC p o` | open a project |
 | `SPC p c` | count its lines of code, by language |
 
+Typing `prowl` and a file name in a terminal opens the file in the Prowl that is already running. With `--wait` the terminal waits until you close the file, which `git commit` needs.
+
 ## Panes
 
 | Keys | What it does |

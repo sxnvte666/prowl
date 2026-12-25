@@ -10,3 +10,5 @@ prowl-ui.workspace = true
 prowl-lua.workspace = true
 winit.workspace = true
 wgpu.workspace = true
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
