@@ -83,6 +83,10 @@ pub struct Hover {
     /// on `range` (buffer, chars) or on the card.
     pub mouse: bool,
     pub range: (usize, usize, usize),
+    /// The char it was asked for, and the quick fix's label once the server has one there.
+    at: usize,
+    pub fix: Option<String>,
+    fix_seq: u64,
     /// Tells one hover from the next (the UI restarts its fade and scroll).
     pub id: u64,
 }
@@ -169,6 +173,8 @@ enum Pending {
     Hover { buf: usize, at: usize, mouse: bool, seq: u64 },
     Rename,
     CodeActions,
+    /// Is there a quick fix for what asked as `seq` (`fix_asked`)?
+    Fix { seq: u64 },
     Format,
     /// The answer is not used (workspace/executeCommand).
     Ignore,
@@ -215,6 +221,7 @@ pub struct Lsp {
     link_seq: u64,
     /// The code actions the palette offers, by item index.
     actions: Vec<(usize, lt::CodeActionOrCommand)>,
+    fix_seq: u64,
     /// Diagnostics of files that are not open, as picker rows (message, location), by path.
     pub files: HashMap<PathBuf, Vec<(String, Loc)>>,
 }
@@ -644,6 +651,10 @@ impl Editor {
 
     /// The focused buffer's server and `{textDocument, position}` at the cursor, synced first; None
     /// (with a message) when there is no ready server.
+    fn lsp_ready(&self, buf: usize) -> bool {
+        self.buffers[buf].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].ready && !self.lsp.clients[d.client].dead)
+    }
+
     fn at_cursor(&mut self) -> Option<(usize, Value)> {
         self.at_char(self.view().buf, self.view().sel.head)
     }
@@ -925,6 +936,9 @@ impl Editor {
         let Some(kind) = c.pending.remove(&id) else { return };
         let cmd = c.server.program().to_string();
         if let Some(e) = v.get("error") {
+            if let Pending::Fix { seq } = kind {
+                return self.fix_found(seq, false);
+            }
             if !matches!(kind, Pending::Completion { .. } | Pending::Hover { mouse: true, .. } | Pending::Link { .. }) {
                 self.message = format!("{cmd}: {}", e.get("message").and_then(Value::as_str).unwrap_or("request failed"));
             }
@@ -1065,6 +1079,15 @@ impl Editor {
                     .collect();
                 self.lsp.actions = actions.into_iter().map(|a| (ci, a)).collect();
                 self.palette = Some(Palette::new(PaletteKind::CodeActions, titles, String::new()));
+            }
+            Pending::Fix { seq } => {
+                let actions: Vec<lt::CodeActionOrCommand> = serde_json::from_value::<Option<_>>(result).ok().flatten().unwrap_or_default();
+                // Some servers answer with every kind.
+                let fix = |a: &lt::CodeActionOrCommand| match a {
+                    lt::CodeActionOrCommand::Command(_) => true,
+                    lt::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none() && a.kind.as_ref().is_none_or(|k| k.as_str().starts_with("quickfix")),
+                };
+                self.fix_found(seq, actions.iter().any(fix));
             }
             Pending::Format => {
                 let edits: Vec<lt::TextEdit> = serde_json::from_value::<Option<_>>(result).ok().flatten().unwrap_or_default();
@@ -1247,8 +1270,7 @@ impl Editor {
         if self.lsp.hover.as_ref().is_some_and(|h| h.range.0 == buf && (h.range.1..h.range.2).contains(&at)) {
             return;
         }
-        let ready = self.buffers[buf].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].ready && !self.lsp.clients[d.client].dead);
-        if ready {
+        if self.lsp_ready(buf) {
             self.request_hover(buf, at, true);
         }
     }
@@ -1263,8 +1285,7 @@ impl Editor {
         self.clear_link();
         let rope = &self.buffers[buf].rope;
         let (s, e) = (word_start(rope, at), word_end(rope, at));
-        let ready = self.buffers[buf].lsp.as_ref().is_some_and(|d| self.lsp.clients[d.client].ready && !self.lsp.clients[d.client].dead);
-        if s == e || !ready {
+        if s == e || !self.lsp_ready(buf) {
             return;
         }
         if let Some((ci, params)) = self.at_char(buf, at) {
@@ -1316,7 +1337,8 @@ impl Editor {
             }
             return;
         }
-        self.lsp.hover = Some(Hover { lines, server, mouse, range: (buf, start, end), id });
+        let fix_seq = if diags.is_empty() { 0 } else { self.ask_fix(buf, at).unwrap_or(0) };
+        self.lsp.hover = Some(Hover { lines, server, mouse, range: (buf, start, end), at, fix: None, fix_seq, id });
     }
 
     /// `grn`: asks for the new name, prefilled with the word under the cursor (a Markdown
@@ -1352,14 +1374,54 @@ impl Editor {
 
     /// `gra`: code actions for the selection (or the cursor) and the diagnostics touching it.
     fn code_actions(&mut self) {
-        let Some((ci, params)) = self.at_cursor() else { return };
-        let r = self.view().sel.range();
-        let b = self.buf();
+        let Some((ci, params)) = self.actions_at(self.view().buf, self.view().sel.range()) else { return };
+        self.lsp.clients[ci].request("textDocument/codeAction", params, Pending::CodeActions);
+    }
+
+    /// Asks whether `gra` at char `at` of buffer `buf` would have a quick fix. The answer goes to
+    /// the hover card or picker that kept the number.
+    pub(crate) fn ask_fix(&mut self, buf: usize, at: usize) -> Option<u64> {
+        let ci = self.buffers[buf].lsp.as_ref()?.client;
+        if !self.lsp_ready(buf) || !self.lsp.clients[ci].can("codeActionProvider") {
+            return None;
+        }
+        let (ci, mut params) = self.actions_at(buf, at..at)?;
+        params["context"]["only"] = json!(["quickfix"]);
+        self.lsp.fix_seq += 1;
+        let seq = self.lsp.fix_seq;
+        self.lsp.clients[ci].request("textDocument/codeAction", params, Pending::Fix { seq });
+        Some(seq)
+    }
+
+    fn fix_found(&mut self, seq: u64, found: bool) {
+        if let Some(p) = &mut self.palette
+            && let Some((_, item)) = p.fix_asked.take_if(|a| a.0 == seq)
+        {
+            p.fixes.insert(item, found);
+        }
+        if found && self.lsp.hover.as_ref().is_some_and(|h| h.fix_seq == seq) {
+            let key = self.keymaps.hint_for(self.chain(), "lsp.code_action").map_or(String::new(), |k| k + " ");
+            self.lsp.hover.as_mut().expect("checked").fix = Some(key + "quick fix");
+        }
+    }
+
+    /// `hover.quick_fix`, a click on the card's label: the cursor to what the card is about, and
+    /// its code actions. Without a card, those at the cursor.
+    fn hover_fix(&mut self) {
+        if let Some(h) = self.lsp.hover.take().filter(|h| h.range.0 == self.view().buf) {
+            self.jump(|e| e.set_sel(Sel::at(h.at)));
+        }
+        self.code_actions();
+    }
+
+    /// The server of buffer `buf` and what to ask it for the code actions of chars `r`.
+    fn actions_at(&mut self, buf: usize, r: std::ops::Range<usize>) -> Option<(usize, Value)> {
+        let (ci, params) = self.at_char(buf, r.start)?;
+        let b = &self.buffers[buf];
         let utf16 = self.lsp.clients[ci].utf16;
         let range = json!({ "start": to_pos(&b.rope, r.start, utf16), "end": to_pos(&b.rope, r.end, utf16) });
         let diags: Vec<&Value> = b.diagnostics.iter().filter(|d| d.start <= r.end && d.end >= r.start).map(|d| &d.raw).collect();
-        let params = json!({ "textDocument": params["textDocument"], "range": range, "context": { "diagnostics": diags, "triggerKind": 1 } });
-        self.lsp.clients[ci].request("textDocument/codeAction", params, Pending::CodeActions);
+        Some((ci, json!({ "textDocument": params["textDocument"], "range": range, "context": { "diagnostics": diags, "triggerKind": 1 } })))
     }
 
     /// The code action palette's Enter on item `i`.
@@ -1423,7 +1485,8 @@ fn symbols(resp: lt::DocumentSymbolResponse) -> Vec<(String, String, lt::Range)>
 }
 
 pub(crate) fn commands(m: &mut HashMap<&'static str, crate::editor::Command>) {
-    let cmds: [(&'static str, crate::editor::Command); 15] = [
+    let cmds: [(&'static str, crate::editor::Command); 16] = [
+        ("hover.quick_fix", Editor::hover_fix),
         ("lsp.references", Editor::references),
         ("lsp.symbols", Editor::symbols),
         ("diagnostic.next", |e| e.diagnostic_jump(true)),
@@ -1480,6 +1543,63 @@ mod tests {
         for line in ["", "a /", "// x", "//x", "https://x.y/z", "</div", "a/b", "\"/a\"", "\"/a b\" c", "1 / 2"] {
             assert_eq!(path_at(line), None, "{line}");
         }
+    }
+
+    /// A real clangd (skipped when it is missing): a missing `;` has a quick fix, an undeclared name none.
+    #[test]
+    fn a_quick_fix_shows_only_where_there_is_one() {
+        if !Command::new("clangd").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return eprintln!("clangd missing: skipped");
+        }
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let dir = std::env::temp_dir().join(format!("prowl-fix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.cpp");
+        std::fs::write(&file, "int main() {\n    int b = zzz;\n    int a = 1\n    return b;\n}\n").unwrap();
+        let mut e = Editor::new(vec![Buffer::open(&file).unwrap()], Box::new(NoClip));
+        e.attach_lsp(0);
+        let wait = |e: &mut Editor, what: &str, done: &dyn Fn(&Editor) -> bool| {
+            let t = std::time::Instant::now();
+            while !done(e) {
+                assert!(t.elapsed().as_secs() < 10, "no {what}: {} {:?}", e.message, e.buf().diagnostics);
+                e.lsp_poll();
+                e.sync_lsp();
+                e.prepare_overlays();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait(&mut e, "diagnostics", &|e| e.buf().diagnostics.len() == 2);
+        for k in ["space", "e"] {
+            e.key(k, Some(" "));
+        }
+        let known = |e: &Editor| e.palette.as_ref().is_some_and(|p| p.fixes.contains_key(&p.matches[p.selected].0));
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            wait(&mut e, "answer", &known);
+            let p = e.palette.as_ref().unwrap();
+            seen.push((p.selected_loc().unwrap().line, p.fixable()));
+            e.key("j", Some("j"));
+        }
+        seen.sort();
+        assert_eq!(seen, [(1, false), (3, true)]);
+        e.key("escape", None);
+        // The hover card: its label, and a click on it.
+        let at = e.buf().diagnostics[1].start;
+        e.hover_at(0, at);
+        wait(&mut e, "quick fix on the card", &|e| e.lsp.hover.as_ref().is_some_and(|h| h.fix.is_some()));
+        assert_eq!(e.lsp.hover.as_ref().unwrap().fix.as_deref(), Some("g r a quick fix"));
+        let cmd = e.registry.get("hover.quick_fix").unwrap();
+        e.run(cmd);
+        wait(&mut e, "code actions", &|e| e.palette.is_some());
+        e.key("enter", None);
+        assert_eq!(e.buf().rope.line(2).to_string(), "    int a = 1;\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

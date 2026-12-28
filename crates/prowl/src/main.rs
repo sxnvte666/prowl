@@ -992,7 +992,7 @@ impl ApplicationHandler<Wake> for App {
                 if !pressed && std::mem::take(&mut self.color_drag) {
                     return;
                 }
-                if pressed && st.status.over_hover(x, y) {
+                if pressed && st.status.over_hover(x, y) && st.status.button_at(x, y).is_none() {
                     return; // the card is not text: the cursor under it stays
                 }
                 if self.keylog && pressed {

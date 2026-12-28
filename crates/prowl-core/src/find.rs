@@ -372,6 +372,7 @@ impl Editor {
     /// file manager's, with syntax colors, and the key hints from the keymap.
     pub fn prepare_overlays(&mut self) {
         self.picker_preview();
+        self.picker_fix();
         if let Some(fm) = self.files.as_mut().filter(|fm| fm.hl_stale) {
             fm.hl_stale = false;
             if let (crate::fm::Preview::Text(lines), Some(path)) = (&fm.preview, fm.selected_path()) {
@@ -386,13 +387,33 @@ impl Editor {
         let hints = |e: &Editor, chain: &[&str], spec: &[(&[&'static str], &'static str)]| -> Vec<crate::keymap::Hint> {
             spec.iter().filter_map(|(cmds, label)| Some((cmds.iter().map(|c| e.keymaps.hint_for(chain, c)).collect::<Option<Vec<_>>>()?.join(" "), *label, *cmds.first()?))).collect()
         };
-        if let Some(p) = self.palette.as_ref().filter(|p| p.hints.is_empty() && matches!(p.kind, Kind::Keymap | Kind::Color)) {
+        if let Some(p) = self.palette.as_ref().filter(|p| p.hints.is_empty() && matches!(p.kind, Kind::Keymap | Kind::Color | Kind::Diagnostics)) {
             let h = match p.kind {
                 Kind::Keymap if p.searching => hints(self, &["keymap.search", "palette"], &[(&["keymap.search_done"], "keep"), (&["keymap.search_cancel"], "clear")]),
                 Kind::Keymap => hints(self, &["keymap", "palette"], &[(&["keymap.search"], "search")]),
+                Kind::Diagnostics => hints(self, &["picker", "palette"], &[(&["picker.quick_fix"], "quick fix")]),
                 _ => hints(self, &["color", "palette"], &[(&["color.decrease", "color.increase"], "change"), (&["color.decrease_more", "color.increase_more"], "more"), (&["color.format"], "format"), (&["palette.accept"], "insert")]),
             };
             self.palette.as_mut().expect("checked").hints = h;
+        }
+    }
+
+    /// Asks whether the selected problem has a quick fix, one question at a time: rows passed
+    /// while the server thinks are not asked about. Nor are files that are not open, which it may not know.
+    fn picker_fix(&mut self) {
+        let Some(p) = self.palette.as_ref().filter(|p| p.kind == Kind::Diagnostics && p.fix_asked.is_none()) else { return };
+        let Some(&(item, _)) = p.matches.get(p.selected).filter(|m| !p.fixes.contains_key(&m.0)) else { return };
+        let l = p.locs[item].clone();
+        let buf = self.buffers.iter().position(|b| b.path.as_deref().is_some_and(|p| same(p, &l.path)));
+        let asked = buf.and_then(|bi| {
+            let rope = &self.buffers[bi].rope;
+            let at = rope.line_to_char(l.line.min(rope.len_lines() - 1)) + l.col;
+            self.ask_fix(bi, at.min(rope.len_chars()))
+        });
+        let p = self.palette.as_mut().expect("checked");
+        match asked {
+            Some(seq) => p.fix_asked = Some((seq, item)),
+            None => _ = p.fixes.insert(item, false),
         }
     }
 

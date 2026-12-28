@@ -294,7 +294,7 @@ impl Editor {
         self.buf().md.is_some() && self.vim.mode.is_visual()
     }
 
-    fn chain(&self) -> &'static [&'static str] {
+    pub(crate) fn chain(&self) -> &'static [&'static str] {
         if self.resize_mode {
             return &["resize"];
         }

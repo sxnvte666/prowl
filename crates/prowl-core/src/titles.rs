@@ -332,6 +332,7 @@ const TITLES: &[(&str, &str)] = &[
     ("help.keys", "Show This Buffer's Keys (git, build, debugger)"),
     ("help.open", "Help"),
     ("history.clear", "Clear History (commands, files, projects)"),
+    ("hover.quick_fix", "Hover: Quick Fix"),
     ("image.actual_size", "Image: Actual Size"),
     ("image.fit", "Image: Fit to Pane"),
     ("image.pan_down", "Image: Pan Down"),

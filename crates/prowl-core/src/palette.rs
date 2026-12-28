@@ -172,6 +172,9 @@ pub struct Palette {
     pub severity: u8,
     pub project: bool,
     pub counts: [usize; 5],
+    /// Whether the server has a quick fix for an item, for those asked, and the request on its way.
+    pub(crate) fixes: std::collections::HashMap<usize, bool>,
+    pub(crate) fix_asked: Option<(u64, usize)>,
     /// Lines around the selected row's location, the item they are for, and which one is its
     /// line (None: a whole file, from its start).
     pub preview: Vec<String>,
@@ -247,6 +250,8 @@ impl Palette {
             preview_line: None,
             preview_hl: None,
             hints: Vec::new(),
+            fixes: Default::default(),
+            fix_asked: None,
             note: String::new(),
             job: None,
             dir: PathBuf::new(),
@@ -347,6 +352,11 @@ impl Palette {
     }
 
     /// The selected row's location.
+    /// The selected problem has a quick fix.
+    pub fn fixable(&self) -> bool {
+        self.matches.get(self.selected).is_some_and(|m| self.fixes.get(&m.0) == Some(&true))
+    }
+
     pub fn selected_loc(&self) -> Option<&Loc> {
         self.matches.get(self.selected).and_then(|(i, _)| self.locs.get(*i))
     }

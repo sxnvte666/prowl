@@ -204,7 +204,7 @@ These need a language server.
 | `gra` | fixes the server suggests |
 | `gO` | everything this file defines |
 | `]d` / `[d` | next / previous problem |
-| `SPC e` | list the problems |
+| `SPC e` | list the problems; `a` there: fixes for the selected one |
 
 Folding works without one:
 

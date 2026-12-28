@@ -37,6 +37,9 @@ pub struct StatusBar {
     hover_area: Option<Rect>,
     /// How far the hover card is scrolled (points).
     hover_scroll: Smooth,
+    /// The card's quick fix label, and its fade.
+    hover_fix: Option<Rect>,
+    fix_fade: Smooth,
     /// The hover card being shown, kept to fade it out after the editor closed it, with the line
     /// it is anchored to (points) and how far it faded in (0..1).
     shown: Option<(Hover, Rect)>,
@@ -125,6 +128,8 @@ impl Hits {
 #[derive(Default)]
 struct Glide {
     fade: Smooth,
+    /// The quick fix label's fade.
+    fix: Smooth,
     sel: Smooth,
     scroll: Smooth,
     height: Smooth,
@@ -236,7 +241,7 @@ impl StatusBar {
         // Sub-pixel offsets blur small text (egui's own note); whole pixels match the text view.
         ctx.all_styles_mut(|s| s.visuals.text_options.subpixel_binning = false);
         let state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), None, None);
-        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), pill: Default::default(), hover_rect: None, hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), more_hits: Vec::new(), dims: Vec::new(), md: PreviewState::default() }
+        Self { ctx, state, renderer: Renderer::new(device, format, RendererOptions::default()), jobs: Vec::new(), pill: Default::default(), hover_rect: None, hover_fix: None, fix_fade: Smooth::default(), hover_area: None, hover_scroll: Smooth::default(), shown: None, fade: Smooth::default(), comp: Glide::default(), comp_w: Smooth::default(), comp_hits: Hits::default(), comp_shown: CompletionRows::default(), pal: Glide::default(), fm: Glide::default(), fm_dir: None, fm_image: None, pal_hits: Hits::default(), fm_hits: Hits::default(), ctx_menu: Glide::default(), menu_hits: Hits::default(), tab_bars: Vec::new(), tab_hits: Vec::new(), more_hits: Vec::new(), dims: Vec::new(), md: PreviewState::default() }
     }
 
     /// Draws the chrome with the theme's fonts: `ui` for text, `mono` (the code font) for code.
@@ -311,6 +316,9 @@ impl StatusBar {
     /// The command of the button (key hint, filter chip, switch) at (x, y) on the topmost overlay.
     pub fn button_at(&self, x: f32, y: f32) -> Option<&'static str> {
         let p = self.point(x, y);
+        if self.hover_fix.is_some_and(|r| r.contains(p)) {
+            return Some("hover.quick_fix");
+        }
         if let Some(b) = self.pill.hits.button(p) {
             return Some(b);
         }
@@ -481,7 +489,12 @@ impl StatusBar {
                             None => line,
                         };
                         self.shown = Some((h.clone(), line));
-                        self.hover_scroll = Smooth::default();
+                        (self.hover_scroll, self.fix_fade) = Default::default();
+                    }
+                    // Its quick fix is known later.
+                    if let Some(s) = self.shown.as_mut().filter(|s| s.0.fix.is_none() && h.fix.is_some()) {
+                        s.0.fix = h.fix.clone();
+                        self.fix_fade.target = 1.0;
                     }
                     self.fade.target = 1.0;
                 }
@@ -494,7 +507,8 @@ impl StatusBar {
                 fp.multiply_opacity(self.fade.value);
                 // Rises into place as it fades in, sinks as it fades out.
                 let line = line.translate(Vec2::new(0.0, (1.0 - self.fade.value) * theme.padding / 2.0));
-                let (card, moving) = draw_hover(&fp, room, line, theme, &font, h, &mut self.hover_scroll, dt);
+                let (card, fix, moving) = draw_hover(&fp, room, line, theme, &font, h, &mut self.hover_scroll, &mut self.fix_fade, dt);
+                self.hover_fix = fix.filter(|_| open);
                 animating |= moving;
                 (card, card.union(Rect::from_x_y_ranges(card.x_range(), line.y_range())))
             });
@@ -502,7 +516,7 @@ impl StatusBar {
             self.hover_rect = hover.filter(|_| open).map(|h| h.0);
             self.hover_area = hover.filter(|_| open).map(|h| h.1);
             if !open && self.fade.value == 0.0 {
-                self.shown = None;
+                (self.shown, self.hover_fix) = (None, None);
             }
             // The file manager and palettes fade and rise in like the hover card, and fade out after they closed.
             self.fm.fade.target = if files.is_some() { 1.0 } else { 0.0 };
@@ -764,9 +778,10 @@ fn draw_completion(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, fon
 
 /// Hover documentation: diagnostics in their colors, code in the monospace font, text wrapped,
 /// rules as lines, the server's name at the bottom. As tall as the room allows, scrolled by
-/// `scroll` (clamped here). Returns where it was drawn, and whether it still scrolls.
+/// `scroll` (clamped here). Returns where it was drawn, its quick fix label (which fades in by
+/// `fix`), and whether it still moves.
 #[allow(clippy::too_many_arguments)]
-fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &FontId, h: &Hover, scroll: &mut Smooth, dt: f32) -> (Rect, bool) {
+fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &FontId, h: &Hover, scroll: &mut Smooth, fix: &mut Smooth, dt: f32) -> (Rect, Option<Rect>, bool) {
     let (pad, side) = (theme.padding, inset(theme));
     let w = theme.popup_width.min(room.width());
     let inner = w - 2.0 * side;
@@ -801,8 +816,9 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
     let r = place(room, line, Vec2::new(w, height.min(space)));
     sheet(p, r, theme);
     scroll.target = scroll.target.clamp(0.0, (height - r.height()).max(0.0));
-    let moving = scroll.step(dt, theme.scroll_anim_ms);
+    let moving = scroll.step(dt, theme.scroll_anim_ms) | fix.step(dt, theme.fade_ms(fix));
     let p = p.with_clip_rect(r.shrink(theme.border_width));
+    let mut label = None;
     let mut y = r.top() + pad - scroll.value;
     let last = blocks.len() - 1;
     for (i, b) in blocks.into_iter().enumerate() {
@@ -813,6 +829,12 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
             Some(g) => {
                 let gh = g.size().y;
                 p.galley(Pos2::new(r.left() + side, y), g, color(theme.popup_text));
+                if let Some(t) = h.fix.as_ref().filter(|_| i == last) {
+                    let g = p.layout_no_wrap(t.clone(), font.clone(), color(theme.popup_accent).gamma_multiply(fix.value));
+                    let at = Pos2::new(r.right() - side - g.size().x, y);
+                    label = Some(Rect::from_min_size(at, g.size()).expand(pad / 2.0).intersect(r));
+                    p.galley(at, g, Color32::PLACEHOLDER);
+                }
                 y += gh;
             }
             None => {
@@ -821,7 +843,7 @@ fn draw_hover(p: &egui::Painter, room: Rect, line: Rect, theme: &Theme, font: &F
             }
         }
     }
-    (r, moving)
+    (r, label, moving)
 }
 
 /// The palette: what is typed at the bottom, the visible window of rows over it, the best match
@@ -852,6 +874,14 @@ fn draw_palette(p: &egui::Painter, screen: Rect, theme: &Theme, font: &FontId, p
     let mut asides: Vec<(std::sync::Arc<egui::Galley>, Option<&'static str>)> = Vec::new(); // from the right
     if pal.kind == Kind::Diagnostics {
         asides.push((muted(if pal.project { "project" } else { "this file" }), Some("picker.scope")));
+        // The quick fix last, so that nothing moves when it comes; while it fades out a click does nothing.
+        g.fix.target = pal.fixable() as u8 as f32;
+        moving |= g.fix.step(dt, theme.fade_ms(&g.fix));
+        for (keys, what, cmd) in &pal.hints {
+            let fix = *cmd == "picker.quick_fix";
+            let c = if fix { color(theme.popup_accent).gamma_multiply(g.fix.value) } else { color(theme.popup_muted) };
+            asides.push((p.layout_no_wrap(format!("{keys} {what}"), font.clone(), c), (!fix || pal.fixable()).then_some(*cmd)));
+        }
     } else if !pal.hints.is_empty() {
         for (keys, what, cmd) in pal.hints.iter().rev() {
             asides.push((muted(&format!("{keys} {what}")), Some(cmd)));
