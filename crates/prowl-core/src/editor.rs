@@ -195,7 +195,7 @@ impl Registry {
         }
         motions! {
             "left" => Left, "right" => Right, "up" => Up, "down" => Down,
-            "word_left" => WordLeft, "word_right" => WordRight,
+            "word_left" => WordLeft, "word_right" => WordRight, "word_end" => WordEnd,
             "line_start" => LineStart, "line_end" => LineEnd,
             "buffer_start" => BufferStart, "buffer_end" => BufferEnd,
             "page_up" => PageUp, "page_down" => PageDown,

@@ -724,7 +724,7 @@ impl Editor {
                 self.apply_op(op, r, linewise);
             }
             None => {
-                let anchor = if self.vim.mode == Mode::Normal { to } else { v.sel.anchor };
+                let anchor = if self.vim.mode.is_visual() { v.sel.anchor } else { to };
                 let bi = v.buf;
                 self.buffers[bi].seal();
                 self.views[self.focus].want_col = want;
@@ -2526,6 +2526,20 @@ mod tests {
         assert_eq!(e.palette.as_ref().unwrap().input, "");
         e.key("C-delete", None);
         assert!(e.palette.is_some());
+    }
+
+    #[test]
+    fn alt_moves_while_typing() {
+        let mut e = ed("  one two\nx\nlong line\n");
+        keys(&mut e, "i");
+        for (key, at) in [("w", (0, 2)), ("w", (0, 6)), ("e", (0, 9)), ("b", (0, 6)), ("e", (0, 9)), ("e", (1, 1)), ("j", (2, 1)), ("$", (2, 9)), ("k", (1, 1)), ("k", (0, 9)), ("0", (0, 0)), ("^", (0, 2)), ("l", (0, 3)), ("h", (0, 2))] {
+            e.key(&format!("A-{key}"), Some(key));
+            assert_eq!((cursor(&e), e.vim.mode, e.view().sel.range().len()), (at, Mode::Insert, 0), "Alt+{key}");
+        }
+        keys(&mut e, "a <A-w>b <esc>");
+        assert_eq!(text(&e), "  a one b two\nx\nlong line\n");
+        keys(&mut e, "u");
+        assert_eq!(text(&e), "  a one two\nx\nlong line\n", "a move starts a new undo step, as the arrows do");
     }
 
     #[test]

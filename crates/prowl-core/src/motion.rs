@@ -10,6 +10,7 @@ pub enum Motion {
     Right,
     Up,
     Down,
+    WordEnd,
     WordLeft,
     WordRight,
     LineStart,
@@ -76,6 +77,7 @@ pub fn apply(rope: &Rope, head: usize, want_col: Option<usize>, m: Motion, page:
             (if col == indent { start } else { start + indent }, None)
         }
         Motion::LineEnd => (rope.line_to_char(line) + line_len(rope, line), None),
+        Motion::WordEnd => (past_word(rope, head), None),
         Motion::BufferStart => (0, None),
         Motion::BufferEnd => (len, None),
         Motion::WordRight => {

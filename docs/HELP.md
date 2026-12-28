@@ -58,6 +58,9 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 |---|---|
 | `Ctrl+Space` | suggest completions |
 | `Tab` | take the suggestion, or indent |
+| `Alt+h` `Alt+j` `Alt+k` `Alt+l` | move without leaving Insert mode |
+| `Alt+w` `Alt+b` `Alt+e` | go to the next word, the one before, the end of the word |
+| `Alt+0` `Alt+^` `Alt+$` | go to the line's start, its first character, its end |
 | `Ctrl+Backspace` / `Ctrl+Delete` | delete the word before / after the cursor |
 | `Ctrl+W` / `Ctrl+U` | delete the word before / what you typed in this line |
 | `Ctrl+R` then 0 | type what was last copied (or another register) |
