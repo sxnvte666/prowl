@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// keeps while a terminal sends the rest to its shell; `terminal.normal` is after Esc. `markdown` is the preview's,
 /// `build` the build buffer's, `git` the git buffer's, `git.message` a commit message buffer's
 /// (before the text layers), `dashboard` the start page's.
-pub const LAYERS: [&str; 35] = ["resize", "color", "cmdline", "image", "markdown", "markdown.visual", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.legacy", "files.search", "files.names", "menu"];
+pub const LAYERS: [&str; 36] = ["resize", "grab", "color", "cmdline", "image", "markdown", "markdown.visual", "man", "build", "git", "git.message", "debug", "debug.console", "dashboard", "terminal", "terminal.normal", "keymap", "keymap.search", "text", "text.normal", "text.visual", "text.operator", "text.comment", "text.motion", "text.insert", "completion", "snippet", "palette", "picker", "question", "confirm", "files", "files.legacy", "files.search", "files.names", "menu"];
 
 /// A key hint: the keys as shown, what they do, and the command a click on it runs.
 pub type Hint = (String, &'static str, &'static str);
@@ -230,6 +230,14 @@ impl Default for Keymaps {
             ("=", "window.equalize"),
             ("escape", "window.resize_done"),
             ("enter", "window.resize_done"),
+        ]);
+        bind("grab", &[
+            ("j", "grab.down"),
+            ("down", "grab.down"),
+            ("k", "grab.up"),
+            ("up", "grab.up"),
+            ("enter", "grab.drop"),
+            ("escape", "grab.cancel"),
         ]);
         bind("cmdline", &[
             ("up", "cmdline.history_back"),
@@ -508,6 +516,8 @@ impl Default for Keymaps {
             ("C-right", "cursor.word_right"),
             ("home", "cursor.line_start"),
             ("end", "cursor.line_end"),
+            ("A-down", "edit.move_lines_down"),
+            ("A-up", "edit.move_lines_up"),
             // Normal mode's motions, still typing.
             ("A-h", "cursor.left"),
             ("A-j", "cursor.down"),
@@ -687,6 +697,7 @@ impl Default for Keymaps {
             ("g r t", "lsp.type_definition"),
             ("g r n", "lsp.rename"),
             ("g r a", "lsp.code_action"),
+            ("g m", "grab.function"),
             ("K", "lsp.hover"),
             ("g r r", "lsp.references"),
             ("g O", "lsp.symbols"),
@@ -738,6 +749,8 @@ impl Default for Keymaps {
             ("space a s", "ai.send"),
             ("space a b", "ai.add_buffer"),
             ("space a m", "ai.model"),
+            ("A-down", "edit.move_lines_down"),
+            ("A-up", "edit.move_lines_up"),
             ("space a x", "ai.fix"),
             ("g s", "terminal.send"),
             ("z o", "fold.open"),
@@ -837,6 +850,8 @@ impl Default for Keymaps {
             ("g z A", "mc.add_line_ends"),
             ("g s", "terminal.send"),
             ("space a s", "ai.send"),
+            ("A-down", "edit.move_lines_down"),
+            ("A-up", "edit.move_lines_up"),
             ("g r a", "lsp.code_action"),
             ("escape", "mode.normal"),
             ("v", "mode.visual"),

@@ -353,6 +353,48 @@ impl Syntax {
         inside.or(after).map(|r| rope.byte_to_char(r.start)..rope.byte_to_char(r.end))
     }
 
+    /// The object `name` around char `at` and what is beside it in its parent, each as its lines
+    /// (first, last) with the comments and attributes right above, and which one it is. Things
+    /// sharing a line are one. None when nothing it could swap with a neighbour holds it.
+    pub(crate) fn items_beside(&self, rope: &Rope, name: &str, at: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+        let r = self.object(rope, name, at)?;
+        let (start, end) = (rope.char_to_byte(r.start), rope.char_to_byte(r.end));
+        let mut node = self.tree.as_ref()?.root_node().descendant_for_byte_range(start, end)?;
+        let leads = |n: Node| rope.byte_to_char(n.start_byte()) == crate::motion::first_non_blank(rope, n.start_position().row);
+        // Out to the whole statement: `M.f = function() … end`, and what a `template <…>` line belongs to.
+        let parent = loop {
+            let p = node.parent()?;
+            let wrapper = p.byte_range() == node.byte_range() && p.parent().is_some();
+            if !wrapper && leads(node) && !matches!(p.kind(), "template_declaration" | "decorated_definition") {
+                break p;
+            }
+            node = p;
+        };
+        let (mut items, mut this) = (Vec::<(usize, usize)>::new(), None);
+        let mut above: Option<(usize, usize)> = None;
+        for i in 0..parent.named_child_count() {
+            let Some(c) = parent.named_child(i as u32) else { continue };
+            let (first, end) = (c.start_position().row, c.end_position());
+            let last = if end.column == 0 && end.row > first { end.row - 1 } else { end.row };
+            let near = above.filter(|a| first <= a.1 + 1).map_or(first, |a| a.0);
+            if c.kind().contains("comment") || c.kind() == "attribute_item" {
+                if leads(c) {
+                    above = Some((near, last));
+                }
+                continue;
+            }
+            above = None;
+            match items.last_mut().filter(|l| near <= l.1) {
+                Some(l) => l.1 = l.1.max(last),
+                None => items.push((near, last)),
+            }
+            if c.id() == node.id() {
+                this = Some(items.len() - 1);
+            }
+        }
+        Some((items, this?))
+    }
+
     /// Indent level (in steps) of a line at `row` whose text starts at char `at`: one step for each
     /// `@indent.begin` node around `at` that started on an earlier row (one per row). `closing`:
     /// the line's text is there, so an `@indent.branch` at `at` (`}`, `end`, `else`) takes one off.

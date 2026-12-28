@@ -106,6 +106,8 @@ A movement works as the second part too: `dw` deletes to the next word, `d$` to 
 | `dd` | delete the line |
 | `D` | delete the rest of the line |
 | `daf` | delete the whole function |
+| `Alt+Down` / `Alt+Up` | move the line down / up, also while typing or with lines selected |
+| `gm` | grab the function: `j` and `k` carry it past its neighbours, `Enter` drops it, `Esc` puts it back |
 | `J` | join the next line to this one |
 | `>>` / `<<` | move the line one step right / left; `3>>` three lines |
 | `>i{` | move what is in the braces |

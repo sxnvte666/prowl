@@ -72,6 +72,7 @@ The editor is built from **buffers**, and a buffer has a type. Each type has its
 ### 3.3 Modal editing
 Goal: Vim-compatible behavior where it makes sense.
 - Motions, operators, text objects (including tree-sitter based ones, like `evil-textobj-tree-sitter`), counts, `.`, registers, macros, `gc` as comment toggle.
+- Moving code with keys: lines with Alt and an arrow, a function grabbed with `gm` and carried by `j k` (decision 0027).
 - Regex search and replace (`/`, `?`, `:s`), ideally with live preview.
 - Multiple cursors (like `evil-mc`): add a cursor at the next match, at all matches, in a selection.
 - Code folding based on tree-sitter (`za`, `zo`, `zc`, `zR`, `zM`).

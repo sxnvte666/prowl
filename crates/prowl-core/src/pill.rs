@@ -78,7 +78,7 @@ fn mode(name: &str) -> (Tone, String) {
     let tone = match name {
         "INSERT" | "TERMINAL" => Tone::Insert,
         "VISUAL" | "V-LINE" | "V-BLOCK" => Tone::Visual,
-        "COMMAND" | "RESIZE" | "CONFIRM" => Tone::Command,
+        "COMMAND" | "RESIZE" | "GRAB" | "CONFIRM" => Tone::Command,
         "REPLACE" => Tone::Replace,
         _ => Tone::Normal,
     };
@@ -156,7 +156,7 @@ impl Editor {
         if covered {
             return None;
         }
-        if self.resize_mode {
+        if self.resize_mode || self.grabbed().is_some() {
             return Some(self.pill_mode());
         }
         if let Some(r) = self.vim.recording.strip_prefix("recording ") {

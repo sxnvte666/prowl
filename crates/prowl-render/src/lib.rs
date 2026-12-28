@@ -687,7 +687,7 @@ impl TextRenderer {
                     }
                     self.shaper.get(&text);
                     let shaped = &self.shaper.lines[text.as_str()]; // field borrow, so rasterize can use the fonts
-                    let y = oy + row as f32 * lh;
+                    let y = oy + (row as f32 + v.slid(l)) * lh;
                     let lb = rope.line_to_byte(l) + a;
                     let (ls, le) = (rope.byte_to_char(lb), rope.byte_to_char(lb + content));
                     let line_start = rope.line_to_char(l);

@@ -14,6 +14,7 @@ pub mod cloc;
 pub mod cmdline;
 pub mod color;
 pub mod comment;
+pub mod carry;
 pub mod compile;
 pub mod dashboard;
 pub mod debug;

@@ -38,6 +38,8 @@ pub struct View {
     pub tabs: Vec<usize>,
     /// How much of the tab bar shows (0..1): all of it with more than one tab, else none.
     pub bar: Smooth,
+    /// Lines (first, past the last) sliding to where they were moved, and how many rows are left (carry.rs).
+    pub(crate) slide: [(usize, usize, Smooth); 3],
 }
 
 impl View {
@@ -64,6 +66,7 @@ impl View {
             rows: 1,
             tabs: vec![buf],
             bar: Smooth::default(),
+            slide: Default::default(),
         }
     }
 
@@ -73,7 +76,8 @@ impl View {
         let b = self.cursor_y.step(dt, theme.cursor_anim_ms);
         let c = self.scroll_y.step(dt, theme.scroll_anim_ms);
         let d = self.scroll_x.step(dt, theme.scroll_anim_ms);
-        a | b | c | d
+        // With the cursor, which is on them.
+        self.slide.iter_mut().fold(a | b | c | d, |on, s| s.2.step(dt, theme.cursor_anim_ms) | on)
     }
 }
 
@@ -94,6 +98,8 @@ pub struct Editor {
     again: crate::poke::Again,
     /// Resize mode (`SPC <arrow>`): arrows and h j k l move the focused window's dividers until Esc.
     pub resize_mode: bool,
+    /// A function being carried (`gm`).
+    pub(crate) grab: Option<crate::carry::Grab>,
     /// `window.maximize`: the view that fills the window and how many there were then, until `max`
     /// is back at 0.
     pub maximized: Option<(usize, usize)>,
@@ -283,6 +289,7 @@ impl Registry {
         crate::compile::commands(&mut m);
         crate::git::commands(&mut m);
         crate::ai::commands(&mut m);
+        crate::carry::commands(&mut m);
         crate::picture::commands(&mut m);
         crate::terminal::commands(&mut m);
         crate::markdown::commands(&mut m);
@@ -308,6 +315,7 @@ impl Editor {
             font_zoom: 0,
             again: Default::default(),
             resize_mode: false,
+            grab: None,
             maximized: None,
             max: Smooth::default(),
             blame: false,
@@ -557,7 +565,7 @@ impl Editor {
 
     /// Replaces `r` with `text` and puts the cursor at `cursor`. Insert mode edits form one undo step.
     pub(crate) fn edit_at(&mut self, r: std::ops::Range<usize>, text: &str, cursor: usize, group: Option<Group>) {
-        let group = if self.vim.mode.is_typing() { Some(Group::Insert) } else { group };
+        let group = if self.vim.mode.is_typing() && group != Some(Group::Move) { Some(Group::Insert) } else { group };
         let v = &self.views[self.focus];
         let after = Sel::at(cursor);
         self.buffers[v.buf].edit(r, text, v.sel, after, group);
@@ -1252,6 +1260,7 @@ impl Editor {
 
     /// Focuses the view and places the cursor; `extend` keeps the anchor (mouse drag).
     pub fn click(&mut self, view: usize, at: usize, extend: bool) {
+        self.grab = None;
         self.lsp.hover = None;
         self.focus = view;
         self.buffers[self.views[view].buf].seal();

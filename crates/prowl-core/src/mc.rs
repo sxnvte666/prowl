@@ -14,7 +14,7 @@ use crate::{
 /// Commands that run at every cursor: motions and edits; not undo, `:s`, windows, pickers or LSP.
 pub(crate) fn per_cursor(name: &str) -> bool {
     let edit = ["motion.", "textobj.", "op.", "mode.", "visual.", "select.", "cursor.", "edit.", "search.next", "search.prev", "search.word_"].iter().any(|p| name.starts_with(p));
-    edit && !matches!(name, "edit.undo" | "edit.redo" | "edit.substitute" | "edit.substitute_repeat" | "select.all" | "mode.normal_once" | "mode.visual_block") || name == "macro.play"
+    edit && !matches!(name, "edit.undo" | "edit.redo" | "edit.substitute" | "edit.substitute_repeat" | "select.all" | "edit.move_lines_down" | "edit.move_lines_up" | "mode.normal_once" | "mode.visual_block") || name == "macro.play"
 }
 
 impl Editor {

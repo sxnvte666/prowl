@@ -2,7 +2,7 @@
 //! which run a command or keys at each of many lines.
 
 use crate::{
-    buffer::Sel,
+    buffer::{Group, Sel},
     editor::Editor,
     modal::{Mode, Op, Reg},
     motion::{first_non_blank, last_line, line_len},
@@ -127,33 +127,33 @@ impl Editor {
         self.buffers[bi].seal();
         // Two edits, so that marks on the other lines stay with them.
         if cut {
-            self.cut_lines(a, b);
+            self.cut_lines(a, b, None);
             at -= if at > b { n } else { 0 };
         }
-        self.insert_lines(at, &text);
+        self.insert_lines(at, &text, None);
         self.buffers[bi].join_since(step);
         self.select_line(at + n - 1);
         Ok(())
     }
 
     /// Deletes lines `a..=b`; the last ones with the break before them.
-    fn cut_lines(&mut self, a: usize, b: usize) {
+    pub(crate) fn cut_lines(&mut self, a: usize, b: usize, group: Option<Group>) {
         let mut r = self.lines(a, b);
         if r.start > 0 && !self.buf().rope.slice(r.clone()).to_string().ends_with('\n') {
             r.start -= 1;
         }
-        self.edit_at(r.clone(), "", r.start, None);
+        self.edit_at(r.clone(), "", r.start, group);
     }
 
     /// Puts whole lines `text` before line `at`.
-    fn insert_lines(&mut self, at: usize, text: &str) {
+    pub(crate) fn insert_lines(&mut self, at: usize, text: &str, group: Option<Group>) {
         let rope = &self.buf().rope;
         if at > last_line(rope) && rope.len_chars() > 0 && rope.char(rope.len_chars() - 1) != '\n' {
             let end = rope.len_chars();
-            return self.edit_at(end..end, &format!("\n{}", text.trim_end_matches('\n')), end, None);
+            return self.edit_at(end..end, &format!("\n{}", text.trim_end_matches('\n')), end, group);
         }
         let to = rope.line_to_char(at.min(rope.len_lines()));
-        self.edit_at(to..to, text, to, None);
+        self.edit_at(to..to, text, to, group);
     }
 
     /// `:pu x`: a register's text on lines of its own below line `l`, or above it.

@@ -44,6 +44,8 @@ pub enum Group {
     Substitute,
     /// The edits of one language server change (format, rename, code action).
     Lsp,
+    /// Lines or a function moved with keys, one press after the other.
+    Move,
 }
 
 #[derive(Debug)]

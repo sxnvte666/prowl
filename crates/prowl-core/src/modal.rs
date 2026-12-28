@@ -298,6 +298,9 @@ impl Editor {
         if self.resize_mode {
             return &["resize"];
         }
+        if self.grabbed().is_some() {
+            return &["grab"];
+        }
         if self.buf().picture.is_some() {
             return &["image", "text"]; // ordinary shortcuts, no modes (spec 3.2)
         }
@@ -541,7 +544,7 @@ impl Editor {
         // The leader works on images too: `SPC` sequences come from Normal mode's bindings.
         let chain = if special && seq.starts_with("space") { &["text.normal"] } else { self.chain() };
         // A script's buffer: the layer of its name comes first, in every mode.
-        let own = self.buf().label.as_deref().filter(|_| self.vim.op.is_none() && !self.resize_mode).map(|l| self.find_command(&[l], &seq));
+        let own = self.buf().label.as_deref().filter(|_| self.vim.op.is_none() && !self.resize_mode && self.grabbed().is_none()).map(|l| self.find_command(&[l], &seq));
         let found = match own {
             None | Some(Found::Nothing) => self.find_command(chain, &seq),
             Some(f) => f,
@@ -933,6 +936,9 @@ impl Editor {
 
     /// What the renderer highlights in view `vi`.
     pub fn sel_range(&self, vi: usize) -> Range<usize> {
+        if vi == self.focus && let Some(r) = self.grabbed_range() {
+            return r;
+        }
         if vi == self.focus && self.vim.mode.is_visual() { self.visual_range().0 } else { self.views[vi].sel.range() }
     }
 
@@ -1803,6 +1809,9 @@ impl Editor {
     pub fn mode_name(&self) -> &'static str {
         if self.resize_mode {
             return "RESIZE";
+        }
+        if self.grabbed().is_some() {
+            return "GRAB";
         }
         if self.palette.as_ref().is_some_and(|p| matches!(p.kind, PaletteKind::Ex | PaletteKind::Search | PaletteKind::SearchBack)) {
             return "COMMAND";
