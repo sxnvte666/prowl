@@ -738,6 +738,7 @@ impl Default for Keymaps {
             ("space a s", "ai.send"),
             ("space a b", "ai.add_buffer"),
             ("space a m", "ai.model"),
+            ("space a x", "ai.fix"),
             ("g s", "terminal.send"),
             ("z o", "fold.open"),
             ("z c", "fold.close"),
@@ -926,6 +927,7 @@ impl Default for Keymaps {
             ("h", "picker.only_hints"),
             ("tab", "picker.scope"),
             ("a", "picker.quick_fix"),
+            ("c", "picker.ask_agent"),
         ]);
         for layer in ["files", "files.legacy"] {
             bind(layer, &[

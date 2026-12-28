@@ -391,7 +391,7 @@ impl Editor {
             let h = match p.kind {
                 Kind::Keymap if p.searching => hints(self, &["keymap.search", "palette"], &[(&["keymap.search_done"], "keep"), (&["keymap.search_cancel"], "clear")]),
                 Kind::Keymap => hints(self, &["keymap", "palette"], &[(&["keymap.search"], "search")]),
-                Kind::Diagnostics => hints(self, &["picker", "palette"], &[(&["picker.quick_fix"], "quick fix")]),
+                Kind::Diagnostics => hints(self, &["picker", "palette"], &[(&["picker.ask_agent"], "ask agent"), (&["picker.quick_fix"], "quick fix")]),
                 _ => hints(self, &["color", "palette"], &[(&["color.decrease", "color.increase"], "change"), (&["color.decrease_more", "color.increase_more"], "more"), (&["color.format"], "format"), (&["palette.accept"], "insert")]),
             };
             self.palette.as_mut().expect("checked").hints = h;

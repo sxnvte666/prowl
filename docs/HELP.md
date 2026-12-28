@@ -204,7 +204,7 @@ These need a language server.
 | `gra` | fixes the server suggests |
 | `gO` | everything this file defines |
 | `]d` / `[d` | next / previous problem |
-| `SPC e` | list the problems; `a` there: fixes for the selected one |
+| `SPC e` | list the problems; `a` there: fixes for the selected one, `c`: asks the agent to fix it |
 
 Folding works without one:
 
@@ -266,6 +266,7 @@ Typing `prowl` and a file name in a terminal opens the file in the Prowl that is
 | `SPC l b` | who last changed this line |
 | `F9` / `F5` | set a breakpoint / start the debugger |
 | `SPC a c` | Claude Code or Codex |
+| `SPC a x` | put the problem at the cursor at its prompt |
 | `SPC m p` | preview a Markdown file |
 | `v` | in a preview, docs or this help: select text, `y` copies it (or drag with the mouse) |
 | `SPC f d` | offline docs |

@@ -117,15 +117,57 @@ impl Editor {
         let visual = self.vim.mode.is_visual();
         let rope = &self.buf().rope;
         let r = if visual { self.sel_range(self.focus) } else { let l = rope.char_to_line(self.view().sel.head); rope.line_to_char(l)..rope.line_to_char((l + 1).min(rope.len_lines())) };
+        let code = self.ai_code(r);
+        self.ai_paste(&code);
+        if visual && let Some(normal) = self.registry.get("mode.normal") {
+            normal(self);
+        }
+    }
+
+    /// Chars `r` of this buffer with their file and lines, as a fenced block.
+    fn ai_code(&self, r: std::ops::Range<usize>) -> String {
+        let rope = &self.buf().rope;
         let (a, b) = (rope.char_to_line(r.start), rope.char_to_line(r.end.saturating_sub(1).max(r.start)));
         let text = String::from(rope.slice(r));
         let lang = self.buf().path.as_deref().and_then(Path::extension).map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let lines = if a == b { format!("{}", a + 1) } else { format!("{}-{}", a + 1, b + 1) };
         let at = self.ai_path().unwrap_or_else(|| self.buf().name());
-        self.ai_paste(&fenced(&at, &lines, &lang, &text));
-        if visual && let Some(normal) = self.registry.get("mode.normal") {
-            normal(self);
+        fenced(&at, &lines, &lang, &text)
+    }
+
+    /// `ai.fix`: the problem at the cursor (else the line's first), with its code, at the agent's prompt.
+    fn ai_fix(&mut self) {
+        let b = self.buf();
+        let head = self.view().sel.head;
+        let l = b.rope.char_to_line(head);
+        let at = b.diagnostics.iter().filter(|d| d.start <= head && head < d.end.max(d.start + 1)).min_by_key(|d| d.severity);
+        let Some(d) = at.or_else(|| b.diagnostics.iter().find(|d| b.rope.char_to_line(d.start) == l)).cloned() else {
+            return self.message = "no problem on this line".into();
+        };
+        self.ai_ask_fix(d.severity, &d.message, d.start..d.end);
+    }
+
+    /// `picker.ask_agent`: goes to the selected problem and does the same with it.
+    fn ai_fix_picked(&mut self) {
+        let Some(p) = self.palette.take_if(|p| p.kind == crate::palette::Kind::Diagnostics && !p.matches.is_empty()) else { return };
+        self.picker_accept(&p);
+        if let (Some(l), Some(row)) = (p.selected_loc(), p.selected_item())
+            && self.buf().path.as_deref().is_some_and(|b| crate::lsp::abs(b) == l.path)
+        {
+            // A file opened just now has no diagnostics yet: the row's own text then.
+            let head = self.view().sel.head;
+            let (message, r) = self.buf().diagnostics.iter().find(|d| d.message.lines().next().unwrap_or_default() == row && self.buf().rope.char_to_line(d.start) == l.line).map_or((row.to_string(), head..head), |d| (d.message.clone(), d.start..d.end));
+            self.ai_ask_fix(l.sev, &message, r);
         }
+        self.fade_out(p);
+    }
+
+    fn ai_ask_fix(&mut self, severity: u8, message: &str, r: std::ops::Range<usize>) {
+        let what = ["error", "warning", "note", "hint"][(severity as usize).clamp(1, 4) - 1];
+        let rope = &self.buf().rope;
+        let last = rope.char_to_line(r.end.saturating_sub(1).max(r.start));
+        let lines = rope.line_to_char(rope.char_to_line(r.start))..rope.line_to_char((last + 1).min(rope.len_lines()));
+        self.ai_paste(&format!("Fix this {what}: {message}\n{}", self.ai_code(lines)));
     }
 }
 
@@ -140,6 +182,8 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
         ("ai.toggle", Editor::ai_toggle),
         ("ai.focus", Editor::ai_focus),
         ("ai.send", Editor::ai_send),
+        ("ai.fix", Editor::ai_fix),
+        ("picker.ask_agent", Editor::ai_fix_picked),
         ("ai.add_buffer", |e| match e.ai_path() {
             Some(p) => e.ai_paste(&format!("@{p} ")),
             None => e.message = "no agent running, or this buffer has no file".into(),
@@ -160,6 +204,51 @@ pub(crate) fn commands(m: &mut std::collections::HashMap<&'static str, crate::ed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_the_agent_to_fix_a_problem() {
+        struct NoClip;
+        impl crate::editor::Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+        }
+        let path = std::env::temp_dir().join("prowl-ask.rs");
+        let mut b = crate::buffer::Buffer::new("fn main() {\n    foo(\n    1);\n}\n", Some(path.clone()));
+        b.diagnostics = vec![
+            crate::lsp::Diagnostic { start: 16, end: 28, severity: 2, message: "wide".into(), raw: serde_json::Value::Null },
+            crate::lsp::Diagnostic { start: 16, end: 19, severity: 1, message: "no foo\nmore".into(), raw: serde_json::Value::Null },
+        ];
+        let mut e = Editor::new(vec![b], Box::new(NoClip));
+        let press = |e: &mut Editor, ks: &[&str]| ks.iter().for_each(|k| e.key(k, Some(k)));
+        press(&mut e, &["space", "a", "x"]);
+        assert_eq!(e.message, "no problem on this line");
+        press(&mut e, &["j", "space", "a", "x"]);
+        assert!(e.message.starts_with("no agent running"), "{}", e.message);
+        // `cat` stands in for the agent, keeping what is pasted.
+        let got = std::env::temp_dir().join(format!("prowl-ask-{}", std::process::id()));
+        let mut t = Terminal::spawn(None, Some(("sh".into(), vec!["-c".into(), format!("cat > {}", got.display())])), None).unwrap();
+        t.agent = Some(("claude", std::env::temp_dir()));
+        let mut b = crate::buffer::Buffer::new("", None);
+        b.term = Some(Box::new(t));
+        e.buffers.push(b);
+        let asked = |e: &mut Editor, keys: &[&str], want: &str| {
+            press(e, keys);
+            assert_eq!(e.message, "sent to claude");
+            assert_eq!((e.view().buf, e.palette.is_some()), (0, false), "the code keeps the focus");
+            let t = std::time::Instant::now();
+            let shown = || std::fs::read_to_string(&got).unwrap_or_default();
+            while !shown().contains(want) {
+                assert!(t.elapsed().as_secs() < 5, "{want:?} not in {:?}", shown());
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        asked(&mut e, &["w", "space", "a", "x"], "Fix this error: no foo\nmore\nprowl-ask.rs:2\n```rs\n    foo(\n```");
+        asked(&mut e, &["g", "g", "space", "e", "j", "c"], "Fix this warning: wide\nprowl-ask.rs:2-3\n```rs\n    foo(\n    1);\n```");
+        assert_eq!(e.view().sel.head, 16, "at the problem");
+        let _ = std::fs::remove_file(&got);
+    }
 
     #[test]
     fn fences_code_with_its_place() {

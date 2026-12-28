@@ -104,7 +104,7 @@ Collected from the user's `~/.config/nvim` and `~/.config/emacs`.
 - `SPC f f` files, `SPC f g` grep (ripgrep), `SPC f h` help, `SPC f o` recent files, `SPC b l` buffers, `SPC k m` keymaps
 - `SPC e` diagnostics, `SPC .` file manager at the current file, `SPC c w` file manager in cwd
 - `SPC l g` git, `SPC g b` open in browser (browse at remote)
-- `SPC a *` Claude Code or Codex (toggle with an agent picker that also resumes or continues, focus, model, add buffer, send line or selection; accept/deny diff later, with the IDE protocol: decision 0008)
+- `SPC a *` Claude Code or Codex (toggle with an agent picker that also resumes or continues, focus, model, add buffer, send line or selection, ask to fix a problem; accept/deny diff later, with the IDE protocol: decision 0008)
 - `SPC t` terminal, `SPC <arrows>` resize splits
 - `gr n/a/r/i/t` (rename, code action, references, implementation, type definition), `gd`, `gO` document symbols, `K` documentation, `[d` / `]d` diagnostics, `zR zM za zo zc` fold
 - Esc in a terminal returns to Normal mode

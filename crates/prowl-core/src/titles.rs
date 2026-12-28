@@ -20,6 +20,7 @@ pub fn title(name: &str) -> std::borrow::Cow<'static, str> {
 /// By command name, sorted (a test checks it, and that every built-in command has a title).
 const TITLES: &[(&str, &str)] = &[
     ("ai.add_buffer", "AI: Add Buffer to Prompt"),
+    ("ai.fix", "AI: Ask to Fix Problem"),
     ("ai.focus", "AI: Focus Agent"),
     ("ai.model", "AI: Select Model"),
     ("ai.send", "AI: Send Line or Selection"),
@@ -460,6 +461,7 @@ const TITLES: &[(&str, &str)] = &[
     ("palette.right", "Palette: Caret Right"),
     ("palette.word_left", "Palette: Word Left"),
     ("palette.word_right", "Palette: Word Right"),
+    ("picker.ask_agent", "Problems: Ask Agent to Fix"),
     ("picker.only_errors", "Problems: Errors Only"),
     ("picker.only_hints", "Problems: Hints Only"),
     ("picker.only_info", "Problems: Info Only"),
