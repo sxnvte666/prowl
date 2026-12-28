@@ -473,6 +473,14 @@ impl Palette {
         self.input.replace_range(last_word(&self.input[..at])..at, "");
     }
 
+    /// Deletes to the end of the word after the caret.
+    pub fn delete_word_forward(&mut self) {
+        let at = self.caret();
+        self.move_word(true);
+        let end = self.caret();
+        self.input.replace_range(at..end, "");
+    }
+
     /// Moves the caret a char left (`-1`) or right (`1`) within the input.
     pub fn move_caret(&mut self, by: isize) {
         self.back = self.back.saturating_add_signed(-by).min(self.input.chars().count());

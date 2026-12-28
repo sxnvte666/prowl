@@ -539,6 +539,8 @@ impl Default for Keymaps {
             ("C-v", "edit.paste"),
             ("C-space", "completion.open"),
             ("C-w", "edit.delete_word_back"),
+            ("C-backspace", "edit.delete_word_back"),
+            ("C-delete", "edit.delete_word_forward"),
             ("C-u", "edit.delete_to_line_start"),
             ("C-h", "edit.backspace"),
             ("C-r", "edit.insert_register"),
@@ -895,6 +897,8 @@ impl Default for Keymaps {
             ("S-backspace", "palette.backspace"),
             ("A-backspace", "palette.delete_word"),
             ("A-delete", "palette.delete_word"),
+            ("C-backspace", "palette.delete_word"),
+            ("C-delete", "palette.delete_word_forward"),
             ("C-[", "palette.close"),
         ]);
         bind("question", &[
@@ -1025,6 +1029,7 @@ impl Default for Keymaps {
             ("backspace", "files.search_backspace"),
             ("A-backspace", "palette.delete_word"),
             ("A-delete", "palette.delete_word"),
+            ("C-backspace", "palette.delete_word"),
             ("down", "files.down"),
             ("up", "files.up"),
         ]);

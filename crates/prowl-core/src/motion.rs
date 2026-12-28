@@ -40,6 +40,19 @@ fn class(c: char) -> u8 {
     if c.is_whitespace() { 0 } else if c.is_alphanumeric() || c == '_' { 1 } else { 2 }
 }
 
+/// Past the end of the word at or after `i`, blanks before it skipped.
+pub fn past_word(rope: &Rope, mut i: usize) -> usize {
+    let at = |i: usize| rope.get_char(i).map(class);
+    while at(i) == Some(0) {
+        i += 1;
+    }
+    let k = at(i);
+    while k.is_some() && at(i) == k {
+        i += 1;
+    }
+    i
+}
+
 /// Moves `head`. `want_col` is the column kept across vertical moves; returns the new head and want_col.
 pub fn apply(rope: &Rope, head: usize, want_col: Option<usize>, m: Motion, page: usize) -> (usize, Option<usize>) {
     let len = rope.len_chars();

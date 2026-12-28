@@ -1233,6 +1233,19 @@ impl Editor {
         }
     }
 
+    /// Insert mode's Ctrl+Delete: deletes to the end of the word after the cursor, or at the line's
+    /// end the break.
+    fn delete_word_forward(&mut self) {
+        let rope = &self.buf().rope;
+        let head = self.view().sel.head;
+        let l = rope.char_to_line(head);
+        let end = rope.line_to_char(l) + line_len(rope, l);
+        let to = if head < end { motion::past_word(rope, head).min(end) } else { rope.line_to_char((l + 1).min(rope.len_lines())) };
+        if to > head {
+            self.edit_at(head..to, "", head, None);
+        }
+    }
+
     /// Insert mode's Ctrl+T and Ctrl+D: the line a step right or left, the cursor staying on its text.
     fn shift_typed(&mut self, left: bool) {
         let rope = &self.buf().rope;
@@ -1620,6 +1633,13 @@ impl Editor {
         }
     }
 
+    fn palette_delete_word_forward(&mut self) {
+        let Some(p) = &mut self.palette else { return };
+        p.delete_word_forward();
+        p.refresh();
+        self.picker_input_changed();
+    }
+
     /// The `:` command line.
     pub(crate) fn ex(&mut self, line: &str) {
         self.vim.rec = None; // `.` does not repeat command lines
@@ -1840,6 +1860,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         }),
         ("edit.delete_word_back", |e| e.delete_back(true)),
         ("edit.delete_to_line_start", |e| e.delete_back(false)),
+        ("edit.delete_word_forward", Editor::delete_word_forward),
         ("edit.indent_line", |e| e.shift_typed(false)),
         ("edit.outdent_line", |e| e.shift_typed(true)),
         ("edit.insert_register", |e| e.vim.wait_char(Editor::insert_register)),
@@ -2041,6 +2062,7 @@ pub(crate) fn commands(m: &mut HashMap<&'static str, Command>) {
         ("palette.prev", |e| e.palette.iter_mut().for_each(|p| p.move_row(false))),
         ("palette.backspace", Editor::palette_backspace),
         ("palette.delete_word", Editor::palette_delete_word),
+        ("palette.delete_word_forward", Editor::palette_delete_word_forward),
         ("palette.left", |e| e.palette.iter_mut().for_each(|p| p.move_caret(-1))),
         ("palette.right", |e| e.palette.iter_mut().for_each(|p| p.move_caret(1))),
         ("palette.word_left", |e| e.palette.iter_mut().for_each(|p| p.move_word(false))),
@@ -2494,6 +2516,35 @@ mod tests {
             e.key("A-backspace", None);
         }
         assert_eq!(e.palette.as_ref().unwrap().input, "foo_", "the prompt stays open");
+        e.key("", Some("bar baz"));
+        for _ in 0..4 {
+            e.key("left", None);
+        }
+        e.key("C-backspace", None);
+        assert_eq!(e.palette.as_ref().unwrap().input, " bazfoo_");
+        e.key("C-delete", None);
+        assert_eq!(e.palette.as_ref().unwrap().input, "");
+        e.key("C-delete", None);
+        assert!(e.palette.is_some());
+    }
+
+    #[test]
+    fn ctrl_backspace_and_delete_take_words_while_typing() {
+        let mut e = ed("one two.three  \nfour\n");
+        keys(&mut e, "wi<C-backspace>");
+        assert_eq!(text(&e), "two.three  \nfour\n");
+        keys(&mut e, "<C-delete>");
+        assert_eq!(text(&e), ".three  \nfour\n");
+        keys(&mut e, "<C-delete><C-delete>");
+        assert_eq!(text(&e), "  \nfour\n");
+        keys(&mut e, "<C-delete>");
+        assert_eq!(text(&e), "\nfour\n", "blanks at the end, not the next line's word");
+        keys(&mut e, "<C-delete><C-delete>");
+        assert_eq!(text(&e), "\n", "the break, then the word");
+        keys(&mut e, "<C-delete><C-delete>");
+        assert_eq!(text(&e), "", "nothing left");
+        keys(&mut e, "<esc>u");
+        assert_eq!(text(&e), "one two.three  \nfour\n", "one undo step");
     }
 
     #[test]
